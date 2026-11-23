@@ -67,7 +67,7 @@ class ExistingAPIContractTest(unittest.TestCase):
         runtime = json.loads((HERE / "runtime-endpoints.json").read_text(encoding="utf-8"))
         address = urlsplit(runtime["api_base_url"])
         self.assertEqual(address.scheme, "https")
-        self.assertEqual(address.hostname, "www.xn--jprz53bj9s.com")
+        self.assertEqual(address.hostname, "api.whs188.xin")
         self.assertEqual(address.path, "/api/v1")
         self.assertIsNone(address.username)
         self.assertIsNone(address.password)

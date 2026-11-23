@@ -23,18 +23,29 @@ struct NativeConversation: Equatable {
     let latestMessageID: String
     let latestSeq: Int
     let latestSender: String
+    let latestSenderName: String
+    let latestStatus: Int
+    let groupAtType: Int
     let groupDismissed: Bool
     let extra: String
     init?(_ data: [String: Any]) {
         guard let id = data["id"] as? String, !id.isEmpty else { return nil }
         self.id = id; extra = data["ex"] as? String ?? ""; type = (data["type"] as? NSNumber)?.intValue ?? 0
         target = data["target"] as? String ?? ""; title = data["title"] as? String ?? ""
-        preview = data["preview"] as? String ?? "暂无消息"; unread = (data["unread"] as? NSNumber)?.intValue ?? 0
+        let latestType = (data["latestContentType"] as? NSNumber)?.intValue ?? 0
+        latestStatus = (data["latestStatus"] as? NSNumber)?.intValue ?? 0
+        latestSenderName = data["latestSenderName"] as? String ?? ""
+        preview = latestStatus == 4 ? "[撤回]" : (ChatSystemNotice.text(for: latestType) ?? (data["preview"] as? String ?? "暂无消息"))
+        unread = (data["unread"] as? NSNumber)?.intValue ?? 0
         timestamp = (data["timestamp"] as? NSNumber)?.int64Value ?? 0; pinned = data["pinned"] as? Bool ?? false
         avatar = data["avatar"] as? String ?? ""; muted = data["muted"] as? Bool ?? false
         latestMessageID = data["latestMessageID"] as? String ?? ""
         latestSeq = (data["latestSeq"] as? NSNumber)?.intValue ?? 0; latestSender = data["latestSender"] as? String ?? ""
+        groupAtType = (data["groupAtType"] as? NSNumber)?.intValue ?? 0
         groupDismissed = data["groupDismissed"] as? Bool ?? false
+    }
+    var mentionReadState: ConversationMentionReminder.ReadState {
+        .init(messageID: latestMessageID, sequence: latestSeq, timestamp: timestamp, mentionType: groupAtType)
     }
     var canOpen: Bool { [1, 3].contains(type) && !target.isEmpty }
 }
@@ -114,6 +125,8 @@ final class NativeIMService {
     private var publishTask: Task<Void, Never>?
     private var initialized = false
     private var bootstrapToken: IMToken?
+    private var restoreProfileTask: Task<Void, Never>?
+    private(set) var canRetryStartup = false
     private var retryingConnection = false
     private var credentialRecoveryBudget = IMCredentialRecoveryBudget()
     private var credentialRecoveryTask: Task<Void, Never>?
@@ -166,6 +179,7 @@ final class NativeIMService {
     }
     private var outbox: PersistentOutbox?
     private(set) var outboxEntries: [OutboxEntry] = []
+    private var pendingMessagePresentations: [String: (serialized: String, item: ChatTextItem)] = [:]
     private(set) var messages: [String: [ChatTextItem]] = [:]
     private let monitor = NWPathMonitor()
     private var notifications: [NSObjectProtocol] = []
@@ -174,6 +188,7 @@ final class NativeIMService {
     private var revokedIDs = Set<String>()
     private var pendingRecalls = Set<String>()
     private var lastKnownPreview: [String: NativeConversation] = [:]
+    private var pendingGroupNames: [String: GroupRenamePresentation] = [:]
     private var revokers: [String: (id: String, name: String)] = [:]
     private var inviteStatuses: [String: String] = [:]
     private var deletedIDs = Set<String>()
@@ -185,6 +200,11 @@ final class NativeIMService {
     private var notifiedIDs = Set<String>()
     private var retentionTask: Task<Void, Never>?
     private var groupVisibilityReady = Set<String>()
+    private var visibleGroupPreviewTask: Task<Void, Never>?
+    private var visibleGroupPreviewRows: [NativeConversation] = []
+    private var groupPreviewAttempts: [String: (count: Int, retryAt: TimeInterval)] = [:]
+    private var groupPreviewRetryTask: Task<Void, Never>?
+    private var groupBoundaryRequests: [String: Task<Void, Error>] = [:]
     private var visibilityRefreshTasks: [String: Task<Void, Never>] = [:]
     private let recentHistory = NativeRecentHistory()
     private var activeHistoryRoom: String?
@@ -207,6 +227,7 @@ final class NativeIMService {
     }
 
     var isActive: Bool { !stopped && Self.current === self }
+    var readyForPresentation: Bool { isActive && initialized && loggedIn }
     var canSend: Bool { isActive && loggedIn && sdkConnected && localReadable && !needsAuthentication && UIApplication.shared.isProtectedDataAvailable }
     private func isGroupDismissed(_ conversation: NativeConversation) -> Bool {
         conversation.type == 3 && (conversation.groupDismissed || groupTargets[conversation.id]?.denyReason == "group_inactive")
@@ -238,6 +259,11 @@ final class NativeIMService {
         return conversations
     }
     var statusText: String { lastError ?? "\(connection) · \(storeLabel) · \(syncLabel)" }
+
+    /// 会话已可展示且本地同步完成后，不再占用聊天列表首屏的状态栏空间。
+    var shouldShowStatusBanner: Bool {
+        lastError != nil || !readyForPresentation || !sdkConnected || !localReadable || syncLabel != "同步完成"
+    }
 
     func mediaPreference(_ preference: NativeMediaPreference) -> Bool {
         UserDefaults.standard.object(forKey: preference.key(for: business.media)) as? Bool ?? true
@@ -271,7 +297,8 @@ final class NativeIMService {
         guard isActive && generation == expected else { throw NativeChatError.inactive }
     }
 
-    func start() async {
+    func start(restoringAccessExpiresAt: Date? = nil) async {
+        canRetryStartup = true
         guard !Self.switching else { lastError = "另一次聊天登录仍在结束，请返回后重试。"; publish(); return }
         Self.switching = true
         defer { Self.switching = false }
@@ -286,24 +313,21 @@ final class NativeIMService {
             let created = try await coordinator.beginAuthentication(ownerKey: configuration.baseURL.absoluteString + "|" + account.profile.id)
             try require(current)
             ticket = created
-            // 普通重试复用票据；过期或 SDK 明确拒绝时才有界恢复一次。
+            // 在线启动先按原生平台登记本次业务会话，不能用旧缓存跳过手机席位校验。
             let saved = try await NativeSessionVault.shared.load()
             let credential = saved?.authentication.refreshToken == business.refreshToken ? saved?.imCredential : nil
-            let cached = credential.flatMap { try? $0.validForLogin(businessUserID: account.profile.id, configuration: configuration) }
             let token: IMToken
-            if let cached = cached { token = cached }
-            else {
-                do {
-                    let issued = try await business.imToken()
-                    try require(current)
-                    try await saveIMCredential(issued)
-                    token = issued
-                } catch {
-                    guard let failure = error as? APIError, failure == .transport || failure == .timedOut,
-                          let credential = credential else { throw error }
-                    // 与 Android 一样，临时断网仍可尝试同身份本机开库，不能据此恢复发送权限。
-                    token = try credential.validated(businessUserID: account.profile.id, configuration: configuration)
-                }
+            do {
+                let issued = try await business.imToken(restoringAccessExpiresAt: restoringAccessExpiresAt)
+                try require(current)
+                try await saveIMCredential(issued)
+                token = issued
+            } catch {
+                guard restoringAccessExpiresAt != nil, let failure = error as? APIError,
+                      failure == .transport || failure == .timedOut,
+                      let credential = credential else { throw error }
+                // 仅传输失败允许尝试使用旧票据开库，服务端依然负责拒绝被撤销的 SDK 票据。
+                token = try credential.validated(businessUserID: account.profile.id, configuration: configuration)
             }
             try require(current)
             bootstrapToken = token
@@ -352,6 +376,7 @@ final class NativeIMService {
         } catch {
             guard isActive, generation == current else { return }
             lastSDKReadFailure = OpenIMReadFailure(error: error)
+            canRetryStartup = Self.isRetryableStartup(error, sdkFailure: lastSDKReadFailure)
             lastError = lastSDKReadFailure?.message ?? error.localizedDescription
             if lastSDKReadFailure?.reason == .kicked { handleCredentialFailure(.kicked) }
             else if lastSDKReadFailure?.reason == .authentication { handleCredentialFailure(.invalid) }
@@ -360,9 +385,42 @@ final class NativeIMService {
         }
     }
 
+    private static func isRetryableStartup(_ error: Error, sdkFailure: OpenIMReadFailure?) -> Bool {
+        if let apiError = error as? APIError {
+            switch apiError {
+            case .transport, .timedOut, .httpStatus(500...599): return true
+            default: return false
+            }
+        }
+        if let sdkFailure { return sdkFailure.reason != .kicked && sdkFailure.reason != .authentication }
+        switch error {
+        case NativeChatError.timedOut, NativeChatError.unavailable, NativeVaultError.unavailable,
+             NativeSessionValidationError.unavailableAfterRejection: return true
+        default: return false
+        }
+    }
+
+    func refreshRestoredProfile() {
+        // The shared refresh path has already loaded and saved the profile when it rotates the token.
+        guard isActive, business.accessToken == account.authentication.accessToken, restoreProfileTask == nil else { return }
+        restoreProfileTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.restoreProfileTask = nil }
+            do {
+                try await self.business.refreshRestoredProfile()
+            } catch APIError.profileMismatch {
+                if self.isActive && !Task.isCancelled { self.handleCredentialFailure(.invalid) }
+            } catch {
+                // The already verified account remains usable with its previous profile.
+                return
+            }
+        }
+    }
+
     private func resumeAfterSDKLogin() async {
-        guard !needsAuthentication else { return }
+        guard !needsAuthentication, stopTask == nil else { return }
         loggedIn = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         if retentionTask == nil {
             retentionTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -545,7 +603,7 @@ final class NativeIMService {
     }
     private func credentialFailureMessage() -> String {
         if rejectedCredentialReused { return IMCredentialRecoveryError.unchangedCredential.localizedDescription + credentialCodeSuffix }
-        return "聊天认证尚未恢复，请查看调试资讯；聊天记录已保留。" + credentialCodeSuffix
+        return "聊天服务尚未恢复，请稍后重试；聊天记录已保留。" + credentialCodeSuffix
     }
 
     /// 所有异步 SDK 请求有界等待；超时只停止等待，不假定网络操作没有执行。
@@ -583,6 +641,9 @@ final class NativeIMService {
     private func performStop() async {
         guard !stopped else { return }
         stopped = true; generation = UUID(); loggedIn = false
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        restoreProfileTask?.cancel(); restoreProfileTask = nil
         pinPatchTail?.task.cancel(); pinPatchTail = nil
         await NativeRecentMediaCache.shared.invalidate()
         credentialRecoveryTask?.cancel(); credentialRecoveryTask = nil
@@ -598,9 +659,14 @@ final class NativeIMService {
         reconciliationTasks.values.forEach { $0.cancel() }; reconciliationTasks.removeAll()
         directForwardTasks.values.forEach { $0.cancel() }
         directForwardTasks.removeAll(); directForwardNotices.removeAll(); latestLocalForwards.removeAll()
+        pendingGroupNames.removeAll()
         await forwardDelivery?.stop()
         forwardDelivery = nil
         visibilityRefreshTasks.values.forEach { $0.cancel() }; visibilityRefreshTasks.removeAll()
+        visibleGroupPreviewTask?.cancel(); visibleGroupPreviewTask = nil
+        groupPreviewRetryTask?.cancel(); groupPreviewRetryTask = nil
+        visibleGroupPreviewRows.removeAll(); groupPreviewAttempts.removeAll()
+        groupBoundaryRequests.values.forEach { $0.cancel() }; groupBoundaryRequests.removeAll()
         historyRefreshTasks.values.forEach { $0.cancel() }; historyRefreshTasks.removeAll(); localHistoryCursors.removeAll()
         completedHistoryPages.removeAll(); historyRequests.removeAll(); historyVersions.removeAll()
         recentHistory.stop(); activeHistoryRoom = nil; checkedRecentGroup = nil; activeHistoryFailureCursor = nil
@@ -614,7 +680,7 @@ final class NativeIMService {
         if Self.current === self, !initialized { Self.current = nil }
         await coordinator.logout()
         await NativeImageCache.shared.invalidateSession()
-        messages.removeAll(); conversations.removeAll(); conversationRefreshSeen = nil; pendingConversationReset = false; conversationStartup = ConversationStartupGate(); outboxEntries.removeAll(); outbox = nil
+        messages.removeAll(); conversations.removeAll(); conversationRefreshSeen = nil; pendingConversationReset = false; conversationStartup = ConversationStartupGate(); outboxEntries.removeAll(); pendingMessagePresentations.removeAll(); outbox = nil
         lastError = sdkStopWarning ?? "已退出聊天会话"
         publish(); observers.removeAll()
     }
@@ -658,7 +724,7 @@ final class NativeIMService {
         let task = Task { @MainActor in
             self.needsAuthentication = true; self.loggedIn = false
             let refresh = self.business.refreshToken
-            var warnings: [String] = []
+            var warnings: [String] = self.business.logoutWarning.map { [$0] } ?? []
             do { try await NativeSessionVault.shared.clear(expectedUserID: self.account.profile.id, expectedRefreshToken: refresh) }
             catch { warnings.append("本机登录凭据清理失败：" + error.localizedDescription) }
             do { let _: EmptyReply = try await self.api.businessRequest("auth/logout", method: "POST", body: ["refreshToken": .string(refresh)], accessToken: self.business.accessToken) }
@@ -809,6 +875,10 @@ final class NativeIMService {
         var byID: [String: NativeConversation] = replacing ? [:] : Dictionary(conversations.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
         for row in rows {
             if !row.latestMessageID.isEmpty { lastKnownPreview[row.id] = row }
+            if let rename = pendingGroupNames[row.id] {
+                pendingGroupNames[row.id] = row.groupDismissed ? nil : rename.updated(
+                    sdkTitle: row.title, messageID: row.latestMessageID, sequence: row.latestSeq, timestamp: row.timestamp)
+            }
             if let local = latestLocalForwards[row.id],
                row.latestMessageID == local.clientMsgID || row.timestamp > local.createdAt {
                 latestLocalForwards.removeValue(forKey: row.id)
@@ -822,7 +892,10 @@ final class NativeIMService {
         }, previous: previous)
         var seen = Set<String>()
         conversations = order.filter { seen.insert($0).inserted }.compactMap { byID[$0] }
-        if replacing { lastKnownPreview = lastKnownPreview.filter { byID[$0.key] != nil } }
+        if replacing {
+            lastKnownPreview = lastKnownPreview.filter { byID[$0.key] != nil }
+            pendingGroupNames = pendingGroupNames.filter { byID[$0.key] != nil }
+        }
     }
 
     func openConversation(target: String, type: Int) async throws -> NativeConversation {
@@ -968,7 +1041,7 @@ final class NativeIMService {
             localPath: data["localPath"] as? String ?? "", filename: data["filename"] as? String ?? "",
             duration: (data["duration"] as? NSNumber)?.intValue ?? 0, byteCount: (data["mediaBytes"] as? NSNumber)?.int64Value,
             videoFormat: (data["videoType"] as? String).flatMap(ChatVideoFormat.init(openIMType:))) : nil
-        return ChatTextItem(id: id, senderID: data["senderID"] as? String ?? "", text: data["text"] as? String ?? "[消息]",
+        return ChatTextItem(id: id, senderID: data["senderID"] as? String ?? "", text: (status == 4 ? nil : ChatSystemNotice.text(for: type)) ?? (data["text"] as? String ?? "[消息]"),
             timestamp: (data["timestamp"] as? NSNumber)?.int64Value ?? 0, status: status,
             seq: sequence, avatar: data["avatar"] as? String ?? "", senderName: data["senderName"] as? String ?? "", contentType: type,
             isRead: data["isRead"] as? Bool ?? false, serialized: data["serialized"] as? String ?? "", media: media)
@@ -1312,14 +1385,38 @@ final class NativeIMService {
         if conversation.type == 3 { let target: NativeGroupPeer = try await business.request("im/groups/by-im/\(conversation.target)"); return target.businessGroupId }
         let id = GroupVisibility.businessUserID(conversation.target); guard !id.isEmpty else { throw NativeChatError.invalidMessage }; return id
     }
-    func refreshGroupVisibility(_ conversation: NativeConversation) async throws {
+    func refreshGroupVisibility(_ conversation: NativeConversation, requireFresh: Bool = false) async throws {
         let current = generation
+        try require(current)
+        let id = conversation.id
+        while let running = groupBoundaryRequests[id] {
+            if !requireFresh {
+                try await running.value
+                try require(current)
+                return
+            }
+            _ = await running.result
+            try require(current)
+        }
+        let request = Task { [self] in
+            defer { if generation == current { groupBoundaryRequests[id] = nil } }
+            try require(current)
+            try await loadGroupVisibility(conversation, generation: current)
+        }
+        groupBoundaryRequests[id] = request
+        try await request.value
+        try require(current)
+    }
+
+    private func loadGroupVisibility(_ conversation: NativeConversation, generation current: UUID) async throws {
         guard !isRoomDismissed(conversation) else { throw NativeChatError.groupDismissed }
         guard let ledger = visibilityLedger else { throw NativeChatError.unavailable }
         struct RetentionResult: Decodable { let items: [GroupRetentionState] }
         let states: RetentionResult = try await business.request("im/group-retention/states", query: [URLQueryItem(name: "conversationIds", value: conversation.id)])
         try require(current)
-        visibility = try await ledger.applyRetentionSnapshot(states.items, requested: [conversation.id]); try require(current)
+        let retention = try await ledger.applyRetentionSnapshot(states.items, requested: [conversation.id])
+        try require(current)
+        visibility = retention
         let target: NativeGroupPeer = try await business.request("im/groups/by-im/\(conversation.target)"); try require(current)
         groupTargets[conversation.id] = target
         if isRoomDismissed(conversation) {
@@ -1328,7 +1425,11 @@ final class NativeIMService {
         }
         struct Purges: Decodable { let items: [GroupMessagePurge] }
         let purges: Purges = try await business.request("groups/\(target.businessGroupId)/message-purges"); try require(current)
-        visibility = try await ledger.applyPurges(purges.items, conversationID: conversation.id); try require(current)
+        guard !isRoomDismissed(conversation) else { throw NativeChatError.groupDismissed }
+        let updated = try await ledger.applyPurges(purges.items, conversationID: conversation.id)
+        try require(current)
+        visibility = updated
+        guard !isRoomDismissed(conversation) else { throw NativeChatError.groupDismissed }
         guard visibility.hasConfirmedBoundary(conversation.id) else { throw NativeChatError.unavailable }
         groupVisibilityReady.insert(conversation.id)
         if activeHistoryRoom == conversation.id { checkedRecentGroup = conversation.id }
@@ -1338,8 +1439,17 @@ final class NativeIMService {
     func markRead(_ conversation: NativeConversation) async throws {
         guard !isRoomDismissed(conversation) else { return }
         let current = generation
+        let expectedMention = conversations.first { $0.id == conversation.id }?.mentionReadState
         _ = try await call { bridge.markRead(conversation.id, completion: $0) }
         try require(current)
+        let currentMention = conversations.first { $0.id == conversation.id }?.mentionReadState
+        if conversation.type == 3,
+           ConversationMentionReminder.canClear(expected: expectedMention, current: currentMention) {
+            _ = try await call { completion in
+                bridge.resetMention(conversation.id) { result, error in completion(result, error) }
+            }
+            try require(current)
+        }
         let before = conversations.first { $0.id == conversation.id }
         let result = try await call { bridge.conversation(target: conversation.target, type: conversation.type, completion: $0) }
         try require(current)
@@ -1394,6 +1504,7 @@ final class NativeIMService {
         let current = generation; let peer = try await businessPeerID(conversation); try require(current)
         try await business.change("im/conversation-messages/clear", body: ["peerType": .string(conversation.type == 3 ? "group" : "c2c"), "peerId": .string(peer)]); try require(current)
         lastKnownPreview[conversation.id] = nil
+        pendingGroupNames[conversation.id] = nil
         recentHistory.discard(conversation.id)
         checkedRecentGroup = nil
         historyVersions[conversation.id] = UUID(); completedHistoryPages[conversation.id] = nil; localHistoryCursors[conversation.id] = nil
@@ -1428,7 +1539,16 @@ final class NativeIMService {
         if conversationStartup.receive([updated]) { mergeConversations([updated]) }
         publish()
     }
-    func hide(_ conversation: NativeConversation) async throws { let current = generation; _ = try await call { bridge.hide(conversation.id, completion: $0) }; try require(current); if loadingConversations { conversationHiddenDuringRequest.insert(conversation.id) }; conversations.removeAll { $0.id == conversation.id }; publish() }
+    func hide(_ conversation: NativeConversation) async throws {
+        let current = generation
+        _ = try await call { bridge.hide(conversation.id, completion: $0) }
+        try require(current)
+        if loadingConversations { conversationHiddenDuringRequest.insert(conversation.id) }
+        pendingGroupNames[conversation.id] = nil
+        lastKnownPreview[conversation.id] = nil
+        conversations.removeAll { $0.id == conversation.id }
+        publish()
+    }
     func search(_ keyword: String, conversation: NativeConversation?, types: [Int] = [], page: Int = 1) async throws -> [NativeSearchHit] {
         try await searchPage(keyword, conversation: conversation, types: types, page: page).items
     }
@@ -1442,7 +1562,7 @@ final class NativeIMService {
         let raw = result["items"] as? [[String: Any]] ?? []
         let items: [NativeSearchHit] = raw.compactMap { data in
             guard let item = Self.item(data), let id = data["conversationID"] as? String, visibility.permits(item, conversationID: id), NativeMessagePin.control(item) == nil, !deletedIDs.contains(item.id), !revokedIDs.contains(item.id) else { return nil }
-            return NativeSearchHit(conversationID: id, title: data["conversationTitle"] as? String ?? "", message: item)
+            return NativeSearchHit(conversationID: id, title: pendingGroupNames[id]?.name ?? data["conversationTitle"] as? String ?? "", message: item)
         }
         return NativeSearchPage(items: items, hasMore: conversation != nil && raw.count == 40)
     }
@@ -1656,33 +1776,45 @@ final class NativeIMService {
         guard let outbox = outbox else { return }
         let entries = await outbox.snapshot()
         guard isActive, generation == current else { return }
-        outboxEntries = entries; publish()
+        outboxEntries = entries
+        let pendingIDs = Set(entries.filter { $0.state != .accepted }.map(\.clientMsgID))
+        pendingMessagePresentations = pendingMessagePresentations.filter { pendingIDs.contains($0.key) }
+        publish()
     }
 
     func visibleMessages(_ id: String) -> [ChatTextItem] {
         let isGroup = id.hasPrefix("sg_") || conversations.first(where: { $0.id == id })?.type == 3
         if isGroup, !groupVisibilityReady.contains(id) { return [] }
         let pending = outboxEntries.filter { $0.conversationID == id && $0.state != .accepted }.map { entry -> ChatTextItem in
+            if let cached = pendingMessagePresentations[entry.clientMsgID], cached.serialized == entry.serializedMessage {
+                return cached.item
+            }
             if let data = bridge.unpack(entry.serializedMessage), let item = Self.item(data) {
-                return ChatTextItem(id: item.id, senderID: item.senderID.isEmpty ? imUserID : item.senderID, text: item.text, timestamp: item.timestamp, status: item.status, seq: item.seq, avatar: item.avatar, senderName: item.senderName, contentType: item.contentType, isRead: item.isRead, serialized: item.serialized, media: item.media)
+                let presentation = ChatTextItem(id: item.id, senderID: item.senderID.isEmpty ? imUserID : item.senderID, text: item.text, timestamp: item.timestamp, status: item.status, seq: item.seq, avatar: item.avatar, senderName: item.senderName, contentType: item.contentType, isRead: item.isRead, serialized: item.serialized, media: item.media)
+                pendingMessagePresentations[entry.clientMsgID] = (entry.serializedMessage, presentation)
+                return presentation
             }
             return ChatTextItem(id: entry.clientMsgID, senderID: imUserID, text: entry.text, timestamp: entry.createdAt, status: 1)
         }
-        return sanitize(ChatTextItem.merge(pending, messages[id] ?? []))
+        // Stored history is already ordered by mergeMessages; avoid rebuilding it on status-only events.
+        let history = messages[id] ?? []
+        let visible = sanitize(pending.isEmpty ? history : ChatTextItem.merge(pending, history))
             .filter { visibility.permits($0, conversationID: id) && NativeMessagePin.control($0) == nil }
             .map { item in
                 guard item.status == 4 || pendingRecalls.contains(item.id) else { return item }
                 return recalledItem(item, text: recallLabel(for: item, group: isGroup))
             }
+        return ChatSystemNotice.collapseConsecutiveDuplicates(visible)
     }
 
     private func recallLabel(for item: ChatTextItem, group: Bool) -> String {
         let revoker = revokers[item.id]
         let name = revoker?.name.isEmpty == false ? revoker?.name : nil
         if pendingRecalls.contains(item.id), !revokedIDs.contains(item.id) { return "正在撤回…" }
-        if revoker?.id == imUserID || (revoker == nil && item.senderID == imUserID) { return "你撤回了一条消息" }
-        if item.senderID == imUserID, let revoker, !revoker.id.isEmpty { return "\(name ?? "管理员")撤回了你的消息" }
-        if group { return "\(name ?? (item.senderName.isEmpty ? "群成员" : item.senderName))撤回了一条消息" }
+        guard let revoker else { return "消息已撤回" }
+        if !revoker.id.isEmpty, revoker.id == imUserID { return "你撤回了一条消息" }
+        if item.senderID == imUserID, !revoker.id.isEmpty { return "\(name ?? "管理员")撤回了你的消息" }
+        if group { return "\(name ?? "群成员")撤回了一条消息" }
         return "对方撤回了一条消息"
     }
 
@@ -1751,6 +1883,62 @@ final class NativeIMService {
             catch { /* 失败保留已确认水位，不阻塞本地会话首屏。 */ }
         }
     }
+    func prepareVisibleGroupPreviews(_ rows: [NativeConversation]) {
+        guard isActive, loggedIn, !needsAuthentication else { return }
+        visibleGroupPreviewRows = Array(rows.lazy.filter { [self] row in
+            row.type == 3 && row.canOpen && !row.latestMessageID.isEmpty && !row.preview.isEmpty &&
+                !groupVisibilityReady.contains(row.id) && !isRoomDismissed(row) &&
+                GroupVisibility.supportsRetention(row.id)
+        }.prefix(12))
+        let visibleIDs = Set(visibleGroupPreviewRows.map(\.id))
+        groupPreviewAttempts = groupPreviewAttempts.filter { visibleIDs.contains($0.key) }
+        groupPreviewRetryTask?.cancel()
+        groupPreviewRetryTask = nil
+        processVisibleGroupPreviews()
+    }
+
+    private func processVisibleGroupPreviews() {
+        guard visibleGroupPreviewTask == nil, !visibleGroupPreviewRows.isEmpty else { return }
+        let current = generation
+        visibleGroupPreviewTask = Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            defer { if self.generation == current { self.visibleGroupPreviewTask = nil } }
+            while !Task.isCancelled, self.isActive, self.generation == current, self.loggedIn {
+                let now = ProcessInfo.processInfo.systemUptime
+                let pending = self.visibleGroupPreviewRows.filter { row in
+                    !self.groupVisibilityReady.contains(row.id) && !self.isRoomDismissed(row) &&
+                        (self.groupPreviewAttempts[row.id]?.count ?? 0) < 2
+                }
+                guard let row = pending.first(where: { (self.groupPreviewAttempts[$0.id]?.retryAt ?? 0) <= now }) else {
+                    if let next = pending.compactMap({ self.groupPreviewAttempts[$0.id]?.retryAt }).min() {
+                        self.scheduleVisibleGroupPreviewRetry(after: next - now, generation: current)
+                    }
+                    return
+                }
+                let count = (self.groupPreviewAttempts[row.id]?.count ?? 0) + 1
+                do {
+                    try await self.refreshGroupVisibility(row)
+                    self.groupPreviewAttempts[row.id] = nil
+                } catch {
+                    guard !Task.isCancelled, self.generation == current else { return }
+                    guard self.visibleGroupPreviewRows.contains(where: { $0.id == row.id }) else { continue }
+                    // Let the other visible rows finish before retrying an unavailable group once.
+                    self.groupPreviewAttempts[row.id] = (count, ProcessInfo.processInfo.systemUptime + 15)
+                }
+            }
+        }
+    }
+
+    private func scheduleVisibleGroupPreviewRetry(after delay: TimeInterval, generation current: UUID) {
+        groupPreviewRetryTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000)) }
+            catch { return }
+            guard let self, self.generation == current, !Task.isCancelled else { return }
+            self.groupPreviewRetryTask = nil
+            self.processVisibleGroupPreviews()
+        }
+    }
+
     private func scheduleVisibilityRefresh(_ conversation: NativeConversation) {
         guard visibilityRefreshTasks[conversation.id] == nil else { return }
         let current = generation
@@ -1770,7 +1958,7 @@ final class NativeIMService {
     }
 
     var conversationsWithForwardPreviews: [NativeConversation] {
-        guard !latestLocalForwards.isEmpty else { return conversations }
+        guard !latestLocalForwards.isEmpty || !pendingGroupNames.isEmpty else { return conversations }
         return conversations.enumerated().map { ($0.offset, $0.element, conversationTimestamp($0.element)) }
             .sorted { lhs, rhs in
                 if lhs.1.pinned != rhs.1.pinned { return lhs.1.pinned }
@@ -1778,20 +1966,54 @@ final class NativeIMService {
             }.map { $0.1 }
     }
 
+    func renameGroup(_ groupID: String, conversation: NativeConversation?, from previousName: String, to input: String) async throws {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw APIError.business(code: -1, message: "请输入群名称。") }
+        let current = generation
+        try require(current)
+        let before = conversation.flatMap { selected in conversations.first { $0.id == selected.id } }
+        let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
+        try await business.change("groups/settings/update", body: ["groupId": .string(groupID), "name": .string(name)])
+        try require(current)
+        guard name != previousName, let before,
+              let row = conversations.first(where: { $0.id == before.id }), !row.groupDismissed else { return }
+        let rename = GroupRenamePresentation(name: name, messageID: before.latestMessageID, sequence: before.latestSeq,
+                                             timestamp: max(timestamp, before.timestamp))
+        pendingGroupNames[row.id] = rename.updated(sdkTitle: row.title, messageID: row.latestMessageID,
+                                                  sequence: row.latestSeq, timestamp: row.timestamp)
+        publish()
+    }
+
+    func conversationTitle(_ conversation: NativeConversation) -> String {
+        pendingGroupNames[conversation.id]?.name ?? conversation.title
+    }
+
+    func roomTitle(_ conversation: NativeConversation) -> String {
+        let current = conversations.first { $0.id == conversation.id } ?? conversation
+        let title = conversationTitle(current)
+        return title.isEmpty ? "聊天" : title
+    }
+
     func conversationTimestamp(_ conversation: NativeConversation) -> Int64 {
-        localForwardPreview(conversation)?.createdAt ?? conversation.timestamp
+        max(localForwardPreview(conversation)?.createdAt ?? conversation.timestamp,
+            pendingGroupNames[conversation.id]?.previewTimestamp ?? 0)
     }
 
     func conversationPreview(_ conversation: NativeConversation) -> String {
         if conversation.groupDismissed { return conversation.preview }
-        if let queued = localForwardPreview(conversation) { return queued.text }
+        let renameTimestamp = pendingGroupNames[conversation.id]?.previewTimestamp
+        if let queued = localForwardPreview(conversation), queued.createdAt >= (renameTimestamp ?? 0) { return queued.text }
         if conversation.type == 3, !groupVisibilityReady.contains(conversation.id) { return "" }
+        if renameTimestamp != nil { return ChatSystemNotice.groupRenamedText }
         let previous = conversation.latestMessageID.isEmpty ? lastKnownPreview[conversation.id] : nil
         let candidate = previous.flatMap { revokedIDs.contains($0.latestMessageID) ? $0 : nil } ?? conversation
         let latest = ChatTextItem(id: candidate.latestMessageID.isEmpty ? "preview" : candidate.latestMessageID,
-            senderID: candidate.latestSender, text: "", timestamp: candidate.timestamp, status: 2, seq: candidate.latestSeq)
+            senderID: candidate.latestSender, text: "", timestamp: candidate.timestamp, status: candidate.latestStatus,
+            seq: candidate.latestSeq, senderName: candidate.latestSenderName)
         guard visibility.permits(latest, conversationID: conversation.id) else { return "" }
-        if revokedIDs.contains(candidate.latestMessageID) { return "[撤回]" }
+        if revokedIDs.contains(candidate.latestMessageID) || candidate.latestStatus == 4 {
+            return recallLabel(for: latest, group: conversation.type == 3)
+        }
         return conversation.preview
     }
     func conversationUnread(_ conversation: NativeConversation) -> Int {
@@ -1832,6 +2054,45 @@ final class NativeIMService {
     func mediaIsSending(_ item: ChatTextItem) -> Bool {
         guard item.senderID == imUserID, [102, 104].contains(item.contentType) else { return false }
         return outboxEntries.contains { $0.clientMsgID == item.id && [.prepared, .sending].contains($0.state) }
+    }
+
+    private func notifyIncomingMessage(_ item: ChatTextItem, target: String, type: Int, generation expected: UUID) async {
+        guard item.status != 4, [1, 3].contains(type), !notifiedIDs.contains(item.id),
+              UIApplication.shared.applicationState == .active else { return }
+        let prefix = "native.\(configuration.baseURL.host ?? "").\(account.profile.id)."
+        let preferences = UserDefaults.standard
+        func enabled() -> Bool {
+            !preferences.bool(forKey: prefix + "noDisturb") &&
+                (preferences.object(forKey: prefix + "message") == nil || preferences.bool(forKey: prefix + "message"))
+        }
+        func recent() -> Bool {
+            item.timestamp > Int64(Date().timeIntervalSince1970 * 1000) - 10_000
+        }
+        guard enabled(), recent() else { return }
+        do {
+            // The SDK can deliver the message callback before the conversation-list callback.
+            // Read the SDK's local row directly so a missing UI row cannot override mute.
+            let row = try await call(timeout: 1_000_000_000) {
+                bridge.localConversation(target: target, type: type, completion: $0)
+            }
+            try require(expected)
+            guard (row["muted"] as? Bool) == false, UIApplication.shared.applicationState == .active,
+                  !conversations.contains(where: { $0.type == type && $0.target == target && $0.muted }),
+                  enabled(), recent(), notifiedIDs.insert(item.id).inserted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = item.senderName.isEmpty ? "新消息" : item.senderName
+            content.body = item.text
+            if preferences.object(forKey: prefix + "sound") == nil || preferences.bool(forKey: prefix + "sound") {
+                content.sound = .default
+            }
+            try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "message-" + item.id,
+                                                                                  content: content, trigger: nil))
+        } catch is CancellationError {
+            return
+        } catch {
+            // A missing or unreadable conversation policy cannot permit a local alert.
+            print("[IM] Local notification skipped: \(Swift.type(of: error))")
+        }
     }
 
     private func event(_ name: String, payload: [String: Any]) async {
@@ -1912,16 +2173,9 @@ final class NativeIMService {
                     guard isActive, generation == eventGeneration else { return }
                     mergeMessages([item], conversationID: conversation.id)
                 }
-                if NativeMessagePin.control(item) == nil, item.senderID != imUserID, item.status != 4, item.timestamp > Int64(Date().timeIntervalSince1970 * 1000) - 10_000, notifiedIDs.insert(item.id).inserted {
-                    let prefix = "native.\(configuration.baseURL.host ?? "").\(account.profile.id)."
-                    let preferences = UserDefaults.standard
-                    let enabled = preferences.object(forKey: prefix + "message") == nil || preferences.bool(forKey: prefix + "message")
-                    if UIApplication.shared.applicationState == .active, enabled, !preferences.bool(forKey: prefix + "noDisturb") {
-                        let content = UNMutableNotificationContent(); content.title = item.senderName.isEmpty ? "新消息" : item.senderName; content.body = item.text
-                        if preferences.object(forKey: prefix + "sound") == nil || preferences.bool(forKey: prefix + "sound") { content.sound = .default }
-                        let request = UNNotificationRequest(identifier: "message-" + item.id, content: content, trigger: nil)
-                        try? await UNUserNotificationCenter.current().add(request)
-                    }
+                if NativeMessagePin.control(item) == nil, item.senderID != imUserID,
+                   let target, !matching.contains(where: \.muted) {
+                    await notifyIncomingMessage(item, target: target, type: type, generation: eventGeneration)
                 }
             }
         case "read":

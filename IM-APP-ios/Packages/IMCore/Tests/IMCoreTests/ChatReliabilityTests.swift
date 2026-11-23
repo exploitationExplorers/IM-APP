@@ -3,6 +3,24 @@ import Foundation
 @testable import IMCore
 
 final class ChatReliabilityTests: XCTestCase {
+    func testNewMentionArrivingDuringMarkReadIsPreserved() {
+        let before = ConversationMentionReminder.ReadState(messageID: "seen", sequence: 10, timestamp: 100, mentionType: 1)
+        let arrivedBeforeCallback = ConversationMentionReminder.ReadState(messageID: "new-mention", sequence: 11, timestamp: 101, mentionType: 1)
+        XCTAssertTrue(ConversationMentionReminder.canClear(expected: before, current: before))
+        XCTAssertFalse(ConversationMentionReminder.canClear(expected: before, current: arrivedBeforeCallback))
+        XCTAssertFalse(ConversationMentionReminder.canClear(expected: before, current: nil))
+        XCTAssertFalse(ConversationMentionReminder.canClear(expected: nil, current: arrivedBeforeCallback))
+    }
+
+    func testMentionReminderPreservesDirectAndAllSemantics() {
+        XCTAssertNil(ConversationMentionReminder.label(groupAtType: 0))
+        XCTAssertEqual(ConversationMentionReminder.label(groupAtType: 1), "[有人@我]")
+        XCTAssertEqual(ConversationMentionReminder.label(groupAtType: 2), "[@所有人]")
+        XCTAssertEqual(ConversationMentionReminder.label(groupAtType: 3), "[有人@我]")
+        XCTAssertEqual(ConversationMentionReminder.label(groupAtType: 4), "[群公告]")
+        XCTAssertNil(ConversationMentionReminder.label(groupAtType: 999))
+    }
+
     func testEmptyConversationSnapshotBeforeSyncCanReloadWithoutManualRefresh() {
         var budget = EmptyConversationReloadBudget()
         XCTAssertNil(budget.reserve(now: 0.105, connected: true, loggedIn: true, syncing: false, empty: true))
@@ -261,14 +279,15 @@ final class ChatReliabilityTests: XCTestCase {
     func testOnlyExactExistingLegacyEndpointsUpgradeOnDefaultOrigin() throws {
         let business = try XCTUnwrap(URL(string: IMEndpointPolicy.defaultOrigin + "/api/v1/"))
         XCTAssertEqual(try IMEndpointPolicy.resolve("http://8.154.44.197/openim-api", webSocket: false, businessBaseURL: business), IMEndpointPolicy.defaultOrigin + "/openim-api")
-        XCTAssertEqual(try IMEndpointPolicy.resolve("ws://8.154.44.197/openim-ws", webSocket: true, businessBaseURL: business), "wss://www.xn--jprz53bj9s.com/openim-ws")
+        XCTAssertEqual(try IMEndpointPolicy.resolve("ws://8.154.44.197/openim-ws", webSocket: true, businessBaseURL: business), "wss://api.whs188.xin/openim-ws")
         XCTAssertEqual(try IMEndpointPolicy.resolve("http://8.154.44.197:80/openim-api/", webSocket: false, businessBaseURL: business), IMEndpointPolicy.defaultOrigin + "/openim-api")
-        for source in ["http://8.154.44.197:8080/openim-api", "http://8.154.44.197/openim-api//", "http://8.154.44.197/other", "http://other.invalid/openim-api", "https://user:secret@im.invalid", "https://im.invalid?a=1", "https://im.invalid#fragment"] {
+        XCTAssertEqual(try IMEndpointPolicy.resolve("https://api.whs188.xin/openim-api", webSocket: false, businessBaseURL: business), IMEndpointPolicy.defaultOrigin + "/openim-api")
+        XCTAssertEqual(try IMEndpointPolicy.resolve("wss://api.whs188.xin/openim-ws/", webSocket: true, businessBaseURL: business), "wss://api.whs188.xin/openim-ws")
+        for source in ["http://8.154.44.197:8080/openim-api", "http://8.154.44.197/openim-api//", "http://8.154.44.197/other", "http://other.invalid/openim-api", "https://user:secret@im.invalid", "https://im.invalid?a=1", "https://im.invalid#fragment", "https://explicit-secure.invalid/api", "https://api.whs188.xin/other"] {
             XCTAssertThrowsError(try IMEndpointPolicy.resolve(source, webSocket: false, businessBaseURL: business))
         }
         let test = try XCTUnwrap(URL(string: "https://test.invalid/api/v1"))
         XCTAssertThrowsError(try IMEndpointPolicy.resolve("http://8.154.44.197/openim-api", webSocket: false, businessBaseURL: test))
-        XCTAssertEqual(try IMEndpointPolicy.resolve("https://explicit-secure.invalid/api", webSocket: false, businessBaseURL: test), "https://explicit-secure.invalid/api")
     }
 
     private func entry(_ id: String = "stable-sdk-client-id") -> OutboxEntry {

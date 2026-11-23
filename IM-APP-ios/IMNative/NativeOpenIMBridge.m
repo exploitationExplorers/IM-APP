@@ -4,6 +4,19 @@
 #import <OpenIMSDK/CallbackProxy.h>
 @import OpenIMCore;
 
+
+@interface OIMAtTextElem (NativeMessageSerialization)
+@end
+
+@implementation OIMAtTextElem (NativeMessageSerialization)
++ (NSArray *)mj_ignoredPropertyNames {
+    // SDK 3.8.3-hotfix.15 exposes computed, readonly flags. MJExtension otherwise
+    // serializes isAtAll then tries to assign it on restore, raising an exception.
+    // Apply to both directions, including nested quotes and legacy Outbox JSON.
+    return @[@"isAtAll", @"isAtSelf"];
+}
+@end
+
 @interface NativeOpenIMBridge () <OIMConversationListener, OIMAdvancedMsgListener, OIMCustomBusinessListener>
 @property(nonatomic, copy, nullable) NativeIMEvent events;
 @property(nonatomic, assign) BOOL alive;
@@ -114,10 +127,12 @@ static NSDictionary *ConversationData(OIMConversationInfo *conversation) {
     return @{@"id": conversation.conversationID ?: @"", @"type": @(conversation.conversationType),
              @"target": (conversation.conversationType == OIMConversationTypeC2C ? conversation.userID : conversation.groupID) ?: @"",
              @"title": conversation.showName ?: @"", @"unread": @(conversation.unreadCount),
-             @"ex": conversation.ex ?: @"",
+             @"ex": conversation.ex ?: @"", @"groupAtType": @(conversation.groupAtType),
              @"avatar": conversation.faceURL ?: @"", @"muted": @(conversation.recvMsgOpt != 0),
              @"latestMessageID": conversation.latestMsg.clientMsgID ?: @"", @"latestSeq": @(conversation.latestMsg.seq), @"latestSender": conversation.latestMsg.sendID ?: @"",
              @"groupDismissed": @(conversation.latestMsg.contentType == OIMMessageContentTypeDismissGroup),
+             @"latestContentType": @(conversation.latestMsg.contentType), @"latestStatus": @(conversation.latestMsg.status),
+             @"latestSenderName": conversation.latestMsg.senderNickname ?: @"",
              @"timestamp": @(conversation.latestMsgSendTime), @"pinned": @(conversation.isPinned),
              @"preview": conversation.latestMsg.status == OIMMessageStatusRevoke || conversation.latestMsg.contentType == OIMMessageContentTypeRevoke
                  ? @"[撤回]" : (conversation.latestMsg ? MessageText(conversation.latestMsg) : @"暂无消息")};
@@ -220,6 +235,16 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
     } onFailure:^(NSInteger code, NSString *msg) { completion(nil, NativeError(code)); }];
 }
 
+- (void)localConversationTarget:(NSString *)target type:(NSInteger)type completion:(NativeIMResult)completion {
+    if ((type != 1 && type != 3) || !target.length) { completion(nil, NativeError(-1)); return; }
+    NSString *conversationID = [OIMManager.manager getConversationIDBySessionType:(OIMConversationType)type sourceID:target];
+    if (!conversationID.length) { completion(nil, NativeError(-1)); return; }
+    [OIMManager.manager getMultipleConversation:@[conversationID] onSuccess:^(NSArray<OIMConversationInfo *> *items) {
+        OIMConversationInfo *item = items.firstObject;
+        completion([item.conversationID isEqualToString:conversationID] ? ConversationData(item) : @{}, nil);
+    } onFailure:^(NSInteger code, NSString *msg) { completion(nil, NativeError(code)); }];
+}
+
 - (void)historyConversation:(NSString *)conversation cursor:(NSString *)cursor count:(NSInteger)count completion:(NativeIMResult)completion {
     OIMGetAdvancedHistoryMessageListParam *request = [OIMGetAdvancedHistoryMessageListParam new];
     request.conversationID = conversation;
@@ -274,7 +299,12 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
 - (NSDictionary *)createAt:(NSString *)text users:(NSArray<NSDictionary *> *)users all:(BOOL)all quoted:(NSString *)quoted {
     OIMMessageInfo *quote = quoted.length ? [OIMMessageInfo mj_objectWithKeyValues:quoted] : nil;
     OIMMessageInfo *message;
-    if (all) message = [OIMMessageInfo createTextAtAllMessage:text displayText:@"@所有人" message:quote];
+    if (all) {
+        // hotfix.15's convenience method passes the raw JSON-quoted core tag.
+        // The public flag factory supplies the canonical ID and typed metadata.
+        OIMAtInfo *flag = [OIMMessageInfo createAtAllFlag:@"@所有人"];
+        message = [OIMMessageInfo createTextAtMessage:text atUsersID:@[flag.atUserID] atUsersInfo:@[flag] message:quote];
+    }
     else {
         NSMutableArray *ids = [NSMutableArray new], *infos = [NSMutableArray new];
         for (NSDictionary *user in users) { if (![user[@"id"] isKindOfClass:NSString.class]) continue; OIMAtInfo *info = [OIMAtInfo new]; info.atUserID = user[@"id"]; info.groupNickname = [user[@"name"] isKindOfClass:NSString.class] ? user[@"name"] : @""; [ids addObject:info.atUserID]; [infos addObject:info]; }
@@ -380,6 +410,9 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
 }
 - (void)markRead:(NSString *)conversation completion:(NativeIMResult)completion {
     [OIMManager.manager markConversationMessageAsRead:conversation onSuccess:^(NSString *data) { completion(@{}, nil); } onFailure:^(NSInteger code, NSString *msg) { completion(nil, NativeError(code)); }];
+}
+- (void)resetMention:(NSString *)conversation completion:(NativeIMResult)completion {
+    [OIMManager.manager resetConversationGroupAtType:conversation onSuccess:^(NSString *data) { completion(@{}, nil); } onFailure:^(NSInteger code, NSString *msg) { completion(nil, NativeError(code)); }];
 }
 - (void)clear:(NSString *)conversation completion:(NativeIMResult)completion {
     [OIMManager.manager clearConversationAndDeleteAllMsg:conversation onSuccess:^(NSString *data) { completion(@{}, nil); } onFailure:^(NSInteger code, NSString *msg) { completion(nil, NativeError(code)); }];

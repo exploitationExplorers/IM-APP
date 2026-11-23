@@ -94,7 +94,7 @@ swift test --package-path IM-APP-ios/Packages/IMCore
 
 ## 登录与页面
 
-普通登录默认连接现有 `https://www.xn--jprz53bj9s.com/api/v1`。`/auth/login` → `/me` 校验业务身份，再独立申请平台 `1` 的 `/im/token` 登录 SDK；业务用户 ID 和 IM userId 分开保存。Logo 长按保留开发配置与明确标注“不联网、不送达”的离线样例，不给真实账号注入样例会话。
+普通登录默认连接现有 `https://api.whs188.xin/api/v1`。`/auth/login` → `/me` 校验业务身份，再独立申请平台 `1` 的 `/im/token` 登录 SDK；业务用户 ID 和 IM userId 分开保存。Logo 长按保留开发配置与明确标注“不联网、不送达”的离线样例，不给真实账号注入样例会话。
 
 Keychain 使用 `AfterFirstUnlockThisDeviceOnly`、不云同步，保存业务会话而不保存密码。冷启动恢复资料；过期或明确 401 最多一次刷新，旋转凭据先安全保存。条件保存/清理防止迟到刷新或退出覆盖新登录。普通断线由 SDK 重连，不循环签发 Token。
 
@@ -118,7 +118,7 @@ Mac 编译成功后仍须验证：旧/新端媒体互通、头像/旧图片、�
 
 现有后端 `LoggingPushService` 是日志实现，登记 push-token 不等于 APNs 真正下发。实时音视频、后台推送、线上定制协议、正式身份/签名和旧库覆盖迁移分别验收。当前 staging 安装不覆盖旧正式 App，也不能证明覆盖迁移成功。
 
-Release / Archive Build Phase 仍明确阻断，未提供绕过开关。原生 iOS 不使用 uni-app 云打包；完成门禁后使用团队 Mac / CI 的 Xcode Archive → TestFlight / App Store。正式步骤见原生重构方案。当前不能宣称 iOS 同步故障已彻底解决或已具备生产替换条件。
+Release / Archive 已切换到生产身份 `com.ykl.yklapp` 和团队 `8A6G2VSXD4`，只接受 iPhoneOS 设备 SDK，并保留显式 `NATIVE_RELEASE_READY=YES` 门禁。原生 iOS 不使用 uni-app 云打包。代码冻结后用 `scripts/archive_appstore.sh` 执行 Xcode Archive 和 IPA 导出，再在 Organizer 或 Transporter 上传 App Store Connect。正式步骤见 [原生分发与更新操作](../docs/原生分发与更新操作.md#最终-app-store-正式包)。当前仍需完成最终前后端回归、真实签名和审核资料核对。
 
 ## 2026-11-17 原生规范重构与 Android 最新功能对齐
 

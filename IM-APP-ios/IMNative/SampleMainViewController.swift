@@ -9,9 +9,9 @@ private final class ConversationRowCell: UITableViewCell {
     private let muteLabel = UILabel()
     let line = UIView()
     private let unread = NativeCountBadge()
-    var unreadCount = 0 { didSet { updateUnreadBadge() } }
-    var muted = false { didSet { updateUnreadBadge() } }
-    var joinRequestPending = false { didSet { updateUnreadBadge() } }
+    var unreadCount = 0 { didSet { if oldValue != unreadCount { updateUnreadBadge() } } }
+    var muted = false { didSet { if oldValue != muted { updateUnreadBadge() } } }
+    var joinRequestPending = false { didSet { if oldValue != joinRequestPending { updateUnreadBadge() } } }
 
     private func updateUnreadBadge() {
         muteLabel.isHidden = !muted
@@ -23,19 +23,26 @@ private final class ConversationRowCell: UITableViewCell {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         selectionStyle = .none
+        backgroundColor = NativeChatColor.surface
         avatar.image = NativeUITheme.image("uni_avatar_1")
         avatar.contentMode = .scaleAspectFill
         avatar.clipsToBounds = true
         [avatar, name, preview, time, muteLabel, unread, line].forEach { contentView.addSubview($0) }
         name.text = "样例会话"
         preview.text = "这是本机样例会话，不会发送到服务器。"
-        name.textColor = UIColor(hex: 0x111111)
-        preview.textColor = UIColor(hex: 0x999999)
-        time.textColor = UIColor(hex: 0x999999)
+        name.textColor = NativeChatColor.body
+        preview.textColor = NativeChatColor.secondary
+        time.textColor = NativeChatColor.secondary
         time.text = "本地"
-        muteLabel.text = "免打扰"; muteLabel.textColor = NativeUITheme.secondary
+        muteLabel.text = "免打扰"; muteLabel.textColor = NativeChatColor.secondary
         muteLabel.isHidden = true
-        line.backgroundColor = UIColor(hex: 0xf0f1f4)
+        line.backgroundColor = NativeChatColor.line
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        avatar.cancel()
+        preview.attributedText = nil
     }
 
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
@@ -93,11 +100,13 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
     private var tabImages: [UIImageView] = []
     private var tabLabels: [UILabel] = []
     private let chatUnread = NativeCountBadge()
+    private let contactsUnread = NativeCountBadge()
     private var currentTab = 1
     private var unreadOnly = false
     private var latestPreview = "这是本机样例会话，不会发送到服务器。"
     private let conversation: LocalSampleConversation?
-    private lazy var pendingJoins = chat.map { NativePendingJoinRequests(service: $0) }
+    private lazy var pendingJoins = chat.map { NativePendingRequests(service: $0, source: .groupJoins(groupID: nil)) }
+    private lazy var pendingFriends = chat.map { NativePendingRequests(service: $0, source: .friends) }
     private var chatObserver: UUID?
     private let conversationRefresh = UIRefreshControl()
     private let loadMore = UIButton(type: .system)
@@ -105,6 +114,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
     private var minePage: NativeMineViewController?
     private struct RenderedConversation: Equatable {
         let conversation: NativeConversation
+        let title: String
         let preview: String
         let timestamp: Int64
         let unread: Int
@@ -112,9 +122,10 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
 
         func hasSamePresentation(as other: Self) -> Bool {
             preview == other.preview && timestamp == other.timestamp && unread == other.unread
-                && joinRequestPending == other.joinRequestPending && conversation.title == other.conversation.title
+                && joinRequestPending == other.joinRequestPending && title == other.title
                 && conversation.avatar == other.conversation.avatar && conversation.type == other.conversation.type
                 && conversation.muted == other.conversation.muted
+                && conversation.groupAtType == other.conversation.groupAtType
         }
     }
     private var renderedConversations: [RenderedConversation] = []
@@ -132,7 +143,10 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         if case .realAccount(let chat) = mode { return chat.account }
         return nil
     }
-    override var preferredStatusBarStyle: UIStatusBarStyle { currentTab == 2 && realAccount != nil ? .lightContent : .darkContent }
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        if currentTab == 2, realAccount != nil { return .lightContent }
+        return traitCollection.userInterfaceStyle == .dark ? .lightContent : .darkContent
+    }
     private var chat: NativeIMService? {
         if case .realAccount(let chat) = mode { return chat }
         return nil
@@ -142,7 +156,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         guard let chat else { return [] }
         return chat.conversationsWithForwardPreviews.filter {
             (!unreadOnly || chat.conversationUnread($0) > 0) &&
-            (keyword.isEmpty || $0.title.localizedCaseInsensitiveContains(keyword) || chat.conversationPreview($0).localizedCaseInsensitiveContains(keyword))
+            (keyword.isEmpty || chat.conversationTitle($0).localizedCaseInsensitiveContains(keyword) || chat.conversationPreview($0).localizedCaseInsensitiveContains(keyword))
         }
     }
 
@@ -151,6 +165,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         navigationController?.setNavigationBarHidden(true, animated: animated)
         if let chat = chat, chatObserver == nil { chatObserver = chat.observe { [weak self] in self?.refreshTab() } }
         pendingJoins?.start { [weak self] in self?.refreshTab() }
+        pendingFriends?.start { [weak self] in self?.refreshTab() }
         guard let conversation = conversation else { refreshTab(); return }
         Task { [weak self] in
             let messages = await conversation.snapshot()
@@ -160,11 +175,18 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         }
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        prepareVisibleGroupPreviews()
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        chat?.prepareVisibleGroupPreviews([])
         if let chatObserver = chatObserver { chat?.removeObserver(chatObserver) }
         chatObserver = nil
         pendingJoins?.stop()
+        pendingFriends?.stop()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -177,37 +199,40 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .white
+        view.backgroundColor = NativeChatColor.surface
         NativeUITheme.useCustomScrollEdges(table)
         [header, sampleNotice, searchBox, filter, table, empty, profilePanel, tabbar].forEach { view.addSubview($0) }
         [titleLabel, more, add].forEach { header.addSubview($0) }
-        titleLabel.textColor = NativeUITheme.body
+        titleLabel.textColor = NativeChatColor.body
         more.setImage(UIImage(systemName: "ellipsis"), for: .normal)
-        more.tintColor = NativeUITheme.body
+        more.tintColor = NativeChatColor.body
         more.accessibilityLabel = "更多"
         more.addTarget(self, action: #selector(showMore), for: .touchUpInside)
+        add.setImage(NativeUITheme.image("uni_icon_plus")?.withRenderingMode(.alwaysTemplate), for: .normal)
+        add.tintColor = NativeChatColor.body
         add.addTarget(self, action: #selector(showAdd), for: .touchUpInside)
         sampleNotice.text = chat?.statusText ?? NativeUITheme.sampleNotice
+        sampleNotice.isHidden = chat != nil && chat?.shouldShowStatusBanner == false
         sampleNotice.isUserInteractionEnabled = true
         sampleNotice.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(refreshRealConversations)))
-        sampleNotice.textColor = NativeUITheme.secondary
+        sampleNotice.textColor = NativeChatColor.secondary
         sampleNotice.textAlignment = .center
         sampleNotice.font = .systemFont(ofSize: 11)
-        sampleNotice.backgroundColor = UIColor(hex: 0xf6f7fb)
-        searchBox.backgroundColor = UIColor(hex: 0xf3f4f7)
+        sampleNotice.backgroundColor = NativeChatColor.field
+        searchBox.backgroundColor = NativeChatColor.field
         searchBox.addSubview(searchIcon)
         searchBox.addSubview(search)
         searchIcon.tintColor = UIColor(hex: 0x8a8f9c)
         search.placeholder = "搜索聊天 / 关键词"
         search.clearButtonMode = .whileEditing
-        search.textColor = NativeUITheme.body
+        search.textColor = NativeChatColor.body
         search.returnKeyType = .search
         search.addTarget(self, action: #selector(searchChanged), for: .editingChanged)
         search.delegate = self
-        filter.setTitleColor(NativeUITheme.secondary, for: .normal)
+        filter.setTitleColor(NativeChatColor.secondary, for: .normal)
         filter.addTarget(self, action: #selector(showFilter), for: .touchUpInside)
         table.separatorStyle = .none
-        table.backgroundColor = .white
+        table.backgroundColor = NativeChatColor.surface
         table.dataSource = self
         table.delegate = self
         table.register(ConversationRowCell.self, forCellReuseIdentifier: "conversation")
@@ -218,7 +243,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         loadMore.frame.size.height = 44
         loadMore.addTarget(self, action: #selector(loadMoreConversations), for: .touchUpInside)
         empty.textAlignment = .center
-        empty.textColor = NativeUITheme.body
+        empty.textColor = NativeChatColor.body
         empty.numberOfLines = 0
         configureProfile()
         if let chat = chat {
@@ -227,7 +252,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
             for child in [contacts as UIViewController, mine as UIViewController] { addChild(child); view.insertSubview(child.view, belowSubview: tabbar); child.didMove(toParent: self) }
             contactsPage = contacts; minePage = mine
         }
-        tabbar.backgroundColor = .white
+        tabbar.backgroundColor = NativeChatColor.surface
         tabbar.layer.shadowColor = UIColor.black.cgColor
         tabbar.layer.shadowOpacity = 0.05
         tabbar.layer.shadowOffset = CGSize(width: 0, height: -1)
@@ -244,6 +269,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
             button.addSubview(icon)
             button.addSubview(label)
             if index == 1 { button.addSubview(chatUnread) }
+            if index == 0 { button.addSubview(contactsUnread) }
             tabbar.addSubview(button)
             tabs.append(button)
             tabImages.append(icon)
@@ -264,8 +290,9 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         more.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: r(40), weight: .semibold), forImageIn: .normal)
         add.frame = CGRect(x: width - r(104), y: r(16), width: r(64), height: r(64))
         add.imageEdgeInsets = UIEdgeInsets(top: r(8), left: r(8), bottom: r(8), right: r(8))
+        let statusBottom = sampleNotice.isHidden ? header.frame.maxY : header.frame.maxY + 24
         sampleNotice.frame = CGRect(x: 0, y: header.frame.maxY, width: width, height: 24)
-        searchBox.frame = CGRect(x: r(40), y: sampleNotice.frame.maxY + r(16), width: width - r(80), height: r(72))
+        searchBox.frame = CGRect(x: r(40), y: statusBottom + r(16), width: width - r(80), height: r(72))
         searchBox.layer.cornerRadius = r(8)
         searchIcon.frame = CGRect(x: r(32), y: (r(72) - 16) / 2, width: 16, height: 16)
         search.frame = CGRect(x: r(32) + 16 + r(16), y: 0, width: searchBox.bounds.width - r(72) - 16, height: r(72))
@@ -282,11 +309,12 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         }
         chatUnread.frame = CGRect(x: width / 6 + r(10), y: r(3),
                                   width: r(chatUnread.displaysDot ? 12 : 50), height: r(chatUnread.displaysDot ? 12 : 32))
+        contactsUnread.frame = CGRect(x: width / 6 + r(10), y: r(3), width: r(50), height: r(32))
         table.frame = CGRect(x: 0, y: filter.frame.maxY + r(8), width: width, height: max(0, tabbar.frame.minY - filter.frame.maxY - r(8)))
         table.rowHeight = r(144) + r(1)
         empty.frame = CGRect(x: r(40), y: searchBox.frame.maxY + r(100), width: width - r(80), height: r(140))
         empty.font = .systemFont(ofSize: r(32))
-        profilePanel.frame = CGRect(x: r(40), y: sampleNotice.frame.maxY + r(40), width: width - r(80), height: max(0, tabbar.frame.minY - sampleNotice.frame.maxY - r(40)))
+        profilePanel.frame = CGRect(x: r(40), y: statusBottom + r(40), width: width - r(80), height: max(0, tabbar.frame.minY - statusBottom - r(40)))
         profileAvatar.frame = CGRect(x: r(8), y: 0, width: r(120), height: r(120))
         profileAvatar.layer.cornerRadius = r(60)
         profileName.frame = CGRect(x: r(160), y: r(30), width: profilePanel.bounds.width - r(160), height: r(60))
@@ -308,10 +336,10 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         profileAvatar.contentMode = .scaleAspectFill
         profileAvatar.clipsToBounds = true
         profileAvatar.accessibilityLabel = "默认头像"
-        profileName.textColor = NativeUITheme.body
-        profileFields.textColor = NativeUITheme.body
+        profileName.textColor = NativeChatColor.body
+        profileFields.textColor = NativeChatColor.body
         profileFields.numberOfLines = 0
-        profileWarning.textColor = NativeUITheme.secondary
+        profileWarning.textColor = NativeChatColor.secondary
         profileWarning.numberOfLines = 0
         guard let account = realAccount else { return }
         let profile = account.profile
@@ -330,8 +358,9 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         let titles = ["通讯录", "聊天", "我的"]
         titleLabel.text = titles[currentTab]
         for index in 0..<tabs.count {
-            tabImages[index].image = NativeUITheme.image("uni_tab_" + names[index] + (currentTab == index ? "_active" : ""))
-            tabLabels[index].textColor = currentTab == index ? NativeUITheme.primary : NativeUITheme.body
+            tabImages[index].image = NativeUITheme.image("uni_tab_" + names[index] + (currentTab == index ? "_active" : ""))?.withRenderingMode(.alwaysTemplate)
+            tabImages[index].tintColor = currentTab == index ? NativeChatColor.accent : NativeChatColor.body
+            tabLabels[index].textColor = currentTab == index ? NativeChatColor.accent : NativeChatColor.body
         }
         let conversations = chat?.conversations ?? []
         func total(muted: Bool) -> Int {
@@ -343,14 +372,20 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         chatUnread.setCount(badge.count, muted: badge.mutedOnly)
         chatUnread.accessibilityLabel = "聊天未读"
         chatUnread.accessibilityValue = badge.mutedOnly ? "免打扰消息" : ConversationUnreadBadge.text(badge.count)
+        let friendCount = pendingFriends?.monitor.count ?? 0
+        contactsUnread.setCount(friendCount)
+        contactsUnread.accessibilityLabel = "待处理好友申请"
+        contactsPage?.setPendingFriendCount(friendCount)
         let chat = currentTab == 1
         searchBox.isHidden = !chat
         filter.isHidden = !chat
         table.isHidden = !chat
+        if !chat { self.chat?.prepareVisibleGroupPreviews([]) }
         add.isHidden = currentTab == 2
         profilePanel.isHidden = true
         contactsPage?.view.isHidden = currentTab != 0; minePage?.view.isHidden = currentTab != 2
-        header.isHidden = currentTab == 2 && realAccount != nil; sampleNotice.isHidden = !chat
+        header.isHidden = currentTab == 2 && realAccount != nil
+        sampleNotice.isHidden = !chat || (realAccount != nil && self.chat?.shouldShowStatusBanner == false)
         filter.setTitle(unreadOnly ? "未读 ▾" : "全部 ▾", for: .normal)
         if realAccount != nil {
             sampleNotice.text = self.chat?.statusText
@@ -374,7 +409,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         guard let service = chat else { return }
         let pendingIDs = pendingJoins?.monitor.snapshot.conversationIDs ?? []
         let next = filteredConversations.map {
-            RenderedConversation(conversation: $0, preview: service.conversationPreview($0),
+            RenderedConversation(conversation: $0, title: service.conversationTitle($0), preview: service.conversationPreview($0),
                                  timestamp: service.conversationTimestamp($0),
                                  unread: service.conversationUnread($0),
                                  joinRequestPending: $0.type == 3 && pendingIDs.contains($0.id))
@@ -441,6 +476,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         }
         refreshTab()
         if currentTab == 0 { contactsPage?.reloadContent() }
+        if currentTab == 1 { prepareVisibleGroupPreviews() }
     }
     @objc private func searchChanged() { refreshTab() }
     func textFieldShouldReturn(_ textField: UITextField) -> Bool { textField.resignFirstResponder(); if let chat = chat, !(textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { navigationController?.pushViewController(NativeSearchController(service: chat, initialQuery: textField.text ?? ""), animated: true) }; return true }
@@ -530,7 +566,10 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
 
     @objc private func refreshRealConversations() {
         guard let chat = chat else { return }
-        Task { await chat.retryConversations() }
+        Task { [weak self] in
+            await chat.retryConversations()
+            self?.prepareVisibleGroupPreviews()
+        }
     }
     @objc private func loadMoreConversations() {
         guard let chat = chat else { return }
@@ -552,15 +591,38 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         if let chat, renderedConversations.indices.contains(indexPath.row) {
             let row = renderedConversations[indexPath.row]
             let item = row.conversation
-            cell.name.text = item.title.isEmpty ? "聊天" : item.title
+            cell.name.text = row.title.isEmpty ? "聊天" : row.title
             cell.muted = item.muted; cell.unreadCount = row.unread
             cell.joinRequestPending = row.joinRequestPending
-            cell.preview.text = row.joinRequestPending && row.preview.isEmpty ? "[入群申请]" : row.preview
+            let preview = row.joinRequestPending && row.preview.isEmpty ? "[入群申请]" : row.preview
+            if item.type == 3, !item.groupDismissed, !item.muted, row.unread > 0, !row.preview.isEmpty,
+               let reminder = ConversationMentionReminder.label(groupAtType: item.groupAtType) {
+                let text = NSMutableAttributedString(string: reminder + " " + preview, attributes: [.foregroundColor: NativeChatColor.secondary])
+                text.addAttribute(.foregroundColor, value: UIColor.systemRed, range: NSRange(location: 0, length: (reminder as NSString).length))
+                cell.preview.attributedText = text
+            } else {
+                cell.preview.attributedText = nil
+                cell.preview.text = preview
+            }
             cell.avatar.load(item.avatar, policy: chat.business.media, placeholder: item.type == 3 ? "uni_group_default" : "uni_avatar_default")
             cell.time.text = row.timestamp > 0 ? Date(timeIntervalSince1970: Double(row.timestamp) / 1000).formatted(date: .omitted, time: .shortened) : ""
         } else { cell.joinRequestPending = false; cell.muted = false; cell.unreadCount = 0; cell.preview.text = latestPreview }
         return cell
     }
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        prepareVisibleGroupPreviews(including: indexPath)
+    }
+
+    private func prepareVisibleGroupPreviews(including indexPath: IndexPath? = nil) {
+        guard let chat, currentTab == 1, view.window != nil,
+              navigationController?.topViewController === self else { return }
+        var visible = Set(table.indexPathsForVisibleRows ?? [])
+        if let indexPath { visible.insert(indexPath) }
+        chat.prepareVisibleGroupPreviews(visible.sorted().compactMap { path in
+            renderedConversations.indices.contains(path.row) ? renderedConversations[path.row].conversation : nil
+        })
+    }
+
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         if let chat = chat {
             guard renderedConversations.indices.contains(indexPath.row) else { return }

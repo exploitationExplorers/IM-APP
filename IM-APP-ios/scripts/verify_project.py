@@ -100,15 +100,26 @@ class IOSProjectStaticTests(unittest.TestCase):
         for selector in ["removeConversationListener:self", "removeAdvancedMsgListener:self", "Open_im_sdkSetAppBackgroundStatus", "Open_im_sdkNetworkStatusChanged"]:
             self.assertIn(selector, bridge)
 
-    def test_info_plist_and_staging_identity(self):
+    def test_info_plist_and_distribution_identities(self):
         with (IOS / "IMNative/Info.plist").open("rb") as file:
             info = plistlib.load(file)
         self.assertEqual(info["CFBundleIdentifier"], "$(PRODUCT_BUNDLE_IDENTIFIER)")
         self.assertNotIn("NSAppTransportSecurity", info)
-        self.assertEqual(self.project.count("PRODUCT_BUNDLE_IDENTIFIER = com.im.nativebootstrap.staging;"), 2)
-        self.assertNotIn("DEVELOPMENT_TEAM", self.project)
-        self.assertEqual(self.project.count("MARKETING_VERSION = 0.3.0;"), 2)
-        self.assertEqual(self.project.count("CURRENT_PROJECT_VERSION = 4;"), 2)
+        self.assertEqual(info["CFBundleDisplayName"], "$(NATIVE_DISPLAY_NAME)")
+        debug = re.search(
+            r'A900[0-9A-F]+ /\* Debug \*/ = \{(.*?)\n\t\t\};', self.project, re.S
+        ).group(1)
+        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER = com.im.nativebootstrap.staging;", debug)
+        self.assertNotIn("DEVELOPMENT_TEAM =", debug)
+        release = re.search(
+            r'A900[0-9A-F]+ /\* Release \*/ = \{(.*?)\n\t\t\};', self.project, re.S
+        ).group(1)
+        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER = com.ykl.yklapp;", release)
+        self.assertIn("DEVELOPMENT_TEAM = 8A6G2VSXD4;", release)
+        self.assertIn("SUPPORTED_PLATFORMS = iphoneos;", release)
+        self.assertIn('NATIVE_DISPLAY_NAME = "易可聊";', release)
+        scheme = IOS / "IMNative.xcodeproj/xcshareddata/xcschemes/IMNative.xcscheme"
+        self.assertEqual(ET.parse(scheme).find("ArchiveAction").attrib["buildConfiguration"], "Release")
         endpoints = json.loads((ROOT / "contracts/native-bootstrap/v1/runtime-endpoints.json").read_text(encoding="utf-8"))
         login = (IOS / "IMNative/LoginViewController.swift").read_text(encoding="utf-8")
         self.assertIn('private var serverAddress = "' + endpoints["api_base_url"] + '"', login)
@@ -121,7 +132,7 @@ class IOSProjectStaticTests(unittest.TestCase):
         self.assertEqual(service.count("business.imToken("), 2)  # 启动及独立的单次认证恢复
         business = (IOS / "IMNative/NativeBusiness.swift").read_text(encoding="utf-8")
         self.assertEqual(business.count('request("im/token"'), 1)
-        self.assertIn('body: ["platformId": .number(1)]', business)
+        self.assertIn('["platformId": .number(1)]', business)
         self.assertIn("credentialRecoveryBudget.reserve(failure)", service)
         # 媒体临时文件可以清理，但SDK目录/账号数据库不得自动删除。
         self.assertNotRegex(service, r"removeItem\s*\(\s*at:\s*(?:storageDirectory|sdkDirectory|namespace|root|directory)\b")
@@ -157,6 +168,29 @@ class IOSProjectStaticTests(unittest.TestCase):
         for name in names:
             self.assertTrue((catalog / (name + ".imageset/Contents.json")).is_file(), name)
 
+    def test_privacy_manifest_exists_and_is_bundled(self):
+        manifest = IOS / "IMNative/PrivacyInfo.xcprivacy"
+        self.assertTrue(manifest.is_file(), str(manifest))
+        with manifest.open("rb") as file:
+            data = plistlib.load(file)
+        accessed = data.get("NSPrivacyAccessedAPITypes", [])
+        self.assertTrue(accessed)
+        for entry in accessed:
+            self.assertIn("NSPrivacyAccessedAPIType", entry)
+            self.assertTrue(entry.get("NSPrivacyAccessedAPITypeReasons"))
+        resources = re.search(r"isa = PBXResourcesBuildPhase;.*?files = \((.*?)\);", self.project, re.S).group(1)
+        reference = re.search(
+            r"([A-F0-9]{24})\s*(?:/\*.*?\*/\s*)?=\s*\{isa = PBXFileReference;[^}]*path = PrivacyInfo\.xcprivacy;",
+            self.project,
+        )
+        self.assertIsNotNone(reference)
+        build = re.search(
+            r"([A-F0-9]{24})\s*/\*.*?\*/\s*=\s*\{isa = PBXBuildFile; fileRef = " + reference.group(1),
+            self.project,
+        )
+        self.assertIsNotNone(build)
+        self.assertIn(build.group(1), resources)
+
     def test_legal_documents_exist_and_webview_restricts_navigation(self):
         for name in ["agreement.html", "privacy.html"]:
             path = IOS / "IMNative/Legal" / name
@@ -178,10 +212,50 @@ class IOSProjectStaticTests(unittest.TestCase):
         shell = "/bin/sh" if os.name != "nt" else r"C:\Program Files\Git\bin\bash.exe"
         if not Path(shell).is_file():
             self.skipTest("本机无可执行 POSIX shell；发布脚本运行待验证")
-        for configuration, action, expected in [("Debug", "build", 0), ("Release", "build", 1), ("Debug", "install", 1)]:
-            environment = dict(os.environ, CONFIGURATION=configuration, ACTION=action)
-            result = subprocess.run([shell, "-c", script], env=environment, capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        unconfigured = dict(
+            CONFIGURATION="Debug",
+            ACTION="install",
+            PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp.nativetest",
+            DEVELOPMENT_TEAM="8A6G2VSXD4",
+            PLATFORM_NAME="iphoneos",
+            NATIVE_RELEASE_READY="",
+            NATIVE_RELEASE_VERSION="",
+            NATIVE_RELEASE_BUILD="",
+            MARKETING_VERSION="0.3.0",
+            CURRENT_PROJECT_VERSION="4",
+            NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="",
+            NATIVE_APPSTORE_URL="",
+            NATIVE_TESTFLIGHT_URL="",
+            NATIVE_UPDATE_MANIFEST_URL="",
+        )
+        production = dict(
+            unconfigured,
+            CONFIGURATION="Release",
+            PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp",
+            NATIVE_RELEASE_READY="YES",
+            NATIVE_RELEASE_VERSION="0.3.0",
+            NATIVE_RELEASE_BUILD="4",
+        )
+        cases = [
+            (dict(unconfigured, CONFIGURATION="Debug", ACTION="build"), 0),
+            (dict(production, ACTION="build"), 0),
+            (dict(production, ACTION="install"), 0),
+            (dict(unconfigured, CONFIGURATION="Release", ACTION="build"), 1),
+            (dict(unconfigured, CONFIGURATION="Release"), 1),
+            (dict(unconfigured, CONFIGURATION="Debug"), 1),
+            (dict(production, PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp.nativetest"), 1),
+            (dict(production, DEVELOPMENT_TEAM=""), 1),
+            (dict(production, PLATFORM_NAME="iphonesimulator"), 1),
+            (dict(production, NATIVE_RELEASE_READY="NO"), 1),
+            (dict(production, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/update.json"), 1),
+            (dict(production, NATIVE_TESTFLIGHT_URL="https://testflight.apple.com/join/example"), 1),
+        ]
+        for settings, expected in cases:
+            with self.subTest(settings=settings):
+                environment = dict(os.environ, **settings)
+                result = subprocess.run([shell, "-c", script], env=environment, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
 
 
 if __name__ == "__main__":

@@ -59,7 +59,7 @@ final class NativeMessageCell: UICollectionViewCell {
         [avatar, bubble, receipt, sender, selectionCircle].forEach { contentView.addSubview($0) }
         selectionCircle.contentMode = .scaleAspectFit
         selectionCircle.isHidden = true
-        receipt.textColor = NativeUITheme.secondary; sender.textColor = NativeUITheme.secondary
+        receipt.textColor = NativeChatColor.secondary; sender.textColor = NativeChatColor.secondary
         sender.lineBreakMode = .byTruncatingTail
         bubble.addSubview(label)
         bubble.addSubview(mediaView); mediaView.contentMode = .scaleAspectFill; mediaView.clipsToBounds = true
@@ -77,7 +77,7 @@ final class NativeMessageCell: UICollectionViewCell {
         }
         bubble.addSubview(mediaSpinner); mediaSpinner.color = .white; mediaSpinner.backgroundColor = UIColor.black.withAlphaComponent(0.35); mediaSpinner.layer.cornerRadius = 18; mediaSpinner.hidesWhenStopped = true
         bubble.layer.mask = bubbleMask
-        contentView.addSubview(dateLabel); dateLabel.textAlignment = .center; dateLabel.textColor = NativeUITheme.secondary
+        contentView.addSubview(dateLabel); dateLabel.textAlignment = .center; dateLabel.textColor = NativeChatColor.secondary
         avatar.isUserInteractionEnabled = true; avatar.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(avatarTapped)))
         bubble.addSubview(quoteView); quoteView.addSubview(quoteImage); quoteView.addSubview(quoteLabel); quoteView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(quoteTapped))); quoteView.backgroundColor = UIColor.black.withAlphaComponent(0.06); quoteLabel.numberOfLines = 2; quoteImage.contentMode = .scaleAspectFill; quoteImage.clipsToBounds = true
         bubble.addSubview(cardImage); bubble.addSubview(cardAction); cardImage.contentMode = .scaleAspectFill; cardImage.clipsToBounds = true; cardAction.textAlignment = .center
@@ -101,8 +101,8 @@ final class NativeMessageCell: UICollectionViewCell {
         hasMedia = false; mediaView.isHidden = true; card = nil; quoted = nil; dateText = nil; quoteView.isHidden = true; cardImage.isHidden = true; cardAction.isHidden = true; onAvatarTap = nil; onQuoteTap = nil
         if resetResources { mediaView.cancel(); cardImage.cancel(); quoteImage.cancel(); avatar.image = NativeUITheme.image(isMine ? "uni_avatar_me" : "uni_avatar_1") }
         messageText = text; self.isMine = isMine; statusText = status
-        bubble.backgroundColor = isMine ? NativeUITheme.mineBubble : .white
-        label.textColor = isMine ? .white : UIColor(hex: 0x222222)
+        bubble.backgroundColor = isMine ? NativeUITheme.mineBubble : NativeChatColor.bubble
+        label.textColor = isMine ? .white : NativeChatColor.body
         setNeedsLayout()
     }
 
@@ -119,7 +119,7 @@ final class NativeMessageCell: UICollectionViewCell {
         timestamp = message.timestamp
         systemMessage = message.status == 4 || message.contentType >= 1000 || message.contentType == 0
         sender.text = group && !mine && !systemMessage ? message.senderName : nil
-        receipt.textColor = message.isRead ? NativeUITheme.primary : NativeUITheme.secondary
+        receipt.textColor = message.isRead ? NativeChatColor.accent : NativeChatColor.secondary
         if statusText == "已提交" { statusText = message.isRead ? "✓✓" : "✓" }
         else if statusText == "已读" { statusText = "✓✓" }
         else if ["发送中", "已保存待发"].contains(statusText) { statusText = "◷" }
@@ -131,7 +131,7 @@ final class NativeMessageCell: UICollectionViewCell {
             self.card = card
             let ownInvitation = mine && card.kind == .invitation
             messageText = (ownInvitation ? "你邀请对方加入群聊" : card.title) + "\n" + card.summary
-            bubble.backgroundColor = .white
+            bubble.backgroundColor = NativeChatColor.bubble
             cardImage.isHidden = false
             let inviteStatus = card.kind == .invitation ? service.inviteStatus(card.token) : nil
             cardAction.isHidden = ownInvitation
@@ -180,7 +180,7 @@ final class NativeMessageCell: UICollectionViewCell {
         paragraph.minimumLineHeight = r(45)
         paragraph.maximumLineHeight = r(45)
         paragraph.lineBreakMode = .byCharWrapping
-        let text = NSAttributedString(string: messageText, attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: isMine ? UIColor.white : UIColor(hex: 0x222222)])
+        let text = NSAttributedString(string: messageText, attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: isMine ? UIColor.white : NativeChatColor.body])
         let selectionInset = selectionCircle.isHidden ? 0 : r(50)
         let maximum = max(r(80), (width - r(48)) * 0.70 - r(44) - selectionInset)
         let rect = text.boundingRect(with: CGSize(width: maximum, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
@@ -215,7 +215,7 @@ final class NativeMessageCell: UICollectionViewCell {
         selectionCircle.isHidden = selected == nil
         if let selected {
             selectionCircle.image = UIImage(systemName: selected ? "checkmark.circle.fill" : "circle")
-            selectionCircle.tintColor = selected ? NativeUITheme.primary : NativeUITheme.secondary
+            selectionCircle.tintColor = selected ? NativeUITheme.primary : NativeChatColor.secondary
         }
         setNeedsLayout()
     }
@@ -234,7 +234,7 @@ final class NativeMessageCell: UICollectionViewCell {
         let avatarX = mine ? width - r(24) - r(72) : r(24) + leadingInset
         let dateHeight: CGFloat = dateText == nil ? 0 : r(68); dateLabel.isHidden = dateText == nil; dateLabel.font = .systemFont(ofSize: r(22))
         let dateWidth = min(width - r(64), dateLabel.intrinsicContentSize.width + r(36))
-        dateLabel.frame = CGRect(x: (width - dateWidth) / 2, y: r(12), width: dateWidth, height: r(43)); dateLabel.backgroundColor = UIColor(hex: 0xd8dbe2); dateLabel.layer.cornerRadius = r(12); dateLabel.clipsToBounds = true
+        dateLabel.frame = CGRect(x: (width - dateWidth) / 2, y: r(12), width: dateWidth, height: r(43)); dateLabel.backgroundColor = NativeChatColor.date; dateLabel.layer.cornerRadius = r(12); dateLabel.clipsToBounds = true
         avatar.frame = CGRect(x: avatarX, y: r(16) + dateHeight, width: r(72), height: r(72))
         avatar.layer.cornerRadius = r(36)
         selectionCircle.frame = CGRect(x: r(24), y: avatar.frame.midY - r(18), width: r(36), height: r(36))
@@ -255,8 +255,8 @@ final class NativeMessageCell: UICollectionViewCell {
         videoDuration.frame = CGRect(x: (bubbleWidth - durationWidth) / 2, y: mediaHeight - r(55), width: durationWidth, height: r(39))
         mediaSpinner.frame = CGRect(x: (bubbleWidth - 36) / 2, y: (mediaHeight - 36) / 2, width: 36, height: 36)
         videoPlay.isHidden = videoMetadata == nil || mediaSpinner.isAnimating
-        if let quote = quoted { quoteView.frame = CGRect(x: r(16), y: bubbleHeight - r(100), width: bubbleWidth - r(32), height: r(84)); quoteImage.frame = CGRect(x: r(8), y: r(10), width: r(64), height: r(64)); quoteLabel.frame = CGRect(x: quote.image.isEmpty ? r(12) : r(84), y: r(8), width: quoteView.bounds.width - (quote.image.isEmpty ? r(24) : r(96)), height: r(68)); quoteLabel.font = .systemFont(ofSize: r(24)); quoteLabel.textColor = isMine ? UIColor.white.withAlphaComponent(0.9) : NativeUITheme.secondary }
-        if card != nil { cardImage.frame = CGRect(x: r(24), y: r(24), width: r(96), height: r(96)); cardImage.layer.cornerRadius = r(12); label.frame = CGRect(x: r(140), y: r(18), width: bubbleWidth - r(164), height: r(130)); label.text = messageText; label.font = .systemFont(ofSize: r(28)); label.textColor = NativeUITheme.body; cardAction.frame = CGRect(x: r(24), y: r(164), width: bubbleWidth - r(48), height: r(64)); cardAction.font = .systemFont(ofSize: r(28), weight: .medium); cardAction.textColor = NativeUITheme.primary; cardAction.backgroundColor = UIColor(hex: 0xf3f4f7); cardAction.layer.cornerRadius = r(10); cardAction.clipsToBounds = true }
+        if let quote = quoted { quoteView.frame = CGRect(x: r(16), y: bubbleHeight - r(100), width: bubbleWidth - r(32), height: r(84)); quoteImage.frame = CGRect(x: r(8), y: r(10), width: r(64), height: r(64)); quoteLabel.frame = CGRect(x: quote.image.isEmpty ? r(12) : r(84), y: r(8), width: quoteView.bounds.width - (quote.image.isEmpty ? r(24) : r(96)), height: r(68)); quoteLabel.font = .systemFont(ofSize: r(24)); quoteLabel.textColor = isMine ? UIColor.white.withAlphaComponent(0.9) : NativeChatColor.secondary }
+        if card != nil { cardImage.frame = CGRect(x: r(24), y: r(24), width: r(96), height: r(96)); cardImage.layer.cornerRadius = r(12); label.frame = CGRect(x: r(140), y: r(18), width: bubbleWidth - r(164), height: r(130)); label.text = messageText; label.font = .systemFont(ofSize: r(28)); label.textColor = NativeChatColor.body; cardAction.frame = CGRect(x: r(24), y: r(164), width: bubbleWidth - r(48), height: r(64)); cardAction.font = .systemFont(ofSize: r(28), weight: .medium); cardAction.textColor = NativeChatColor.accent; cardAction.backgroundColor = NativeChatColor.field; cardAction.layer.cornerRadius = r(10); cardAction.clipsToBounds = true }
         let radius = r(16)
         let sharp = r(4)
         let topLeft = mine ? radius : sharp
@@ -277,7 +277,7 @@ final class NativeMessageCell: UICollectionViewCell {
         if systemMessage {
             bubble.backgroundColor = .clear; bubble.layer.mask = nil
             bubble.frame = CGRect(x: r(40), y: dateHeight + r(12), width: width - r(80), height: bubbleHeight)
-            label.frame = bubble.bounds; label.text = messageText; label.textAlignment = .center; label.textColor = NativeUITheme.secondary; label.font = .systemFont(ofSize: r(23))
+            label.frame = bubble.bounds; label.text = messageText; label.textAlignment = .center; label.textColor = NativeChatColor.secondary; label.font = .systemFont(ofSize: r(23))
         } else { bubble.layer.mask = bubbleMask; label.textAlignment = .left }
     }
 
@@ -327,50 +327,54 @@ final class SampleConversationViewController: UIViewController {
         navigationController?.setNavigationBarHidden(true, animated: animated)
     }
 
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        traitCollection.userInterfaceStyle == .dark ? .lightContent : .darkContent
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(hex: 0xe6e8ee)
+        view.backgroundColor = NativeChatColor.page
         let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(72)))
         let group = NSCollectionLayoutGroup.vertical(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(72)), subitems: [item])
         collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout(section: NSCollectionLayoutSection(group: group)))
-        collection.backgroundColor = UIColor(hex: 0xe6e8ee)
+        collection.backgroundColor = NativeChatColor.page
         collection.keyboardDismissMode = .interactive
         collection.register(NativeMessageCell.self, forCellWithReuseIdentifier: "message")
         collection.accessibilityIdentifier = "sampleMessageList"
         let contentViews: [UIView] = [header, collection, composer]
         contentViews.forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
-        header.backgroundColor = .white
+        header.backgroundColor = NativeChatColor.surface
         [back, heading, more, notice].forEach { header.addSubview($0) }
         back.setTitle("‹", for: .normal)
-        back.setTitleColor(UIColor(hex: 0x1a1a1a), for: .normal)
+        back.setTitleColor(NativeChatColor.body, for: .normal)
         back.accessibilityLabel = "返回"
         back.addTarget(self, action: #selector(goBack), for: .touchUpInside)
         heading.text = "样例会话"
-        heading.textColor = UIColor(hex: 0x111111)
+        heading.textColor = NativeChatColor.body
         more.setTitle("⋯", for: .normal)
-        more.setTitleColor(UIColor(hex: 0x444444), for: .normal)
+        more.setTitleColor(NativeChatColor.body, for: .normal)
         more.addTarget(self, action: #selector(showConversationMenu), for: .touchUpInside)
         notice.text = NativeUITheme.sampleNotice
         notice.font = .systemFont(ofSize: 11)
-        notice.textColor = NativeUITheme.secondary
+        notice.textColor = NativeChatColor.secondary
         notice.textAlignment = .center
-        notice.backgroundColor = UIColor(hex: 0xf6f7fb)
-        composer.backgroundColor = UIColor(hex: 0xf7f7f7)
+        notice.backgroundColor = NativeChatColor.field
+        composer.backgroundColor = NativeChatColor.composer
         [mic, inputBox, plus, send].forEach { composer.addSubview($0) }
         mic.addTarget(self, action: #selector(unsupportedVoice), for: .touchUpInside)
-        inputBox.backgroundColor = .white
+        inputBox.backgroundColor = NativeChatColor.field
         inputBox.addSubview(input)
         inputBox.addSubview(emoji)
         input.attributedPlaceholder = NSAttributedString(string: "输入消息", attributes: [.foregroundColor: UIColor(hex: 0xb0b0b0)])
-        input.textColor = NativeUITheme.body
+        input.textColor = NativeChatColor.body
         input.returnKeyType = .done
         input.accessibilityIdentifier = "sampleMessageInput"
         input.addTarget(self, action: #selector(inputChanged), for: .editingChanged)
         emoji.setTitle("☺", for: .normal)
-        emoji.setTitleColor(UIColor(hex: 0x666666), for: .normal)
+        emoji.setTitleColor(NativeChatColor.secondary, for: .normal)
         emoji.addTarget(self, action: #selector(unsupportedEmoji), for: .touchUpInside)
         plus.setTitle("＋", for: .normal)
-        plus.setTitleColor(UIColor(hex: 0x333333), for: .normal)
+        plus.setTitleColor(NativeChatColor.body, for: .normal)
         plus.addTarget(self, action: #selector(showAttachments), for: .touchUpInside)
         send.setTitle("传送", for: .normal)
         send.setTitleColor(.white, for: .normal)

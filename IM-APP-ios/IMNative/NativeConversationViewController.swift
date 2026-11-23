@@ -13,9 +13,9 @@ private final class NativeComposerActionButton: UIButton {
     init(title: String, icon: String) {
         super.init(frame: .zero)
         accessibilityLabel = title; isAccessibilityElement = true
-        iconBox.backgroundColor = .white; iconBox.isUserInteractionEnabled = false
+        iconBox.backgroundColor = NativeChatColor.surface; iconBox.isUserInteractionEnabled = false
         iconView.image = NativeUITheme.image(icon); iconView.contentMode = .scaleAspectFit
-        caption.text = title; caption.textColor = UIColor(hex: 0x666666); caption.textAlignment = .center
+        caption.text = title; caption.textColor = NativeChatColor.secondary; caption.textAlignment = .center
         addSubview(iconBox); iconBox.addSubview(iconView); addSubview(caption)
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
@@ -109,6 +109,8 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     private let voicePanel = UIView(); private let voiceLabel = UILabel(); private let voiceCancel = UIButton(type: .system); private let voiceAction = UIButton(type: .system); private let voicePlay = UIButton(type: .system)
     private let attachmentPanel = UIView(); private var attachmentButtons: [NativeComposerActionButton] = []; private var attachmentsVisible = false
     private var emojiPanel: NativeEmojiPanel!; private var emojiVisible = false
+    private var mentionPanel: NativeAtMentionPanel!; private var mentionVisible = false
+    private var atMentionStart = -1; private var mentionKeyword = ""; private var mentionGroup: NativeGroup?
     private var readTask: Task<Void, Never>?
     private let focusID: String?; private var focusPending: Bool; private var focusedInitially = false
     private var mentionDraft: [NativeGroupMember] = []; private var mentionAll = false
@@ -178,11 +180,15 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         mediaPrefetch.update(items: service.visibleMessages(conversation.id), service: service, scope: conversation.type == 3 ? .group : .direct)
     }
 
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        traitCollection.userInterfaceStyle == .dark ? .lightContent : .darkContent
+    }
+
     override func viewDidLoad() {
         NotificationCenter.default.addObserver(self, selector: #selector(pauseMediaPrefetch), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(resumeMediaPrefetch), name: UIApplication.didBecomeActiveNotification, object: nil)
         super.viewDidLoad()
-        view.backgroundColor = UIColor(hex: 0xe6e8ee)
+        view.backgroundColor = NativeChatColor.page
         let layout = UICollectionViewFlowLayout()
         layout.estimatedItemSize = .zero; layout.minimumLineSpacing = 0; layout.minimumInteritemSpacing = 0
         collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -200,28 +206,28 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let contentViews: [UIView] = [header, collection, composer]
         contentViews.forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
         installHistoryStatus()
-        latest.setTitle("↓ 最新", for: .normal); latest.backgroundColor = .white; latest.setTitleColor(NativeUITheme.primary, for: .normal); latest.layer.cornerRadius = 18; latest.layer.shadowOpacity = 0.1; latest.layer.shadowRadius = 6; latest.isHidden = true; latest.addTarget(self, action: #selector(returnLatest), for: .touchUpInside); view.addSubview(latest)
-        header.backgroundColor = .white
+        latest.setTitle("↓ 最新", for: .normal); latest.backgroundColor = NativeChatColor.surface; latest.setTitleColor(NativeChatColor.accent, for: .normal); latest.layer.cornerRadius = 18; latest.layer.shadowOpacity = 0.1; latest.layer.shadowRadius = 6; latest.isHidden = true; latest.addTarget(self, action: #selector(returnLatest), for: .touchUpInside); view.addSubview(latest)
+        header.backgroundColor = NativeChatColor.surface
         [back, heading, more, notice, pinTitle, pinLine, dismissPin].forEach { header.addSubview($0) }
-        pinTitle.textColor = NativeUITheme.primary; pinLine.backgroundColor = NativeUITheme.primary
+        pinTitle.textColor = NativeChatColor.accent; pinLine.backgroundColor = NativeChatColor.accent
         dismissPin.setTitle("×", for: .normal)
-        dismissPin.setTitleColor(NativeUITheme.secondary, for: .normal)
+        dismissPin.setTitleColor(NativeChatColor.secondary, for: .normal)
         dismissPin.accessibilityLabel = "取消消息置顶"
         dismissPin.addTarget(self, action: #selector(cancelPinnedFromBanner), for: .touchUpInside)
-        back.setImage(NativeUITheme.image("uni_icon_back"), for: .normal); back.setTitleColor(NativeUITheme.body, for: .normal)
+        back.setImage(NativeUITheme.image("uni_icon_back")?.withRenderingMode(.alwaysTemplate), for: .normal); back.tintColor = NativeChatColor.body; back.setTitleColor(NativeChatColor.body, for: .normal)
         back.accessibilityLabel = "返回"; back.addTarget(self, action: #selector(goBack), for: .touchUpInside)
-        heading.text = conversation.title.isEmpty ? "聊天" : conversation.title
-        heading.textColor = NativeUITheme.body
+        heading.text = service.roomTitle(conversation)
+        heading.textColor = NativeChatColor.body
         heading.isUserInteractionEnabled = true
         heading.accessibilityTraits.insert(.button)
         heading.accessibilityHint = "查看聊天详情"
         heading.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openDetails)))
-        more.setTitle("⋯", for: .normal); more.setTitleColor(NativeUITheme.body, for: .normal)
+        more.setTitle("⋯", for: .normal); more.setTitleColor(NativeChatColor.body, for: .normal)
         more.addTarget(self, action: #selector(showMenu), for: .touchUpInside)
         notice.textAlignment = .center; notice.font = .systemFont(ofSize: 10); notice.numberOfLines = 2
-        notice.isUserInteractionEnabled = true; notice.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openPinned))); notice.textColor = NativeUITheme.secondary; notice.backgroundColor = UIColor(hex: 0xf6f7fb)
-        composer.backgroundColor = UIColor(hex: 0xf7f7f7)
-        composer.addSubview(pendingMediaButton); pendingMediaButton.backgroundColor = .white; pendingMediaButton.setTitleColor(NativeUITheme.primary, for: .normal); pendingMediaButton.addTarget(self, action: #selector(showPendingAttachments), for: .touchUpInside)
+        notice.isUserInteractionEnabled = true; notice.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openPinned))); notice.textColor = NativeChatColor.secondary; notice.backgroundColor = NativeChatColor.field
+        composer.backgroundColor = NativeChatColor.composer
+        composer.addSubview(pendingMediaButton); pendingMediaButton.backgroundColor = NativeChatColor.surface; pendingMediaButton.setTitleColor(NativeChatColor.accent, for: .normal); pendingMediaButton.addTarget(self, action: #selector(showPendingAttachments), for: .touchUpInside)
         [mic, inputBox, plus, send].forEach { composer.addSubview($0) }
         composer.addSubview(quoteBar)
         quoteBar.onClose = { [weak self] in
@@ -231,17 +237,20 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         updateQuoteBar()
         composer.addSubview(voicePanel); [voiceLabel, voiceCancel, voiceAction, voicePlay].forEach { voicePanel.addSubview($0) }; voicePanel.isHidden = true
         voiceLabel.textAlignment = .center; voiceCancel.setTitle("取消", for: .normal); voiceCancel.addTarget(self, action: #selector(cancelVoice), for: .touchUpInside); voiceAction.addTarget(self, action: #selector(voiceActionTapped), for: .touchUpInside); voicePlay.setTitle("▶ 试听", for: .normal); voicePlay.addTarget(self, action: #selector(previewVoice), for: .touchUpInside)
-        composer.addSubview(attachmentPanel); attachmentPanel.backgroundColor = UIColor(hex: 0xf0f0f0); attachmentPanel.isHidden = true; configureAttachments()
+        composer.addSubview(attachmentPanel); attachmentPanel.backgroundColor = NativeChatColor.field; attachmentPanel.isHidden = true; configureAttachments()
         emojiPanel = NativeEmojiPanel(context: service.business, onEmoji: { [weak self] value in self?.input.insertText(value); self?.inputChanged() }, onSticker: { [weak self] sticker in self?.sendSticker(sticker) }, onAdd: { [weak self] in self?.openStickerUpload() }, onDelete: { [weak self] sticker in self?.deleteSticker(sticker) }, onClose: { [weak self] in self?.emojiVisible = false; self?.emojiPanel.setVisible(false); self?.view.setNeedsLayout() }); composer.addSubview(emojiPanel); emojiPanel.setVisible(false)
+        mentionPanel = NativeAtMentionPanel(context: service.business, onSelect: { [weak self] member in self?.applyMention(member, all: false) }, onSelectAll: { [weak self] in self?.applyMention(nil, all: true) }, onClose: { [weak self] in self?.closeMentionPanel() }); composer.addSubview(mentionPanel); mentionPanel.setVisible(false)
+        mic.setImage(NativeUITheme.image("uni_icon_mic")?.withRenderingMode(.alwaysTemplate), for: .normal)
+        mic.tintColor = NativeChatColor.body
         mic.addTarget(self, action: #selector(toggleRecording), for: .touchUpInside)
-        inputBox.backgroundColor = .white; inputBox.addSubview(input); inputBox.addSubview(emoji)
-        input.placeholder = "输入消息"; input.textColor = NativeUITheme.body
+        inputBox.backgroundColor = NativeChatColor.field; inputBox.addSubview(input); inputBox.addSubview(emoji)
+        input.placeholder = "输入消息"; input.textColor = NativeChatColor.body
         input.accessibilityIdentifier = "realMessageInput"
         input.delegate = self; input.returnKeyType = .send
         input.addTarget(self, action: #selector(inputChanged), for: .editingChanged)
-        emoji.setImage(UIImage(systemName: "face.smiling"), for: .normal); emoji.tintColor = UIColor(hex: 0x666666)
+        emoji.setImage(UIImage(systemName: "face.smiling"), for: .normal); emoji.tintColor = NativeChatColor.secondary
         emoji.addTarget(self, action: #selector(showEmoji), for: .touchUpInside)
-        plus.setTitle("＋", for: .normal); plus.setTitleColor(NativeUITheme.body, for: .normal)
+        plus.setTitle("＋", for: .normal); plus.setTitleColor(NativeChatColor.body, for: .normal)
         plus.addTarget(self, action: #selector(showAttachments), for: .touchUpInside)
         send.setTitle("传送", for: .normal); send.setTitleColor(.white, for: .normal); send.backgroundColor = NativeUITheme.primary
         send.accessibilityIdentifier = "sendRealMessage"
@@ -282,9 +291,11 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let quoteOffset = quoteDraft == nil ? CGFloat.zero : r(92)
         let failedDrafts = pendingAttachments.filter { !pendingMediaIDs.contains($0.id) }
         let draftOffset = failedDrafts.isEmpty ? CGFloat.zero : r(72)
+        let mentionOffset = mentionVisible && !hasVoice ? r(480) : CGFloat.zero
         let attachmentRows = (attachmentButtons.count + 3) / 4
         let attachmentHeight = CGFloat(24 + attachmentRows * 144 + max(0, attachmentRows - 1) * 28 + 32)
-        headerHeight.constant = top + r(110) + (notice.isHidden ? 0 : r(showingPin ? 100 : 72)); composerHeight.constant = composer.isHidden ? 0 : r(hasVoice ? 180 : emojiVisible ? 650 : attachmentsVisible ? 108 + attachmentHeight : 108) + quoteOffset + draftOffset
+        let panelHeight: CGFloat = hasVoice ? 180 : mentionVisible ? 108 : emojiVisible ? 650 : attachmentsVisible ? 108 + attachmentHeight : 108
+        headerHeight.constant = top + r(110) + (notice.isHidden ? 0 : r(showingPin ? 100 : 72)); composerHeight.constant = composer.isHidden ? 0 : r(panelHeight) + quoteOffset + draftOffset + mentionOffset
         // keyboardLayoutGuide 停在安全区上缘，底部延续输入面板颜色。
         view.backgroundColor = attachmentsVisible && !hasVoice ? attachmentPanel.backgroundColor : composer.backgroundColor
         back.frame = CGRect(x: r(26), y: top + r(29), width: r(52), height: r(52)); back.titleLabel?.font = .systemFont(ofSize: r(52))
@@ -293,25 +304,26 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         if showingPin {
             pinLine.frame = CGRect(x: r(32), y: top + r(128), width: r(6), height: r(64))
             pinTitle.frame = CGRect(x: r(58), y: top + r(120), width: width - r(142), height: r(34)); pinTitle.font = .systemFont(ofSize: r(24))
-            notice.frame = CGRect(x: r(58), y: top + r(154), width: width - r(142), height: r(40)); notice.font = .systemFont(ofSize: r(26)); notice.textAlignment = .left; notice.numberOfLines = 1; notice.backgroundColor = .white
+            notice.frame = CGRect(x: r(58), y: top + r(154), width: width - r(142), height: r(40)); notice.font = .systemFont(ofSize: r(26)); notice.textAlignment = .left; notice.numberOfLines = 1; notice.backgroundColor = NativeChatColor.surface
             dismissPin.frame = CGRect(x: width - r(84), y: top + r(116), width: r(72), height: r(88)); dismissPin.titleLabel?.font = .systemFont(ofSize: r(36))
         } else {
-            notice.frame = CGRect(x: r(12), y: top + r(110), width: width - r(24), height: r(72)); notice.font = .systemFont(ofSize: r(24)); notice.textAlignment = .center; notice.numberOfLines = 2; notice.backgroundColor = UIColor(hex: 0xf6f7fb)
+            notice.frame = CGRect(x: r(12), y: top + r(110), width: width - r(24), height: r(72)); notice.font = .systemFont(ofSize: r(24)); notice.textAlignment = .center; notice.numberOfLines = 2; notice.backgroundColor = NativeChatColor.field
         }
-        mic.frame = CGRect(x: r(20), y: r(22), width: r(64), height: r(64)); mic.imageEdgeInsets = UIEdgeInsets(top: r(10), left: r(10), bottom: r(10), right: r(10))
+        let inputY = quoteOffset + draftOffset + mentionOffset
+        mic.frame = CGRect(x: r(20), y: inputY + r(22), width: r(64), height: r(64)); mic.imageEdgeInsets = UIEdgeInsets(top: r(10), left: r(10), bottom: r(10), right: r(10))
         let sendWidth = send.isHidden ? 0 : r(116), inputX = r(96)
         let inputWidth = width - inputX - r(96) - sendWidth
-        inputBox.frame = CGRect(x: inputX, y: r(18), width: inputWidth, height: r(72)); inputBox.layer.cornerRadius = r(36)
+        inputBox.frame = CGRect(x: inputX, y: inputY + r(18), width: inputWidth, height: r(72)); inputBox.layer.cornerRadius = r(36)
         input.frame = CGRect(x: r(18), y: 0, width: max(r(24), inputWidth - r(96)), height: r(72)); input.font = .systemFont(ofSize: r(28))
         emoji.frame = CGRect(x: inputWidth - r(78), y: r(6), width: r(60), height: r(60)); emoji.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: r(36), weight: .regular), forImageIn: .normal)
-        plus.frame = CGRect(x: inputBox.frame.maxX + r(12), y: r(22), width: r(64), height: r(64)); plus.titleLabel?.font = .systemFont(ofSize: r(40))
-        send.frame = CGRect(x: plus.frame.maxX + r(12), y: r(22), width: r(104), height: r(64)); send.layer.cornerRadius = r(10); send.titleLabel?.font = .systemFont(ofSize: r(28))
+        plus.frame = CGRect(x: inputBox.frame.maxX + r(12), y: inputY + r(22), width: r(64), height: r(64)); plus.titleLabel?.font = .systemFont(ofSize: r(40))
+        send.frame = CGRect(x: plus.frame.maxX + r(12), y: inputY + r(22), width: r(104), height: r(64)); send.layer.cornerRadius = r(10); send.titleLabel?.font = .systemFont(ofSize: r(28))
         [mic, inputBox, plus].forEach { $0.isHidden = hasVoice }; if hasVoice { send.isHidden = true }
-        voicePanel.isHidden = !hasVoice; voicePanel.frame = CGRect(x: 0, y: 0, width: width, height: composer.bounds.height - quoteOffset - draftOffset); voiceLabel.frame = CGRect(x: r(32), y: r(16), width: width - r(64), height: r(48)); voiceLabel.font = .systemFont(ofSize: r(30)); voiceCancel.frame = CGRect(x: r(32), y: r(88), width: r(140), height: r(64)); voiceAction.frame = CGRect(x: width - r(172), y: r(88), width: r(140), height: r(64)); voicePlay.frame = CGRect(x: (width - r(180)) / 2, y: r(88), width: r(180), height: r(64)); voicePlay.isHidden = voiceDraft == nil; voiceAction.setTitle(recorder == nil ? "发送" : "结束录音", for: .normal)
-        attachmentPanel.isHidden = !attachmentsVisible || hasVoice; attachmentPanel.frame = CGRect(x: 0, y: r(108), width: width, height: r(attachmentHeight))
-        emojiPanel.frame = CGRect(x: 0, y: r(108), width: width, height: r(542)); emojiPanel.isHidden = !emojiVisible || hasVoice
+        voicePanel.isHidden = !hasVoice; voicePanel.frame = CGRect(x: 0, y: quoteOffset + draftOffset, width: width, height: composer.bounds.height - quoteOffset - draftOffset); voiceLabel.frame = CGRect(x: r(32), y: r(16), width: width - r(64), height: r(48)); voiceLabel.font = .systemFont(ofSize: r(30)); voiceCancel.frame = CGRect(x: r(32), y: r(88), width: r(140), height: r(64)); voiceAction.frame = CGRect(x: width - r(172), y: r(88), width: r(140), height: r(64)); voicePlay.frame = CGRect(x: (width - r(180)) / 2, y: r(88), width: r(180), height: r(64)); voicePlay.isHidden = voiceDraft == nil; voiceAction.setTitle(recorder == nil ? "发送" : "结束录音", for: .normal)
+        attachmentPanel.isHidden = !attachmentsVisible || hasVoice || mentionVisible; attachmentPanel.frame = CGRect(x: 0, y: inputY + r(108), width: width, height: r(attachmentHeight))
+        emojiPanel.frame = CGRect(x: 0, y: inputY + r(108), width: width, height: r(542)); emojiPanel.isHidden = !emojiVisible || hasVoice || mentionVisible
+        mentionPanel.frame = CGRect(x: 0, y: quoteOffset + draftOffset, width: width, height: mentionOffset); mentionPanel.isHidden = !mentionVisible || hasVoice
         for (index, button) in attachmentButtons.enumerated() { button.frame = CGRect(x: r(32) + CGFloat(index % 4) * r(164), y: r(24) + CGFloat(index / 4) * r(172), width: r(140), height: r(144)) }
-        for child in [mic, inputBox, plus, send, voicePanel, attachmentPanel, emojiPanel!] { child.frame.origin.y += quoteOffset + draftOffset }
         pendingMediaButton.isHidden = failedDrafts.isEmpty; pendingMediaButton.frame = CGRect(x: 0, y: quoteOffset, width: width, height: draftOffset); pendingMediaButton.setTitle("附件未发送 · 点此重试（\(failedDrafts.count)）", for: .normal); pendingMediaButton.titleLabel?.font = .systemFont(ofSize: r(24))
         latest.frame = CGRect(x: width - r(164), y: composer.frame.minY - r(108), width: r(140), height: r(72)); latest.titleLabel?.font = .systemFont(ofSize: r(24)); view.bringSubviewToFront(latest)
         quoteBar.frame = CGRect(x: 0, y: 0, width: width, height: quoteOffset)
@@ -354,7 +366,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         notice.isUserInteractionEnabled = showingPin
         pinTitle.text = pin?.shared == true ? "置顶消息" : "仅为我置顶"
         [pinTitle, pinLine, dismissPin].forEach { $0.isHidden = !showingPin }; view.setNeedsLayout()
-        if multiSelecting { heading.text = "已选 \(selectedIDs.count) 条"; more.setTitle("转发", for: .normal) } else { heading.text = conversation.title; more.setTitle("⋯", for: .normal) }
+        if multiSelecting { heading.text = "已选 \(selectedIDs.count) 条"; more.setTitle("转发", for: .normal) } else { heading.text = service.roomTitle(conversation); more.setTitle("⋯", for: .normal) }
         input.isEnabled = !submitting && service.canSend(to: conversation); send.isEnabled = !submitting && service.canSend(to: conversation)
         let stored = service.visibleMessages(conversation.id)
         if observer != nil { mediaPrefetch.update(items: stored, service: service, scope: conversation.type == 3 ? .group : .direct) }
@@ -362,7 +374,8 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let previews = attachmentPreviews.values.filter { $0.media?.localPath.isEmpty != false || !storedMedia.contains($0.media?.localPath ?? "") }
         let recent = stored.isEmpty && focusID == nil ? service.recentHistoryPreview(in: conversation) : []
         historyPreviewIDs = Set(recent.map(\.id))
-        let items = ChatTextItem.merge(stored.isEmpty ? recent : stored, Array(previews))
+        let history = stored.isEmpty ? recent : stored
+        let items = previews.isEmpty ? history : ChatTextItem.merge(history, Array(previews))
         updateHistoryStatus(hasMessages: !items.isEmpty)
         let preparingIDs = Set(attachmentPreviews.values.filter { $0.status != 3 }.map(\.id))
         let previewIDs = Set(attachmentPreviews.values.map(\.id)).union(historyPreviewIDs)
@@ -483,7 +496,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
 
     private func installHistoryStatus() {
         historyStatus.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
-        historyStatus.setTitleColor(NativeUITheme.secondary, for: .disabled)
+        historyStatus.setTitleColor(NativeChatColor.secondary, for: .disabled)
         historyStatus.accessibilityIdentifier = "initialHistoryStatus"
         historyStatus.addTarget(self, action: #selector(retryInitialHistory), for: .touchUpInside)
         historyStatus.isHidden = true
@@ -671,7 +684,9 @@ final class NativeConversationViewController: UIViewController, UICollectionView
             let groupID = try await self.service.businessPeerID(self.conversation); var cursor: String?; var seen = Set<String>(); var member: NativeGroupMember?
             repeat { try Task.checkCancellation(); var query = [URLQueryItem(name: "groupId", value: groupID), URLQueryItem(name: "limit", value: "40")]; if let cursor = cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }; let page: NativePage<NativeGroupMember> = try await self.service.business.request("group-members", query: query); member = page.items.first { $0.id == user }; if member != nil || !page.hasMore { break }; guard let next = page.nextCursor, seen.insert(next).inserted else { throw APIError.invalidResponse }; cursor = next } while true
             try Task.checkCancellation(); guard self.navigationController?.topViewController === self else { return }; guard let member = member else { self.showNativeNotice("该成员已不在群中。"); return }
-            if !self.mentionDraft.contains(where: { $0.id == member.id }) { self.mentionDraft.append(member) }; self.input.insertText("@" + member.name + " "); self.inputChanged(); self.input.becomeFirstResponder()
+            self.closeMentionPanel()
+            if !self.mentionDraft.contains(where: { $0.id == member.id }) { self.mentionDraft.append(member) }
+            self.input.insertText("@" + member.name + " "); self.inputChanged(); self.input.becomeFirstResponder()
         } catch { if !Task.isCancelled, self.navigationController?.topViewController === self { self.showNativeNotice(error.localizedDescription) } } }
     }
     private func recallMessages(_ messages: [ChatTextItem], canManageSender: Bool = false) {
@@ -731,7 +746,8 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     }
 
     @objc private func inputChanged() {
-        if conversation.type == 3, (input.text ?? "").hasSuffix("@"), !multiSelecting { chooseMention() }
+        if conversation.type == 3, !multiSelecting { syncAtMentionFromInput() }
+        else if mentionVisible { closeMentionPanel() }
         send.isHidden = (input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         view.setNeedsLayout()
     }
@@ -743,6 +759,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let all = mentionAll
         let quote = quoteDraft
         guard let submission = composerSubmission.begin() else { return }
+        closeMentionPanel()
         render()
         let persisted: () -> Void = { [weak self] in
             guard let self = self, self.composerSubmission.finish(submission) else { return }
@@ -799,12 +816,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         }
         let current = service.conversations.first { $0.id == conversation.id } ?? conversation
         showAnchoredNativeMenu(anchor: more, items: [
-            NativeMenuItem(title: "核对待发消息", action: { [weak self] in
-                guard let self = self else { return }
-                Task { await self.service.reconcile(conversationID: self.conversation.id) }
-            }),
-            NativeMenuItem(title: "加载更早消息", action: { [weak self] in Task { await self?.loadOlder() } })
-            ,NativeMenuItem(title: "聊天资料", action: { [weak self] in self?.openDetails() })
+            NativeMenuItem(title: "聊天资料", action: { [weak self] in self?.openDetails() })
             ,NativeMenuItem(title: "查找聊天记录", action: { [weak self] in guard let self = self else { return }; self.navigationController?.pushViewController(NativeSearchController(service: self.service, conversation: self.conversation), animated: true) })
             ,NativeMenuItem(title: current.pinned ? "取消置顶" : "置顶聊天", action: { [weak self] in guard let self = self else { return }; self.runAction { try await self.service.setPinned(!current.pinned, conversation: current) } })
             ,NativeMenuItem(title: current.muted ? "取消免打扰" : "消息免打扰", action: { [weak self] in guard let self = self else { return }; self.runAction { try await self.service.setMuted(!current.muted, conversation: current) } })
@@ -830,7 +842,10 @@ final class NativeConversationViewController: UIViewController, UICollectionView
             present(NativeMessageActionOverlay(grid: [retry, remove], wide: [], anchorInWindow: recognizer.location(in: view.window)), animated: true)
             return
         }
-        if let cell = collection.cellForItem(at: index) as? NativeMessageCell, cell.avatarContains(recognizer.location(in: cell.contentView)), conversation.type == 3, message.senderID != service.imUserID { mentionSender(message); return }
+        if let cell = collection.cellForItem(at: index) as? NativeMessageCell, cell.avatarContains(recognizer.location(in: cell.contentView)), conversation.type == 3, message.senderID != service.imUserID {
+            present(NativeAtActionSheet { [weak self] in self?.mentionSender(message) }, animated: true)
+            return
+        }
         let anchor = recognizer.location(in: view.window)
         if conversation.type != 3 || message.senderID == service.imUserID {
             presentMessageActions(message, anchor: anchor, authority: nil)
@@ -957,7 +972,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
             self.actionTask = Task { defer { self.actionTask = nil }; do {
                 if remove { try await self.service.business.change("groups/\(groupID)/members/\(user)", method: "DELETE", body: ["deleteMessages": .bool(deleteMessages)]) }
                 else { try await self.service.business.change("group-members/purge-messages", body: ["groupId": .string(groupID), "memberUserId": .string(user)]) }
-                try Task.checkCancellation(); if deleteMessages { try await self.service.refreshGroupVisibility(self.conversation) }; self.render(); self.showNativeNotice("操作已完成。")
+                try Task.checkCancellation(); if deleteMessages { try await self.service.refreshGroupVisibility(self.conversation, requireFresh: true) }; self.render(); self.showNativeNotice("操作已完成。")
             } catch { if !Task.isCancelled { self.showNativeNotice(error.localizedDescription) } } }
         }); present(alert, animated: true)
     }
@@ -968,28 +983,85 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     }
     func textFieldDidBeginEditing(_ textField: UITextField) { attachmentsVisible = false; emojiVisible = false; emojiPanel.setVisible(false); view.setNeedsLayout() }
     @objc private func showEmoji() {
-        guard service.canSend(to: conversation) else { return }; emojiVisible.toggle(); attachmentsVisible = false; input.resignFirstResponder(); emojiPanel.setVisible(emojiVisible); view.setNeedsLayout()
+        guard service.canSend(to: conversation) else { return }; closeMentionPanel(); emojiVisible.toggle(); attachmentsVisible = false; input.resignFirstResponder(); emojiPanel.setVisible(emojiVisible); view.setNeedsLayout()
     }
     private func openStickerUpload() { navigationController?.pushViewController(NativeEmotionsController(context: service.business, beginUpload: true, onSelected: { [weak self] sticker in self?.sendSticker(sticker) }), animated: true) }
     private func deleteSticker(_ sticker: NativeSticker) { let alert = UIAlertController(title: "删除表情", message: "确定删除这个表情吗？", preferredStyle: .alert); alert.addAction(UIAlertAction(title: "取消", style: .cancel)); alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in guard let self = self else { return }; Task { do { try await self.service.business.change("stickers/delete", body: ["stickerIds": .array([.string(sticker.id)])]); self.emojiPanel.reloadStickers() } catch { self.showNativeNotice(error.localizedDescription) } } }); present(alert, animated: true) }
     @objc private func showAttachments() {
-        guard service.canSend(to: conversation) else { return }; attachmentsVisible.toggle(); emojiVisible = false; emojiPanel.setVisible(false); input.resignFirstResponder(); view.setNeedsLayout()
+        guard service.canSend(to: conversation) else { return }; closeMentionPanel(); attachmentsVisible.toggle(); emojiVisible = false; emojiPanel.setVisible(false); input.resignFirstResponder(); view.setNeedsLayout()
     }
     private func configureAttachments() {
         var items: [(String, String, () -> Void)] = [("相机", "uni_icon_camera", { [weak self] in self?.pickCamera() }), ("照片", "uni_icon_photo", { [weak self] in self?.pickMedia(videos: false) }), ("视频", "uni_attachment_video", { [weak self] in self?.pickMedia(videos: true) })]
         if conversation.type != 3 { items.append(("名片", "uni_icon_card", { [weak self] in self?.pickCard() })) }; items += [("文件", "uni_icon_file", { [weak self] in self?.pickFile() }), ("收藏", "uni_icon_favorite", { [weak self] in self?.pickFavorite() })]
         for (title, icon, action) in items { let button = NativeComposerActionButton(title: title, icon: icon); button.addAction(UIAction { [weak self] _ in self?.attachmentsVisible = false; self?.view.setNeedsLayout(); action() }, for: .touchUpInside); attachmentPanel.addSubview(button); attachmentButtons.append(button) }
     }
-    private func chooseMention() {
-        guard navigationController?.topViewController === self else { return }
-        Task { do {
-            let id = try await service.businessPeerID(conversation); let group: NativeGroup = try await service.business.request("groups/detail", query: [URLQueryItem(name: "groupId", value: id)])
-            guard navigationController?.topViewController === self else { return }
-            navigationController?.pushViewController(NativeMentionPicker(context: service.business, group: group) { [weak self] users, all in
-                guard let self = self else { return }; if (self.input.text ?? "").hasSuffix("@") { self.input.text = String((self.input.text ?? "").dropLast()) }
-                self.mentionAll = self.mentionAll || all; for user in users where !self.mentionDraft.contains(where: { $0.id == user.id }) { self.mentionDraft.append(user) }; self.input.insertText(all ? "@所有人 " : users.map { "@" + $0.name + " " }.joined()); self.inputChanged(); self.input.becomeFirstResponder()
-            }, animated: true)
-        } catch { showNativeNotice(error.localizedDescription) } }
+    /// 输入 `(空格|^)@关键词` 时打开内嵌面板，并按关键词过滤（对齐 Android / H5）。
+    private func syncAtMentionFromInput() {
+        let text = input.text ?? ""
+        guard let regex = try? NSRegularExpression(pattern: #"(^|[\s])@([^\s@]*)$"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              match.numberOfRanges >= 3,
+              let atRange = Range(match.range(at: 2), in: text) else {
+            if mentionVisible { closeMentionPanel() }
+            return
+        }
+        let keyword = String(text[atRange])
+        // atStart 指向 `@` 本身，替换时连同关键词一起覆盖。
+        atMentionStart = text.distance(from: text.startIndex, to: atRange.lowerBound) - 1
+        mentionKeyword = keyword
+        openMentionPanelIfNeeded()
+        if let group = mentionGroup {
+            mentionPanel.configure(group: group, keyword: keyword)
+            mentionVisible = true; mentionPanel.setVisible(true)
+            emojiVisible = false; emojiPanel.setVisible(false); attachmentsVisible = false
+            view.setNeedsLayout()
+        }
+    }
+
+    private func openMentionPanelIfNeeded() {
+        guard mentionGroup == nil, navigationController?.topViewController === self else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let id = try await self.service.businessPeerID(self.conversation)
+                let group: NativeGroup = try await self.service.business.request("groups/detail", query: [URLQueryItem(name: "groupId", value: id)])
+                guard self.navigationController?.topViewController === self else { return }
+                self.mentionGroup = group
+                if self.atMentionStart >= 0 {
+                    self.mentionPanel.configure(group: group, keyword: self.mentionKeyword)
+                    self.mentionVisible = true; self.mentionPanel.setVisible(true)
+                    self.emojiVisible = false; self.emojiPanel.setVisible(false); self.attachmentsVisible = false
+                    self.view.setNeedsLayout()
+                }
+            } catch {
+                if self.navigationController?.topViewController === self { self.showNativeNotice(error.localizedDescription) }
+            }
+        }
+    }
+
+    private func applyMention(_ member: NativeGroupMember?, all: Bool) {
+        let text = input.text ?? ""
+        let start = max(0, min(atMentionStart, text.count))
+        let prefix = String(text.prefix(start))
+        let restStart = text.index(text.startIndex, offsetBy: start, limitedBy: text.endIndex) ?? text.endIndex
+        let rest = String(text[restStart...]).replacingOccurrences(of: #"^@[^\s@]*"#, with: "", options: .regularExpression)
+        if all {
+            mentionAll = true
+            input.text = prefix + "@所有人 " + rest
+        } else if let member {
+            if !mentionDraft.contains(where: { $0.id == member.id }) { mentionDraft.append(member) }
+            input.text = prefix + "@\(member.name) " + rest
+        }
+        closeMentionPanel()
+        inputChanged()
+        input.becomeFirstResponder()
+    }
+
+    private func closeMentionPanel() {
+        guard mentionVisible || atMentionStart >= 0 else { return }
+        mentionVisible = false; atMentionStart = -1; mentionKeyword = ""
+        mentionPanel.setVisible(false)
+        view.setNeedsLayout()
     }
     @objc private func openPinned() { guard showingPin, let pin = service.pinnedMessage(in: conversation) else { return }; Task { do { try await service.focusMessage(pin.id, in: conversation); if let index = dataSource.indexPath(for: pin.id) { collection.scrollToItem(at: index, at: .centeredVertically, animated: true) } } catch { showNativeNotice(error.localizedDescription) } } }
 
@@ -1156,10 +1228,11 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     @objc private func toggleRecording() {
         guard audioTask == nil else { return }
         if let recorder = recorder, let url = recordingURL {
-            let duration = max(1, Int(ceil(recorder.currentTime))); recorder.stop(); self.recorder = nil; recordingURL = nil; mic.tintColor = nil
+            let duration = max(1, Int(ceil(recorder.currentTime))); recorder.stop(); self.recorder = nil; recordingURL = nil; mic.tintColor = NativeChatColor.body
             audioSession.deactivate()
             voiceTimer?.cancel(); voiceTimer = nil; voiceDraft = (url, duration); voiceLabel.text = "语音草稿 \(duration) 秒"; view.setNeedsLayout(); return
         }
+        guard service.canSend(to: conversation) else { return }
         let request = UUID(); recordPermissionID = request
         AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in Task { @MainActor in
             guard let self = self, self.recordPermissionID == request, self.navigationController?.topViewController === self else { return }
@@ -1168,14 +1241,14 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         } }
     }
     private func beginRecording() {
-        guard audioTask == nil, service.canSend, view.window != nil else { return }
+        guard audioTask == nil, service.canSend(to: conversation), view.window != nil else { return }
         voicePlayer?.stop(); voicePlayer = nil
         audioTask = Task { [weak self] in
             guard let self = self else { return }; defer { self.audioTask = nil }
             do {
                 try await self.audioSession.activate(.recording)
                 try Task.checkCancellation()
-                guard self.service.canSend, self.navigationController?.topViewController === self else { throw CancellationError() }
+                guard self.service.canSend(to: self.conversation), self.navigationController?.topViewController === self else { throw CancellationError() }
                 let url = try self.service.createMediaFile(data: Data(), extension: "m4a")
                 let recorder = try AVAudioRecorder(url: url, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue])
                 guard recorder.record(forDuration: 60) else { throw APIError.invalidResponse }

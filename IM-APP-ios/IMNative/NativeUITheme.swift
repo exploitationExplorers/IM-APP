@@ -38,6 +38,24 @@ enum NativeUITheme {
     }
 }
 
+// Chat uses a shared palette so the list, room and composer resolve the same system appearance.
+enum NativeChatColor {
+    static let surface = adaptive(0xffffff, 0x1a1d26)
+    static let page = adaptive(0xe6e8ee, 0x101218)
+    static let field = adaptive(0xf3f4f7, 0x252933)
+    static let composer = adaptive(0xf7f7f7, 0x1a1d26)
+    static let line = adaptive(0xf0f1f4, 0x2e3240)
+    static let bubble = adaptive(0xffffff, 0x2a2e3a)
+    static let body = adaptive(0x212121, 0xe9ebf2)
+    static let secondary = adaptive(0x636e86, 0xa9b0c2)
+    static let accent = adaptive(0x0a2fc2, 0x8aa3ff)
+    static let date = adaptive(0xd8dbe2, 0x252933)
+
+    private static func adaptive(_ light: UInt32, _ dark: UInt32) -> UIColor {
+        UIColor { traits in UIColor(hex: traits.userInterfaceStyle == .dark ? dark : light) }
+    }
+}
+
 extension UIColor {
     convenience init(hex: UInt32) {
         self.init(red: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,

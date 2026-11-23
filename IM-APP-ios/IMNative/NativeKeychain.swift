@@ -16,21 +16,26 @@ struct SavedBusinessLogin: Codable, Sendable {
         self.expiresAt = expiresAt ?? Date().addingTimeInterval(TimeInterval(account.authentication.expiresIn))
         imCredential = nil
     }
-    func validate() throws -> APIConfiguration {
+    func validate(expectedConfiguration: APIConfiguration? = nil) throws -> APIConfiguration {
         guard schema == 1, !profile.id.isEmpty, profile.id == authentication.user.id,
               !authentication.accessToken.isEmpty, !authentication.refreshToken.isEmpty,
               authentication.expiresIn > 0, expiresAt.timeIntervalSince1970.isFinite else { throw NativeVaultError.invalid }
-        return try APIConfiguration(baseURL: apiBaseURL)
+        let configuration = try APIConfiguration(baseURL: apiBaseURL)
+        if let expectedConfiguration, configuration.baseURL != expectedConfiguration.baseURL {
+            throw NativeVaultError.serverChanged
+        }
+        return configuration
     }
     var account: BusinessAccountSession { BusinessAccountSession(authentication: authentication, profile: profile) }
 }
 
 enum NativeVaultError: LocalizedError {
-    case invalid, unavailable
+    case invalid, unavailable, serverChanged
     var errorDescription: String? {
         switch self {
         case .invalid: return "已保存的登录信息格式无效，请重新登录；聊天记录未删除。"
         case .unavailable: return "暂时无法读写安全登录信息，请解锁设备后重试；聊天记录未删除。"
+        case .serverChanged: return "服务地址已更新，请重新登录。"
         }
     }
 }

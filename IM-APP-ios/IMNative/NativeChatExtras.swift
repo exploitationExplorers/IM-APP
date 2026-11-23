@@ -20,27 +20,182 @@ struct NativeMessagePin {
     }
 }
 
+/// 群聊输入框上方的 @ 提及面板（对齐 Android ChatMentionPanel / H5 ImAtMentionPanel）。
 @MainActor
-final class NativeMentionPicker: NativeBusinessListController, UISearchResultsUpdating {
-    private let group: NativeGroup; private let done: ([NativeGroupMember], Bool) -> Void
-    private var members: [NativeGroupMember] = []; private var selected = Set<String>(); private let search = UISearchController(searchResultsController: nil)
-    init(context: NativeBusinessContext, group: NativeGroup, done: @escaping ([NativeGroupMember], Bool) -> Void) { self.group = group; self.done = done; super.init(title: "选择提醒的人", context: context) }
+final class NativeAtMentionPanel: UIView, UITableViewDataSource, UITableViewDelegate {
+    private let context: NativeBusinessContext
+    private let onSelect: (NativeGroupMember) -> Void
+    private let onSelectAll: () -> Void
+    private let onClose: () -> Void
+    private let header = UIView()
+    private let allButton = UIButton(type: .system)
+    private let closeButton = UIButton(type: .system)
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let emptyLabel = UILabel()
+    private var group: NativeGroup?
+    private var members: [NativeGroupMember] = []
+    private var keyword = ""
+    private var loading = false
+    private var loadTask: Task<Void, Never>?
+    private var loadToken = UUID()
+
+    init(context: NativeBusinessContext, onSelect: @escaping (NativeGroupMember) -> Void, onSelectAll: @escaping () -> Void, onClose: @escaping () -> Void) {
+        self.context = context; self.onSelect = onSelect; self.onSelectAll = onSelectAll; self.onClose = onClose
+        super.init(frame: .zero)
+        backgroundColor = .white
+        let topLine = UIView(); topLine.backgroundColor = UIColor(hex: 0xe8e8e8); addSubview(topLine); topLine.translatesAutoresizingMaskIntoConstraints = false
+        header.backgroundColor = UIColor(hex: 0xf3f4f7); addSubview(header)
+        allButton.setTitle("  所有人", for: .normal); allButton.setTitleColor(UIColor(hex: 0x212121), for: .normal)
+        allButton.contentHorizontalAlignment = .left; allButton.addAction(UIAction { [weak self] _ in self?.onSelectAll() }, for: .touchUpInside)
+        closeButton.setTitle("×", for: .normal); closeButton.setTitleColor(UIColor(hex: 0x8a8f9c), for: .normal)
+        closeButton.addAction(UIAction { [weak self] _ in self?.onClose() }, for: .touchUpInside)
+        [allButton, closeButton].forEach { header.addSubview($0) }
+        table.dataSource = self; table.delegate = self; table.separatorInset = UIEdgeInsets(top: 0, left: 76, bottom: 0, right: 0)
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "at-member"); table.rowHeight = 56; addSubview(table)
+        emptyLabel.textAlignment = .center; emptyLabel.textColor = UIColor(hex: 0x8a8f9c); emptyLabel.font = .systemFont(ofSize: 13); addSubview(emptyLabel)
+        NSLayoutConstraint.activate([topLine.topAnchor.constraint(equalTo: topAnchor), topLine.leadingAnchor.constraint(equalTo: leadingAnchor), topLine.trailingAnchor.constraint(equalTo: trailingAnchor), topLine.heightAnchor.constraint(equalToConstant: 1)])
+    }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    override func viewDidLoad() { super.viewDidLoad(); search.searchResultsUpdater = self; search.obscuresBackgroundDuringPresentation = false; navigationItem.searchController = search; navigationItem.rightBarButtonItem = UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(finish)) }
-    override func reloadContent() {
-        perform { [self] in
-            var all: [NativeGroupMember] = []; var cursor: String?; var seen = Set<String>()
-            repeat { var query = [URLQueryItem(name: "groupId", value: group.id), URLQueryItem(name: "limit", value: "40")]; if let cursor = cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }; let page: NativePage<NativeGroupMember> = try await context.request("group-members", query: query); all += page.items; guard page.hasMore else { break }; guard let next = page.nextCursor, seen.insert(next).inserted else { throw APIError.invalidResponse }; cursor = next } while true
-            members = all.filter { $0.id != context.userID }; render()
+
+    var filtered: [NativeGroupMember] {
+        let text = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return members }
+        return members.filter { $0.name.localizedCaseInsensitiveContains(text) }
+    }
+
+    func configure(group: NativeGroup, keyword: String) {
+        let groupChanged = self.group?.id != group.id
+        self.group = group; self.keyword = keyword
+        allButton.isHidden = !group.canManage
+        if groupChanged || members.isEmpty { reloadMembers() }
+        else { render() }
+    }
+
+    func setVisible(_ visible: Bool) {
+        isHidden = !visible
+        if !visible { loadToken = UUID(); loadTask?.cancel(); loadTask = nil }
+    }
+
+    private func reloadMembers() {
+        guard let group = group else { return }
+        loadTask?.cancel(); let token = UUID(); loadToken = token; loading = true; render()
+        loadTask = Task { [weak self] in
+            guard let self = self else { return }
+            defer { if self.loadToken == token { self.loadTask = nil } }
+            do {
+                var all: [NativeGroupMember] = []; var cursor: String?; var seen = Set<String>()
+                repeat {
+                    try Task.checkCancellation()
+                    var query = [URLQueryItem(name: "groupId", value: group.id), URLQueryItem(name: "limit", value: "40")]
+                    if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+                    let page: NativePage<NativeGroupMember> = try await context.request("group-members", query: query)
+                    all += page.items
+                    guard page.hasMore else { break }
+                    guard let next = page.nextCursor, seen.insert(next).inserted else { throw APIError.invalidResponse }
+                    cursor = next
+                } while true
+                try Task.checkCancellation(); guard loadToken == token else { return }
+                members = all.filter { $0.id != context.userID && $0.id != context.profile.publicId }
+                loading = false; render()
+            } catch {
+                if !Task.isCancelled, loadToken == token { loading = false; emptyLabel.text = "群成员读取失败，可关闭后重试"; emptyLabel.isHidden = false; table.reloadData() }
+            }
         }
     }
-    func updateSearchResults(for searchController: UISearchController) { render() }
+
     private func render() {
-        let text = search.searchBar.text ?? ""
-        var rows = members.filter { text.isEmpty || $0.name.localizedCaseInsensitiveContains(text) }.map { member in NativeBusinessRow(title: member.name, avatar: member.avatar, checked: selected.contains(member.id), action: { [weak self] in guard let self = self else { return }; if self.selected.contains(member.id) { self.selected.remove(member.id) } else { self.selected.insert(member.id) }; self.render() }) }
-        if group.canManage, text.isEmpty { rows.insert(NativeBusinessRow(title: "所有人", action: { [weak self] in guard let self = self else { return }; self.navigationController?.popViewController(animated: true); self.done([], true) }), at: 0) }; setRows([rows])
+        table.reloadData()
+        let items = filtered
+        if loading, items.isEmpty { emptyLabel.text = "成员加载中…"; emptyLabel.isHidden = false }
+        else if items.isEmpty { emptyLabel.text = "无匹配成员"; emptyLabel.isHidden = false }
+        else { emptyLabel.isHidden = true }
     }
-    @objc private func finish() { guard !selected.isEmpty else { return }; navigationController?.popViewController(animated: true); done(members.filter { selected.contains($0.id) }, false) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let r = bounds.width / 750
+        header.frame = CGRect(x: 0, y: 1, width: bounds.width, height: 44 * r + 20)
+        allButton.frame = CGRect(x: 28 * r, y: 0, width: bounds.width - 100 * r, height: header.bounds.height)
+        allButton.titleLabel?.font = .systemFont(ofSize: 30 * r, weight: .medium)
+        closeButton.frame = CGRect(x: bounds.width - 76 * r, y: 0, width: 48 * r, height: header.bounds.height)
+        closeButton.titleLabel?.font = .systemFont(ofSize: 40 * r)
+        let listY = header.frame.maxY
+        table.frame = CGRect(x: 0, y: listY, width: bounds.width, height: max(0, bounds.height - listY))
+        emptyLabel.frame = CGRect(x: 28 * r, y: listY + 48 * r, width: bounds.width - 56 * r, height: 40)
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { filtered.count }
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "at-member", for: indexPath)
+        let member = filtered[indexPath.row]
+        var config = cell.defaultContentConfiguration()
+        config.text = member.name
+        config.secondaryText = nil
+        config.image = UIImage(systemName: "person.crop.circle.fill")
+        config.imageProperties.maximumSize = CGSize(width: 36, height: 36)
+        config.imageProperties.cornerRadius = 18
+        cell.contentConfiguration = config
+        cell.contentView.viewWithTag(9021)?.removeFromSuperview()
+        if !member.avatar.isEmpty {
+            // 头像走远程加载组件，避免列表同步拉图阻塞主线程。
+            let imageView = NativeRemoteImageView(frame: CGRect(x: 14, y: 10, width: 36, height: 36))
+            imageView.layer.cornerRadius = 18; imageView.clipsToBounds = true
+            imageView.load(member.avatar, policy: context.media, variant: .list, placeholder: "")
+            imageView.tag = 9021; cell.contentView.addSubview(imageView)
+            if var updated = cell.contentConfiguration as? UIListContentConfiguration {
+                updated.image = nil; cell.contentConfiguration = updated
+            }
+        }
+        return cell
+    }
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        onSelect(filtered[indexPath.row])
+    }
+}
+
+/// 长按头像后的 @TA 底栏（对齐 Android / H5 ImAtActionSheet）。
+@MainActor
+final class NativeAtActionSheet: UIViewController {
+    private let onMention: () -> Void
+    init(onMention: @escaping () -> Void) {
+        self.onMention = onMention
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
+    }
+    required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(close)))
+        let card = UIView(); card.backgroundColor = .white; card.layer.cornerRadius = 12; card.clipsToBounds = true; view.addSubview(card)
+        let mention = UIButton(type: .system); mention.setTitle("@TA", for: .normal); mention.setTitleColor(UIColor(hex: 0x0a2fc2), for: .normal)
+        mention.titleLabel?.font = .systemFont(ofSize: 16); mention.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) { self?.onMention() } }, for: .touchUpInside)
+        let cancel = UIButton(type: .system); cancel.setTitle("取消", for: .normal); cancel.setTitleColor(UIColor(hex: 0x0a2fc2), for: .normal)
+        cancel.titleLabel?.font = .systemFont(ofSize: 16); cancel.addTarget(self, action: #selector(close), for: .touchUpInside)
+        let line = UIView(); line.backgroundColor = UIColor(hex: 0xf0f1f4)
+        [mention, line, cancel].forEach { card.addSubview($0) }
+        card.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            card.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            card.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            card.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            card.heightAnchor.constraint(equalToConstant: 105)
+        ])
+        mention.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width - 32, height: 52)
+        line.frame = CGRect(x: 12, y: 52, width: UIScreen.main.bounds.width - 56, height: 1)
+        cancel.frame = CGRect(x: 0, y: 53, width: UIScreen.main.bounds.width - 32, height: 52)
+    }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let card = view.subviews.first else { return }
+        let width = card.bounds.width
+        card.subviews[0].frame = CGRect(x: 0, y: 0, width: width, height: 52)
+        card.subviews[1].frame = CGRect(x: 12, y: 52, width: width - 24, height: 1)
+        card.subviews[2].frame = CGRect(x: 0, y: 53, width: width, height: 52)
+    }
+    @objc private func close() { dismiss(animated: true) }
 }
 
 @MainActor

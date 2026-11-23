@@ -15,6 +15,7 @@ typedef void (^NativeIMEvent)(NSString *name, NSDictionary<NSString *, id> *payl
 - (void)conversationsOffset:(NSInteger)offset count:(NSInteger)count completion:(NativeIMResult)completion NS_SWIFT_NAME(conversations(offset:count:completion:));
 - (void)allConversations:(NativeIMResult)completion NS_SWIFT_NAME(allConversations(completion:));
 - (void)conversationTarget:(NSString *)target type:(NSInteger)type completion:(NativeIMResult)completion NS_SWIFT_NAME(conversation(target:type:completion:));
+- (void)localConversationTarget:(NSString *)target type:(NSInteger)type completion:(NativeIMResult)completion NS_SWIFT_NAME(localConversation(target:type:completion:));
 - (void)historyConversation:(NSString *)conversation cursor:(NSString *)cursor count:(NSInteger)count completion:(NativeIMResult)completion NS_SWIFT_NAME(history(conversation:cursor:count:completion:));
 - (void)localHistoryConversation:(NSString *)conversation position:(NSInteger)position page:(NSInteger)page count:(NSInteger)count completion:(NativeIMResult)completion NS_SWIFT_NAME(localHistory(conversation:position:page:count:completion:));
 - (nullable NSDictionary<NSString *, id> *)createText:(NSString *)text NS_SWIFT_NAME(createText(_:));
@@ -27,6 +28,7 @@ typedef void (^NativeIMEvent)(NSString *name, NSDictionary<NSString *, id> *payl
 - (nullable NSDictionary<NSString *, id> *)createCustom:(NSString *)data NS_SWIFT_NAME(createCustom(_:));
 - (void)patchPin:(NSString *)conversation payload:(NSString *)payload completion:(NativeIMResult)completion NS_SWIFT_NAME(patchPin(_:payload:completion:));
 - (void)markRead:(NSString *)conversation completion:(NativeIMResult)completion NS_SWIFT_NAME(markRead(_:completion:));
+- (void)resetMention:(NSString *)conversation completion:(NativeIMResult)completion NS_SWIFT_NAME(resetMention(_:completion:));
 - (void)clear:(NSString *)conversation completion:(NativeIMResult)completion NS_SWIFT_NAME(clear(_:completion:));
 - (void)deleteMessage:(NSString *)message conversation:(NSString *)conversation completion:(NativeIMResult)completion NS_SWIFT_NAME(deleteMessage(_:conversation:completion:));
 - (void)pin:(NSString *)conversation pinned:(BOOL)pinned completion:(NativeIMResult)completion NS_SWIFT_NAME(pin(_:pinned:completion:));

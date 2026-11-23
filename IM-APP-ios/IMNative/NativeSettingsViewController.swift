@@ -45,7 +45,9 @@ final class NativeSettingsController: NativeBusinessListController {
         let full = prefix + key, value = defaults.object(forKey: full) == nil ? defaultValue : defaults.bool(forKey: full)
         return NativeBusinessRow(title: title, checked: value, toggle: { [weak self] value in
             self?.defaults.set(value, forKey: full)
-            if key == "message", value { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in } }
+            if key == "message", value {
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+            }
             self?.reloadContent()
         })
     }
@@ -81,8 +83,13 @@ final class NativeSettingsController: NativeBusinessListController {
             }
         case .notifications:
             var groups = [[localSwitch("消息免打扰", key: "noDisturb")]]
-            if !defaults.bool(forKey: prefix + "noDisturb") { groups += [[localSwitch("新消息通知", key: "message", defaultValue: true), localSwitch("语音邀请", key: "voice", defaultValue: true)], [localSwitch("声音", key: "sound", defaultValue: true)]] }
-            setRows(groups, titles: defaults.bool(forKey: prefix + "noDisturb") ? [] : ["", "应用未打开时", "应用打开时"])
+            var titles = [""]
+            if !defaults.bool(forKey: prefix + "noDisturb") {
+                groups.append([localSwitch("新消息通知", key: "message", defaultValue: true),
+                               localSwitch("声音", key: "sound", defaultValue: true)])
+                titles.append("应用打开时")
+            }
+            setRows(groups, titles: titles)
         case .chat:
             let media = [mediaSwitch("自动缓存最近聊天媒体", preference: .automatic),
                          mediaSwitch("仅 Wi-Fi 自动缓存", preference: .wifiOnly)]
@@ -90,17 +97,29 @@ final class NativeSettingsController: NativeBusinessListController {
         case .security:
             setRows([[NativeBusinessRow(title: "手机号码", detail: context.profile.phoneMasked)], [NativeBusinessRow(title: context.profile.hasPassword ? "修改密码" : "设置密码", action: { [weak self] in self?.changePassword() })], [NativeBusinessRow(title: "注销账号", destructive: true, action: { [weak self] in guard let self = self else { return }; self.push(NativeAccountDeletionController(service: self.service)) })]])
         case .general:
-            setRows([[
+            var rows = [[
                 NativeBusinessRow(title: "切换语言", detail: "简体中文", action: { [weak self] in self?.showNativeNotice("暂仅支持简体中文") }),
-                NativeBusinessRow(title: "显示模式", detail: "行动版", action: { [weak self] in self?.showNativeNotice("暂仅支持行动版") })
-            ,
+                NativeBusinessRow(title: "显示模式", detail: "行动版", action: { [weak self] in self?.showNativeNotice("暂仅支持行动版") }),
                 NativeBusinessRow(title: "意见反馈", action: { [weak self] in self?.openFeedback() }),
                 NativeBusinessRow(title: "关于我们", action: { [weak self] in guard let self = self else { return }; self.push(NativeAboutController(context: self.context)) }),
-                NativeBusinessRow(title: "清除缓存数据", action: { [weak self] in self?.clearMediaCache() })
-            ,
-                NativeBusinessRow(title: "重新选线", action: { [weak self] in self?.confirm("重新连接聊天服务？", destructiveTitle: "确认") { guard let self = self else { return }; self.perform { try await self.service.reconnect(); self.showNativeNotice("已请求重新连接。") } } }),
-                NativeBusinessRow(title: "调试资讯", action: { [weak self] in guard let self = self else { return }; self.push(NativeDiagnosticsController(service: self.service)) })
-            ]])
+                NativeBusinessRow(title: "清除缓存数据", action: { [weak self] in self?.clearMediaCache() }),
+                NativeBusinessRow(title: "重新连接", action: { [weak self] in
+                    self?.confirm("重新连接聊天服务？", destructiveTitle: "确认") { [weak self] in
+                        guard let self = self else { return }
+                        self.perform {
+                            try await self.service.reconnect()
+                            self.showNativeNotice("已请求重新连接。")
+                        }
+                    }
+                })
+            ]]
+#if DEBUG
+            rows[0].append(NativeBusinessRow(title: "调试资讯", action: { [weak self] in
+                guard let self = self else { return }
+                self.push(NativeDiagnosticsController(service: self.service))
+            }))
+#endif
+            setRows(rows)
         case .about:
             let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
             setRows([[NativeBusinessRow(title: "易可聊", detail: "版本 \(version)")], [
@@ -151,7 +170,7 @@ private final class NativeNotificationSettingCell: UITableViewCell {
     private let label = UILabel(); private let control = NativeParityToggle(); private let arrow = UIImageView(image: NativeUITheme.image("uni_mine_icon_chevron")); private var inset: CGFloat = 40
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) { super.init(style: .default, reuseIdentifier: reuseIdentifier); contentView.addSubview(label); contentView.addSubview(control); contentView.addSubview(arrow); arrow.contentMode = .scaleAspectFit; backgroundColor = .white; selectionStyle = .none; label.textColor = UIColor(hex: 0x111111) }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    func configure(_ row: NativeBusinessRow, inset: CGFloat, showsArrow: Bool) { self.inset = inset; label.text = row.title; control.value = row.checked ?? false; control.isHidden = row.toggle == nil; arrow.isHidden = row.toggle != nil || row.action == nil || !showsArrow; control.accessibilityLabel = row.title; control.change = { [weak self] value in self?.control.value = row.checked ?? false; row.toggle?(value) }; selectionStyle = row.action == nil ? .none : .default; setNeedsLayout() }
+    func configure(_ row: NativeBusinessRow, inset: CGFloat, showsArrow: Bool) { self.inset = inset; label.text = row.title; label.numberOfLines = row.checked == nil ? 2 : 1; control.value = row.checked ?? false; control.isHidden = row.toggle == nil; arrow.isHidden = row.toggle != nil || row.action == nil || !showsArrow; control.accessibilityLabel = row.title; control.change = { [weak self] value in self?.control.value = row.checked ?? false; row.toggle?(value) }; selectionStyle = row.action == nil ? .none : .default; setNeedsLayout() }
     override func layoutSubviews() { super.layoutSubviews(); let r = bounds.width / 750; label.font = .systemFont(ofSize: 30 * r); label.frame = CGRect(x: inset * r, y: 0, width: bounds.width - (inset + 128) * r, height: contentView.bounds.height); control.frame = CGRect(x: bounds.width - (inset + 72) * r, y: 0, width: 88 * r, height: contentView.bounds.height); arrow.frame = CGRect(x: bounds.width - (inset + 40) * r, y: (bounds.height - 40 * r) / 2, width: 40 * r, height: 40 * r) }
     override func prepareForReuse() { super.prepareForReuse(); control.change = nil }
 }
@@ -248,17 +267,45 @@ final class NativeFavoritesController: NativeBusinessListController {
     private var items: [NativeFavorites] = []; private var page = 1; private var type = 0
     private let service: NativeIMService?; private var grouped: [[NativeFavorites]] = []
     private let onSelected: ((NativeFavorites) -> Void)?
+    private let filter = UISegmentedControl(items: ["全部", "文字", "图片与视频", "文件", "语音"])
+    private let emptyLabel = NativeUITheme.label("暂无收藏", size: 15, color: NativeUITheme.secondary)
     init(context: NativeBusinessContext, service: NativeIMService? = nil, onSelected: ((NativeFavorites) -> Void)? = nil) { self.service = service; self.onSelected = onSelected; super.init(title: onSelected == nil ? "我的收藏" : "选择收藏", context: context) }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); tableView.backgroundColor = .white; tableView.register(NativeFavoriteCardCell.self, forCellReuseIdentifier: "favorite-card"); let filter = UISegmentedControl(items: ["全部", "文字", "图片与视频", "文件", "语音"]); filter.selectedSegmentIndex = 0
-        filter.addTarget(self, action: #selector(filterChanged(_:)), for: .valueChanged); filter.frame = CGRect(x: 16, y: 8, width: view.bounds.width - 32, height: 36)
-        let header = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 52)); header.addSubview(filter); tableView.tableHeaderView = header
+        super.viewDidLoad()
+        tableView.backgroundColor = .white
+        tableView.register(NativeFavoriteCardCell.self, forCellReuseIdentifier: "favorite-card")
+        emptyLabel.textAlignment = .center
+        filter.selectedSegmentIndex = 0
+        filter.addTarget(self, action: #selector(filterChanged(_:)), for: .valueChanged)
+        filter.translatesAutoresizingMaskIntoConstraints = false
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 52))
+        header.addSubview(filter)
+        NSLayoutConstraint.activate([
+            filter.leadingAnchor.constraint(equalTo: header.layoutMarginsGuide.leadingAnchor),
+            filter.trailingAnchor.constraint(equalTo: header.layoutMarginsGuide.trailingAnchor),
+            filter.centerYAnchor.constraint(equalTo: header.centerYAnchor)
+        ])
+        tableView.tableHeaderView = header
     }
-    override func reloadContent() { page = 1; load(reset: true) }
-    @objc private func filterChanged(_ sender: UISegmentedControl) { type = sender.selectedSegmentIndex; reloadContent() }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let header = tableView.tableHeaderView, header.frame.width != tableView.bounds.width else { return }
+        header.frame.size.width = tableView.bounds.width
+        tableView.tableHeaderView = header
+    }
+    override func reloadContent() { load(reset: true) }
+    @objc private func filterChanged(_ sender: UISegmentedControl) {
+        type = sender.selectedSegmentIndex
+        items.removeAll(); grouped.removeAll(); setRows([])
+        reloadContent()
+    }
     private func load(reset: Bool) {
+        guard !working else { return }
+        filter.isEnabled = false
+        tableView.backgroundView = nil
         perform { [self] in
+            defer { filter.isEnabled = true }
             let requestedPage = reset ? 1 : page
             let batch: [NativeFavorites] = try await context.request("favorites/list", method: "POST", body: ["type": .number(Double(type)), "page": .number(Double(requestedPage)), "size": .number(20)])
             page = requestedPage + 1
@@ -270,6 +317,7 @@ final class NativeFavoritesController: NativeBusinessListController {
             let titles = grouped.map { values -> String in guard let item = values.first else { return "" }; return (service?.conversations.first(where: { $0.id == item.conversationId })?.title ?? "聊天收藏") + " · " + String(item.createdAt.prefix(10)) }
             if batch.count == 20 { rows.append([NativeBusinessRow(title: "加载更多", action: { [weak self] in self?.load(reset: false) })]) }
             setRows(rows, titles: titles)
+            tableView.backgroundView = items.isEmpty ? emptyLabel : nil
         }
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

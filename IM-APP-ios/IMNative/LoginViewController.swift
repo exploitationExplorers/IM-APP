@@ -18,11 +18,12 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
     private let legal = UITextView()
     private let loginButton = UIButton(type: .system)
     private let register = UIButton(type: .system)
+    private let retryRestore = UIButton(type: .system)
     private let smsLogin = UIButton(type: .system)
     private let deviceID = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
     private var selectedCountry = 0
     private var agreed = false
-    private var serverAddress = "https://www.xn--jprz53bj9s.com/api/v1"
+    private var serverAddress = "https://api.whs188.xin/api/v1"
     private var loginTask: Task<Void, Never>?
     private var activeOperationID: UUID?
     private var startingChat: NativeIMService?
@@ -53,15 +54,20 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         scroll.keyboardDismissMode = .interactive
         scroll.contentInsetAdjustmentBehavior = .never
         view.addSubview(scroll)
+        let dismissKeyboard = UITapGestureRecognizer(target: self, action: #selector(dismissKeyboard(_:)))
+        dismissKeyboard.cancelsTouchesInView = false
+        scroll.addGestureRecognizer(dismissKeyboard)
         logo.contentMode = .scaleAspectFit
         logo.layer.cornerRadius = 15
         logo.clipsToBounds = true
         logo.isUserInteractionEnabled = true
         logo.accessibilityLabel = "易可聊"
+#if DEBUG
         logo.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(openDebugPanel(_:))))
+#endif
         heading.textAlignment = .center
         descriptionLabel.textAlignment = .center
-        [logo, heading, descriptionLabel, countryButton, phone, passwordBox, forgot, consent, legal, loginButton, register, smsLogin].forEach { scroll.addSubview($0) }
+        [logo, heading, descriptionLabel, countryButton, phone, passwordBox, forgot, consent, legal, loginButton, register, smsLogin, retryRestore].forEach { scroll.addSubview($0) }
         countryButton.setTitleColor(NativeUITheme.body, for: .normal)
         countryButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
         countryButton.addTarget(self, action: #selector(selectCountry), for: .touchUpInside)
@@ -119,6 +125,11 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         smsLogin.addTarget(self, action: #selector(openSMSLogin), for: .touchUpInside)
         // 原版当前只展示密码登录；注册和找回密码仍使用验证码。
         smsLogin.isHidden = true
+        retryRestore.setTitle("重试恢复登录", for: .normal)
+        retryRestore.setTitleColor(.white, for: .normal)
+        retryRestore.titleLabel?.font = .systemFont(ofSize: 14)
+        retryRestore.addTarget(self, action: #selector(restoreSession), for: .touchUpInside)
+        retryRestore.isHidden = true
         updateCountry()
     }
 
@@ -127,6 +138,11 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         view.layer.borderColor = UIColor(hex: 0xe4e7ec).cgColor
         view.layer.borderWidth = 1
         view.layer.cornerRadius = 12
+    }
+
+    @objc private func dismissKeyboard(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        view.endEditing(true)
     }
 
     override func viewDidLayoutSubviews() {
@@ -167,7 +183,8 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         y += legalHeight + 20
         loginButton.frame = CGRect(x: x, y: y, width: width, height: 50)
         y += 78
-        register.frame = CGRect(x: x, y: y, width: width, height: 24)
+        register.frame = CGRect(x: x, y: y, width: retryRestore.isHidden ? width : width / 2, height: 24)
+        retryRestore.frame = CGRect(x: x + width / 2, y: y - 10, width: width / 2, height: 44)
         smsLogin.frame = CGRect(x: x + width / 2, y: y, width: width / 2, height: 24)
         scroll.contentSize = CGSize(width: view.bounds.width, height: max(y + 56 + view.safeAreaInsets.bottom, view.bounds.height + 1))
     }
@@ -259,6 +276,7 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         } catch { showNativeNotice(error.localizedDescription) }
     }
 
+#if DEBUG
     @objc private func openDebugPanel(_ recognizer: UILongPressGestureRecognizer) {
         guard recognizer.state == .began else { return }
         let alert = UIAlertController(title: "开发验证", message: "默认连接易可聊业务服务。可覆盖 HTTPS 地址；本地样例仅在内存中运行，不联网、不送达。", preferredStyle: .actionSheet)
@@ -270,7 +288,9 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         alert.popoverPresentationController?.sourceRect = logo.bounds
         present(alert, animated: true)
     }
+#endif
 
+#if DEBUG
     private func configureServer() {
         let alert = UIAlertController(title: "业务服务", message: "仅填写已授权的 HTTPS 地址。保存后在下次登录时使用，不会自动发送请求。", preferredStyle: .alert)
         alert.addTextField { field in field.placeholder = "https://服务域名/api/v1"; field.text = self.serverAddress; field.autocapitalizationType = .none; field.keyboardType = .URL }
@@ -287,6 +307,7 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         present(alert, animated: true)
     }
+#endif
 
     private func setLoading(_ loading: Bool) {
         loginButton.isEnabled = !loading
@@ -296,6 +317,7 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         forgot.isEnabled = !loading
         register.isEnabled = !loading
         smsLogin.isEnabled = !loading
+        retryRestore.isEnabled = !loading
         loginButton.setTitle(loading ? "登录中…" : "登录", for: .normal)
     }
 
@@ -349,16 +371,31 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         }
     }
 
-    private func activate(_ account: BusinessAccountSession, configuration: APIConfiguration, operationID: UUID) async throws {
+    private func activate(_ account: BusinessAccountSession, configuration: APIConfiguration, operationID: UUID,
+                          restoringAccessExpiresAt: Date? = nil) async throws {
         try Task.checkCancellation()
         guard activeOperationID == operationID else { throw CancellationError() }
         let chat = NativeIMService(account: account, configuration: configuration)
         startingChat = chat
-        // 业务身份已校验并保存，先展示聊天骨架；SDK 开库/同步进度在主页面更新。
+        // 先完成 OpenIM 开库和登录，确认聊天 owner 可用后再切换页面。
+        // 失败时留在登录页，避免展示一个无法使用的聊天骨架。
         credential.text = ""; view.endEditing(true)
+        await chat.start(restoringAccessExpiresAt: restoringAccessExpiresAt)
+        guard !Task.isCancelled, activeOperationID == operationID else {
+            startingChat = nil
+            await chat.stop()
+            throw CancellationError()
+        }
+        guard chat.readyForPresentation else {
+            let message = chat.lastError ?? "聊天服务尚未就绪，请稍后重试。"
+            if restoringAccessExpiresAt != nil, chat.canRetryStartup { showRestoreRetry(true) }
+            startingChat = nil
+            await chat.stop()
+            throw APIError.business(code: 503, message: message)
+        }
+        showRestoreRetry(false)
         navigationController?.setViewControllers([self, SampleMainViewController(mode: .realAccount(chat))], animated: true)
-        await chat.start()
-        guard !Task.isCancelled, activeOperationID == operationID else { await chat.stop(); throw CancellationError() }
+        if restoringAccessExpiresAt != nil { chat.refreshRestoredProfile() }
         startingChat = nil
     }
 
@@ -367,61 +404,40 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         activeOperationID = nil; loginTask = nil; setLoading(false)
     }
 
-    private func isUnauthorized(_ error: Error) -> Bool {
-        guard let error = error as? APIError else { return false }
-        switch error {
-        case .httpStatus(401), .business(code: 401, message: _): return true
-        default: return false
-        }
+    private func showRestoreRetry(_ show: Bool) {
+        retryRestore.isHidden = !show
+        view.setNeedsLayout()
     }
 
-    private func restoreSession() {
+    @objc private func restoreSession() {
+        guard activeOperationID == nil else { return }
+        showRestoreRetry(false)
         let operationID = UUID(); activeOperationID = operationID; setLoading(true)
         loginButton.setTitle("恢复登录中…", for: .normal)
         loginTask = Task { [weak self] in
             guard let self = self else { return }
+            defer { self.finishAuthentication(operationID) }
             do {
-                guard var saved = try await NativeSessionVault.shared.load() else { self.finishAuthentication(operationID); return }
+                guard let saved = try await NativeSessionVault.shared.load() else { return }
+#if DEBUG
                 let configuration = try saved.validate()
-                let api = APIClient(configuration: configuration)
-                var profile: UserProfile?
-                var needsRefresh = saved.expiresAt <= Date().addingTimeInterval(60)
-                do {
-                    if !needsRefresh {
-                        do { profile = try await api.currentUser(accessToken: saved.authentication.accessToken, expectedUserID: saved.profile.id) }
-                        catch { if self.isUnauthorized(error) { needsRefresh = true } else { throw error } }
-                    }
-                    if needsRefresh {
-                        let previousRefreshToken = saved.authentication.refreshToken
-                        let tokens = try await api.refreshToken(RefreshTokenRequest(refreshToken: saved.authentication.refreshToken, deviceId: self.deviceID))
-                        try Task.checkCancellation()
-                        guard self.activeOperationID == operationID else { throw CancellationError() }
-                        let auth = AuthResult(accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, expiresIn: tokens.expiresIn, user: saved.profile)
-                        let cachedCredential = saved.imCredential
-                        saved = SavedBusinessLogin(account: BusinessAccountSession(authentication: auth, profile: saved.profile), configuration: configuration)
-                        saved.imCredential = cachedCredential
-                        // 先保存旋转后的 refreshToken；资料请求暂时失败不能丢掉新凭据。
-                        try await NativeSessionVault.shared.save(saved, expectedRefreshToken: previousRefreshToken)
-                        profile = try await api.currentUser(accessToken: tokens.accessToken, expectedUserID: saved.profile.id)
-                    }
-                } catch {
-                    // 只在临时断网时恢复已确认身份；401/403 和身份不匹配不能走离线兜底。
-                    guard let failure = error as? APIError, failure == .transport || failure == .timedOut,
-                          let credential = saved.imCredential,
-                          (try? credential.validated(businessUserID: saved.profile.id, configuration: configuration)) != nil else { throw error }
-                    profile = saved.profile
-                }
+#else
+                let currentConfiguration = try APIConfiguration(baseURL: self.serverAddress)
+                let configuration = try saved.validate(expectedConfiguration: currentConfiguration)
+#endif
                 try Task.checkCancellation()
-                guard self.activeOperationID == operationID, let profile = profile else { throw CancellationError() }
-                let auth = AuthResult(accessToken: saved.authentication.accessToken, refreshToken: saved.authentication.refreshToken, expiresIn: saved.authentication.expiresIn, user: profile)
-                let account = BusinessAccountSession(authentication: auth, profile: profile)
-                try await NativeSessionVault.shared.save(SavedBusinessLogin(account: account, configuration: configuration, expiresAt: saved.expiresAt), expectedRefreshToken: saved.authentication.refreshToken)
+                guard self.activeOperationID == operationID else { return }
+#if DEBUG
                 self.serverAddress = configuration.baseURL.absoluteString
-                try await self.activate(account, configuration: configuration, operationID: operationID)
+#endif
+                try await self.activate(saved.account, configuration: configuration, operationID: operationID,
+                                        restoringAccessExpiresAt: saved.expiresAt)
             } catch {
-                if !Task.isCancelled, self.activeOperationID == operationID { self.showNativeNotice(error.localizedDescription) }
+                if !Task.isCancelled, self.activeOperationID == operationID {
+                    if case NativeVaultError.unavailable = error { self.showRestoreRetry(true) }
+                    self.showNativeNotice(error.localizedDescription)
+                }
             }
-            self.finishAuthentication(operationID)
         }
     }
 
@@ -435,8 +451,10 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         setLoading(false)
     }
 
+#if DEBUG
     private func openSample() {
         cancelAuthentication()
         navigationController?.pushViewController(SampleMainViewController(), animated: true)
     }
+#endif
 }

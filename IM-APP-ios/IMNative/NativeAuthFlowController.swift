@@ -3,14 +3,14 @@ import IMCore
 import PhotosUI
 
 @MainActor
-final class NativeAuthFlowController: UIViewController {
+final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
     enum Mode { case register, resetPassword, smsLogin }
     private let configuration: APIConfiguration; private let deviceID: String; private let mode: Mode
     private let onAuthenticated: ((BusinessAccountSession) -> Void)?
     private let scroll = UIScrollView(); private let country = UIButton(type: .system)
     private let phone = UITextField(); private let code = UITextField(); private let password = UITextField(); private let confirmation = UITextField()
     private let sendCode = UIButton(type: .system); private let submit = UIButton(type: .system); private let consent = UIButton(type: .system)
-    private let gradient = CAGradientLayer(); private let heading = UILabel(); private let legal = UIButton(type: .system)
+    private let gradient = CAGradientLayer(); private let heading = UILabel(); private let legal = UITextView()
     private let logo = UIImageView(image: NativeUITheme.image("uni_logo"))
     private let eye = NativeUITheme.imageButton("uni_auth_eye_off", accessibility: "显示密码")
     private let confirmationEye = NativeUITheme.imageButton("uni_auth_eye_off", accessibility: "显示确认密码")
@@ -48,14 +48,17 @@ final class NativeAuthFlowController: UIViewController {
         }
         phone.keyboardType = .numberPad; phone.textContentType = .telephoneNumber; code.keyboardType = .numberPad; code.textContentType = .oneTimeCode
         password.isSecureTextEntry = true; confirmation.isSecureTextEntry = true; password.textContentType = .newPassword; confirmation.textContentType = .newPassword
-        eye.frame = CGRect(x: 0, y: 0, width: 44, height: 50); password.rightView = eye; password.rightViewMode = .always
-        eye.addAction(UIAction { [weak self] _ in guard let self = self else { return }; self.password.isSecureTextEntry.toggle() }, for: .touchUpInside)
-        confirmationEye.frame = eye.frame; confirmation.rightView = confirmationEye; confirmation.rightViewMode = .always
-        confirmationEye.addAction(UIAction { [weak self] _ in guard let self = self else { return }; self.confirmation.isSecureTextEntry.toggle() }, for: .touchUpInside)
+        eye.frame = CGRect(x: 0, y: 0, width: 44, height: 50); eye.imageEdgeInsets = UIEdgeInsets(top: 14, left: 11, bottom: 14, right: 11); password.rightView = eye; password.rightViewMode = .always
+        eye.addAction(UIAction { [weak self] _ in guard let self = self else { return }; self.password.isSecureTextEntry.toggle(); self.eye.setImage(NativeUITheme.image(self.password.isSecureTextEntry ? "uni_auth_eye_off" : "uni_auth_eye"), for: .normal) }, for: .touchUpInside)
+        confirmationEye.frame = eye.frame; confirmationEye.imageEdgeInsets = eye.imageEdgeInsets; confirmation.rightView = confirmationEye; confirmation.rightViewMode = .always
+        confirmationEye.addAction(UIAction { [weak self] _ in guard let self = self else { return }; self.confirmation.isSecureTextEntry.toggle(); self.confirmationEye.setImage(NativeUITheme.image(self.confirmation.isSecureTextEntry ? "uni_auth_eye_off" : "uni_auth_eye"), for: .normal) }, for: .touchUpInside)
         password.isHidden = mode == .smsLogin; confirmation.isHidden = mode == .smsLogin
         sendCode.setTitle("获取验证码", for: .normal); sendCode.setTitleColor(UIColor(hex: 0x245bd6), for: .normal); sendCode.backgroundColor = UIColor(hex: 0xf8fafc); sendCode.layer.cornerRadius = 12; sendCode.titleLabel?.font = .systemFont(ofSize: 13); sendCode.addTarget(self, action: #selector(requestCode), for: .touchUpInside)
         consent.setTitle("□ 我已阅读并同意", for: .normal); consent.setTitleColor(.white, for: .normal); consent.titleLabel?.font = .systemFont(ofSize: 12); consent.addTarget(self, action: #selector(toggleConsent), for: .touchUpInside)
-        legal.setTitle("用户协议和隐私政策", for: .normal); legal.setTitleColor(.white, for: .normal); legal.titleLabel?.font = .systemFont(ofSize: 12); legal.addTarget(self, action: #selector(openLegal), for: .touchUpInside)
+        legal.backgroundColor = .clear; legal.isEditable = false; legal.isScrollEnabled = false; legal.textContainerInset = .zero; legal.textContainer.lineFragmentPadding = 0; legal.delegate = self
+        let legalText = NSMutableAttributedString(string: "用户协议和隐私政策", attributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.white])
+        for (title, name) in [("用户协议", "agreement"), ("隐私政策", "privacy")] { legalText.addAttribute(.link, value: "imlegal://\(name)", range: (legalText.string as NSString).range(of: title)) }
+        legal.attributedText = legalText; legal.linkTextAttributes = [.foregroundColor: UIColor.white, .underlineStyle: NSUnderlineStyle.single.rawValue]
         consent.isHidden = mode == .resetPassword; legal.isHidden = mode == .resetPassword
         submit.backgroundColor = .white; submit.layer.cornerRadius = 12; submit.setTitle(title, for: .normal); submit.setTitleColor(NativeUITheme.primary, for: .normal); submit.addTarget(self, action: #selector(submitForm), for: .touchUpInside)
     }
@@ -104,7 +107,11 @@ final class NativeAuthFlowController: UIViewController {
     }
     private func updateCountdown() { let remaining = max(0, Int(ceil(deadline?.timeIntervalSinceNow ?? 0))); sendCode.isEnabled = !busy && remaining == 0; sendCode.setTitle(remaining > 0 ? "\(remaining) 秒后重发" : "获取验证码", for: .normal); if remaining == 0 { timer?.invalidate(); timer = nil } }
     @objc private func toggleConsent() { agreed.toggle(); consent.setTitle(agreed ? "☑ 我已阅读并同意" : "□ 我已阅读并同意", for: .normal) }
-    @objc private func openLegal() { let sheet = UIAlertController(title: "协议", message: nil, preferredStyle: .actionSheet); for (title, name) in [("用户协议", "agreement"), ("隐私政策", "privacy")] { sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.navigationController?.pushViewController(LegalViewController(document: name), animated: true) }) }; sheet.addAction(UIAlertAction(title: "取消", style: .cancel)); sheet.popoverPresentationController?.sourceView = legal; present(sheet, animated: true) }
+    func textView(_ textView: UITextView, shouldInteractWith URL: URL, in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
+        guard URL.scheme == "imlegal", let document = URL.host, ["agreement", "privacy"].contains(document) else { return false }
+        navigationController?.pushViewController(LegalViewController(document: document), animated: true)
+        return false
+    }
     @objc private func submitForm() {
         guard !busy else { return }; guard mode == .resetPassword || agreed else { showNativeNotice("请先阅读并同意用户协议与隐私政策。"); return }
         do {

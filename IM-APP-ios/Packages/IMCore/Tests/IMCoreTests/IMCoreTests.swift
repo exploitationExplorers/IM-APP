@@ -172,13 +172,19 @@ final class APIClientTests: XCTestCase {
         }
     }
 
-    func testAuthenticatedBusinessCodeOneKeepsHTTPAuthStatusForRefresh() async throws {
+    func testAuthenticatedBusinessCodeOneKeepsHTTPUnauthorizedAndForbiddenMessage() async throws {
         for status in [401, 403] {
             let api = try client(FakeTransport([.success(HTTPResponse(status: status, body: try fixture("api-error")))]))
             do {
                 let _: EmptyReply = try await api.businessRequest("contacts", accessToken: "synthetic-access")
                 XCTFail("认证失败不能作为成功返回")
-            } catch let error as APIError { XCTAssertEqual(error, .httpStatus(status)) }
+            } catch let error as APIError {
+                if status == 401 {
+                    XCTAssertEqual(error, .httpStatus(status))
+                } else {
+                    XCTAssertEqual(error, .business(code: 1, message: "账号或密码错误"))
+                }
+            }
         }
     }
 
@@ -188,6 +194,56 @@ final class APIClientTests: XCTestCase {
             _ = try await api.refreshToken(RefreshTokenRequest(refreshToken: "synthetic-refresh", deviceId: "test"))
             XCTFail("已撤销 refresh 不能恢复登录")
         } catch let error as APIError { XCTAssertEqual(error, .httpStatus(401)) }
+    }
+
+    func testSessionEndpointsPreserveTemporaryHTTPFailureInBusinessEnvelope() async throws {
+        for (path, status) in [("im/token", 502), ("auth/token/refresh", 500), ("me", 503)] {
+            let response = HTTPResponse(status: status, body: try fixture("api-error"))
+            let api = try client(FakeTransport([.success(response)]))
+            do {
+                let _: EmptyReply = try await api.businessRequest(path, accessToken: "synthetic-access")
+                XCTFail("Expected the session request to fail")
+            } catch let error as APIError {
+                XCTAssertEqual(error, .httpStatus(status), path)
+            }
+        }
+    }
+
+    func testContactNotFoundKeepsHTTP404ForPublicProfileFallback() async throws {
+        let missing = Data(#"{"code":1,"message":"好友不存在","data":null}"#.utf8)
+        let profile = Data(#"{"code":0,"message":"ok","data":{"id":"group-member"}}"#.utf8)
+        let transport = FakeTransport([
+            .success(HTTPResponse(status: 404, body: missing)),
+            .success(HTTPResponse(status: 200, body: profile))
+        ])
+        let api = try client(transport)
+        struct Profile: Decodable { let id: String }
+        var result: Profile?
+        do {
+            result = try await api.businessRequest("contacts/group-member", accessToken: "synthetic-access")
+        } catch let error as APIError where error.isNotFound {
+            XCTAssertEqual(error.localizedDescription, "好友不存在")
+            result = try await api.businessRequest("users/group-member", query: [URLQueryItem(name: "groupId", value: "shared-group")], accessToken: "synthetic-access")
+        } catch {
+            XCTFail("HTTP 404 必须允许转到公开资料查询：\(error)")
+        }
+        XCTAssertEqual(result?.id, "group-member")
+        let requests = await transport.capturedRequests()
+        XCTAssertEqual(requests.compactMap { $0.url?.path }, ["/api/v1/contacts/group-member", "/api/v1/users/group-member"])
+        XCTAssertEqual(requests.last?.url?.query, "groupId=shared-group")
+    }
+
+    func testCodeOneDoesNotTurnOtherFailuresIntoMissingContact() async throws {
+        for status in [200, 400, 401, 403, 500] {
+            let body = Data(#"{"code":1,"message":"请求失败","data":null}"#.utf8)
+            let api = try client(FakeTransport([.success(HTTPResponse(status: status, body: body))]))
+            do {
+                let _: EmptyReply = try await api.businessRequest("contacts/member", accessToken: "synthetic-access")
+                XCTFail("错误响应不得成功")
+            } catch let error as APIError {
+                XCTAssertFalse(error.isNotFound, "不能把 HTTP \(status) 当成不是好友")
+            }
+        }
     }
 
     func testBusinessMessagesAreBoundedAndDoNotExposeCredentialOrMarkup() async throws {

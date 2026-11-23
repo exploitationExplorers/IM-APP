@@ -19,6 +19,38 @@ public enum HistoryViewportPolicy {
     }
 }
 
+/// OpenIM iOS OIMGroupAtType: direct mentions take precedence over @all.
+public enum ConversationMentionReminder {
+    public struct ReadState: Equatable, Sendable {
+        public let messageID: String
+        public let sequence: Int
+        public let timestamp: Int64
+        public let mentionType: Int
+
+        public init(messageID: String, sequence: Int, timestamp: Int64, mentionType: Int) {
+            self.messageID = messageID
+            self.sequence = sequence
+            self.timestamp = timestamp
+            self.mentionType = mentionType
+        }
+    }
+
+    public static func canClear(expected: ReadState?, current: ReadState?) -> Bool {
+        guard let expected, expected.mentionType != 0,
+              !expected.messageID.isEmpty || expected.sequence > 0 else { return false }
+        return expected == current
+    }
+
+    public static func label(groupAtType: Int) -> String? {
+        switch groupAtType {
+        case 1, 3: return "[有人@我]"
+        case 2: return "[@所有人]"
+        case 4: return "[群公告]"
+        default: return nil
+        }
+    }
+}
+
 public enum ConversationUnreadBadge {
     public static func text(_ count: Int) -> String? {
         guard count > 0 else { return nil }
@@ -190,7 +222,7 @@ public enum OpenIMSessionBarrier {
 
 /// 只将现有默认环境中两个精确旧地址升级到已经存在的 TLS 代理。
 public enum IMEndpointPolicy {
-    public static let defaultOrigin = "https://www.xn--jprz53bj9s.com"
+    public static let defaultOrigin = "https://api.whs188.xin"
 
     public static func resolve(_ address: String, webSocket: Bool, businessBaseURL: URL) throws -> String {
         guard let source = URLComponents(string: address), let host = source.host, !host.isEmpty,
@@ -198,16 +230,26 @@ public enum IMEndpointPolicy {
             throw APIError.invalidCredentials
         }
         let secureScheme = webSocket ? "wss" : "https"
-        if source.scheme?.lowercased() == secureScheme { return address }
         let business = URLComponents(url: businessBaseURL, resolvingAgainstBaseURL: false)
+        let expectedHost = business?.host?.lowercased()
+        let expectedPath = webSocket ? "/openim-ws" : "/openim-api"
+        guard business?.scheme?.lowercased() == "https",
+              business?.port == nil || business?.port == 443 else { throw APIError.invalidCredentials }
+        if source.scheme?.lowercased() == secureScheme {
+            // The production native endpoint is pinned to the business domain.
+            // Keep explicit HTTPS/WSS fixtures usable for isolated test environments.
+            guard expectedHost == "api.whs188.xin" else { return address }
+            guard host.lowercased() == expectedHost,
+                  source.port == nil || source.port == 443,
+                  source.path == expectedPath || source.path == expectedPath + "/" else { throw APIError.invalidCredentials }
+            return secureScheme + "://" + expectedHost! + expectedPath
+        }
         let legacyScheme = webSocket ? "ws" : "http"
-        let legacyPath = webSocket ? "/openim-ws" : "/openim-api"
-        guard business?.scheme?.lowercased() == "https", business?.url?.host?.lowercased() == "www.xn--jprz53bj9s.com",
-              business?.port == nil || business?.port == 443,
+        guard expectedHost == URL(string: defaultOrigin)?.host,
               source.scheme?.lowercased() == legacyScheme, host == "8.154.44.197",
               source.port == nil || source.port == 80,
-              source.path == legacyPath || source.path == legacyPath + "/" else { throw APIError.invalidCredentials }
-        return (webSocket ? "wss://www.xn--jprz53bj9s.com/openim-ws" : defaultOrigin + "/openim-api")
+              source.path == expectedPath || source.path == expectedPath + "/" else { throw APIError.invalidCredentials }
+        return secureScheme + "://" + expectedHost! + expectedPath
     }
 }
 

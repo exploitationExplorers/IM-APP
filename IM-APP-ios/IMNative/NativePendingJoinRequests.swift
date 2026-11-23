@@ -3,7 +3,11 @@ import IMCore
 
 /// 仅可见页面且 App 活跃时对账，不在后台维持轮询。
 @MainActor
-final class NativePendingJoinRequests {
+final class NativePendingRequests {
+    enum Source {
+        case groupJoins(groupID: String?)
+        case friends
+    }
     let monitor: PendingJoinRequestMonitor
     private weak var service: NativeIMService?
     private var serviceObserver: UUID?
@@ -11,17 +15,25 @@ final class NativePendingJoinRequests {
     private var enabled = false
     private var notifications: [NSObjectProtocol] = []
 
-    init(service: NativeIMService, groupID: String? = nil) {
+    init(service: NativeIMService, source: Source) {
         self.service = service
         let context = service.business
-        let interval: UInt64 = groupID == nil ? 10_000_000_000 : 5_000_000_000
+        let interval: UInt64
+        if case .groupJoins(.some) = source { interval = 5_000_000_000 }
+        else { interval = 10_000_000_000 }
         monitor = PendingJoinRequestMonitor(loadSnapshot: {
-            if let groupID = groupID {
-                let requests: [NativeJoinRequest] = try await context.request("groups/\(groupID)/join-requests")
-                return PendingJoinRequestSnapshot(count: requests.filter { $0.status == "pending" }.count)
+            switch source {
+            case .friends:
+                let requests: NativeFriendRequests = try await context.request("friend-requests/sync", method: "POST", body: ["direction": .string("received")])
+                return PendingJoinRequestSnapshot(count: requests.pending.count)
+            case .groupJoins(let groupID):
+                if let groupID = groupID {
+                    let requests: [NativeJoinRequest] = try await context.request("groups/\(groupID)/join-requests")
+                    return PendingJoinRequestSnapshot(count: requests.filter { $0.status == "pending" }.count)
+                }
+                let rows: [PendingGroupJoinCount] = try await context.request("groups/pending-join-requests")
+                return PendingJoinRequestSnapshot(rows: rows)
             }
-            let rows: [PendingGroupJoinCount] = try await context.request("groups/pending-join-requests")
-            return PendingJoinRequestSnapshot(rows: rows)
         }, pause: { try await Task.sleep(nanoseconds: interval) })
         let center = NotificationCenter.default
         notifications.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in

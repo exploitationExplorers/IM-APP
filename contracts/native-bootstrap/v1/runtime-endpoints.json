@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "environment": "existing-backend",
-  "api_base_url": "https://www.xn--jprz53bj9s.com/api/v1",
-  "source": "Existing uni-app public HTTPS origin www.易可聊.com; /api is forwarded to the existing backend",
+  "api_base_url": "https://api.whs188.xin/api/v1",
+  "source": "Dedicated backend HTTPS origin api.whs188.xin; /api is served directly by the backend",
   "authorization": "User explicitly requested using the existing backend on 2026-11-12",
   "ordinary_login_requires_manual_configuration": false,
   "credentials_embedded": false,

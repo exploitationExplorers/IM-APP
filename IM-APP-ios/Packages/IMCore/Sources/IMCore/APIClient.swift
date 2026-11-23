@@ -7,6 +7,7 @@ public enum APIError: Error, Equatable, LocalizedError, Sendable {
     case invalidConfiguration
     case invalidResponse
     case httpStatus(Int)
+    case notFound(message: String)
     case business(code: Int, message: String)
     case emptyPayload
     case invalidCredentials
@@ -16,11 +17,19 @@ public enum APIError: Error, Equatable, LocalizedError, Sendable {
     case timedOut
     case transport
 
+    public var isNotFound: Bool {
+        switch self {
+        case .notFound, .httpStatus(404), .business(code: 404, message: _): return true
+        default: return false
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration: return "请填写有效的 HTTPS 服务地址。"
         case .invalidResponse: return "服务返回的数据格式不正确。"
         case .httpStatus(let status): return "请求失败，HTTP 状态码 \(status)。"
+        case .notFound(let message): return message
         case .business(_, let message): return message
         case .emptyPayload: return "服务未返回需要的数据。"
         case .invalidCredentials: return "认证结果缺少有效身份或凭据。"
@@ -235,8 +244,14 @@ public struct APIClient: Sendable {
             try Task.checkCancellation()
             guard (200..<300).contains(response.status) else {
                 // 业务响应通常 code=1；不能丢掉 HTTP 401/403，否则平台无法刷新或撤销认证。
-                if (response.status == 401 || response.status == 403), accessToken != nil || path == "auth/token/refresh" { throw APIError.httpStatus(response.status) }
+                if response.status == 401, accessToken != nil || path == "auth/token/refresh" { throw APIError.httpStatus(response.status) }
+                if (500...599).contains(response.status), ["im/token", "auth/token/refresh", "me"].contains(path) {
+                    throw APIError.httpStatus(response.status)
+                }
                 if let failure = try? JSONDecoder().decode(BusinessFailure.self, from: response.body), failure.code != 0 {
+                    // code=1 is shared by all server failures. Keep HTTP 404 distinct
+                    // so callers can resolve public profiles without hiding real errors.
+                    if response.status == 404 { throw APIError.notFound(message: safeMessage(failure.message)) }
                     throw APIError.business(code: failure.code, message: safeMessage(failure.message))
                 }
                 throw APIError.httpStatus(response.status)

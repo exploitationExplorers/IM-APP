@@ -107,6 +107,11 @@ struct NativeUpload: Decodable {
     let file: NativeFileObject; let uploadUrl: String; let formUrl: String?; let formData: [String: String]?; let headers: [String: String]?
 }
 
+enum NativeSessionValidationError: LocalizedError {
+    case unavailableAfterRejection
+    var errorDescription: String? { "暂时无法验证已保存的登录，请联网后重试。" }
+}
+
 @MainActor
 final class NativeBusinessContext {
     let api: APIClient
@@ -137,10 +142,23 @@ final class NativeBusinessContext {
         do { let result: T = try await api.businessRequest(path, method: method, query: query, body: body, accessToken: used); try Task.checkCancellation(); guard ownerIsActive() else { throw APIError.cancelled }; return result }
         catch {
             guard expired(error), !path.hasPrefix("auth/") else { throw error }
-            if used == accessToken { try await refreshSession() }
-            guard ownerIsActive() else { throw APIError.cancelled }
-            do { let result: T = try await api.businessRequest(path, method: method, query: query, body: body, accessToken: accessToken); try Task.checkCancellation(); guard ownerIsActive() else { throw APIError.cancelled }; return result }
-            catch { if expired(error) { throw APIError.business(code: 401, message: "登录已过期，请退出后重新登录。") }; throw error }
+            do {
+                if used == accessToken { try await refreshSession() }
+                guard ownerIsActive() else { throw APIError.cancelled }
+                let result: T = try await api.businessRequest(path, method: method, query: query, body: body, accessToken: accessToken)
+                try Task.checkCancellation()
+                guard ownerIsActive() else { throw APIError.cancelled }
+                return result
+            } catch {
+                if expired(error) { throw APIError.business(code: 401, message: "登录已过期，请退出后重新登录。") }
+                // Once IM bootstrap receives an authentication challenge, a failed refresh
+                // cannot authorize reusing a cached SDK login.
+                if path == "im/token", let failure = error as? APIError,
+                   failure == .transport || failure == .timedOut {
+                    throw NativeSessionValidationError.unavailableAfterRejection
+                }
+                throw error
+            }
         }
     }
     func change(_ path: String, method: String = "POST", body: [String: JSONValue]? = [:]) async throws {
@@ -150,8 +168,45 @@ final class NativeBusinessContext {
         let fresh: UserProfile = try await request("me")
         guard fresh.id == userID else { throw APIError.profileMismatch }; profile = fresh
     }
-    func imToken() async throws -> IMToken {
-        let raw: IMToken = try await request("im/token", method: "POST", body: ["platformId": .number(1)])
+    func refreshRestoredProfile() async throws {
+        let auth = authentication
+        let fresh: UserProfile
+        do {
+            fresh = try await api.currentUser(accessToken: auth.accessToken, expectedUserID: userID)
+        } catch {
+            guard ownerIsActive(), refreshToken == auth.refreshToken else { return }
+            if case APIError.profileMismatch = error { invalidProfile = true }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard ownerIsActive(), refreshToken == auth.refreshToken else { return }
+        let saved = SavedBusinessLogin(account: BusinessAccountSession(authentication: auth, profile: fresh), configuration: configuration)
+        try await NativeSessionVault.shared.save(saved, expectedRefreshToken: auth.refreshToken)
+        guard ownerIsActive(), refreshToken == auth.refreshToken else { return }
+        profile = fresh
+    }
+
+    func imToken(restoringAccessExpiresAt: Date? = nil) async throws -> IMToken {
+        if let expiresAt = restoringAccessExpiresAt, expiresAt <= Date().addingTimeInterval(60) {
+            // A locally expired access token is expected after a long idle period. Refresh it
+            // before asking for an IM token so a network outage is distinct from a server rejection.
+            try await refreshSession()
+        }
+        let body: [String: JSONValue] = ["platformId": .number(1)]
+        func requestToken() async throws -> IMToken {
+            try await request("im/token", method: "POST", body: body)
+        }
+        let raw: IMToken
+        do {
+            raw = try await requestToken()
+        } catch APIError.httpStatus(503) {
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            do {
+                raw = try await requestToken()
+            } catch let failure as APIError where failure == .transport || failure == .timedOut {
+                throw APIError.httpStatus(503)
+            }
+        }
         return try IMBootstrapCredential(businessUserID: userID, apiBaseURL: configuration.baseURL.absoluteString, token: raw)
             .validForLogin(businessUserID: userID, configuration: configuration)
     }

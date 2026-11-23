@@ -342,13 +342,15 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
     }
 
     private func recentTargets(matching keyword: String) -> [Target] {
-        service.conversations.filter { $0.canOpen && (keyword.isEmpty || $0.title.localizedCaseInsensitiveContains(keyword)) }.compactMap {
+        service.conversations.compactMap {
+            let title = service.conversationTitle($0)
+            guard $0.canOpen, keyword.isEmpty || title.localizedCaseInsensitiveContains(keyword) else { return nil }
             if $0.type == 3 {
-                return Target(id: $0.id, name: $0.title, avatar: $0.avatar, kind: .recent, groupAvatar: true)
+                return Target(id: $0.id, name: title, avatar: $0.avatar, kind: .recent, groupAvatar: true)
             }
             let id = GroupVisibility.businessUserID($0.target)
             guard UUID(uuidString: id) != nil else { return nil }
-            return Target(id: id, name: $0.title, avatar: $0.avatar, kind: .contact, groupAvatar: false)
+            return Target(id: id, name: title, avatar: $0.avatar, kind: .contact, groupAvatar: false)
         }
     }
 
@@ -544,7 +546,7 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
             let peer: NativePeer = try await context.request(path)
             guard peer.canChat, UUID(uuidString: peer.businessUserId) != nil, !peer.imUserId.isEmpty else { return nil }
             return Recipient(id: peer.businessUserId, isGroup: false, imID: peer.imUserId)
-        } catch APIError.httpStatus(404) {
+        } catch let error as APIError where error.isNotFound {
             return nil
         } catch APIError.business(code: 1, message: let reason)
                     where reason == (isGroup ? "群聊不存在或无权访问" : "聊天用户不存在") {

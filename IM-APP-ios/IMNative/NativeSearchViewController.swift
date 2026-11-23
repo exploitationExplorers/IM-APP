@@ -10,9 +10,21 @@ final class NativeSearchController: NativeBusinessListController, UISearchResult
     init(service: NativeIMService, conversation: NativeConversation? = nil, initialTypes: [Int] = [], initialQuery: String = "") { self.service = service; self.conversation = conversation; self.types = initialTypes; self.initialQuery = initialQuery; super.init(title: "查找聊天记录", context: service.business) }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); search.searchBar.text = initialQuery; search.searchResultsUpdater = self; search.obscuresBackgroundDuringPresentation = false; search.searchBar.placeholder = "搜索聊天记录"; navigationItem.searchController = search
-        let filter = UISegmentedControl(items: ["全部", "图片", "视频", "文件", "语音"]); filter.selectedSegmentIndex = [[], [102], [104], [105], [103]].firstIndex(of: types) ?? UISegmentedControl.noSegment; filter.addTarget(self, action: #selector(filterChanged(_:)), for: .valueChanged); filter.frame = CGRect(x: 16, y: 8, width: view.bounds.width - 32, height: 36)
-        let header = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 52)); header.addSubview(filter); tableView.tableHeaderView = header
+        super.viewDidLoad(); search.searchBar.text = initialQuery; search.searchResultsUpdater = self; search.obscuresBackgroundDuringPresentation = false; search.searchBar.placeholder = "搜索聊天记录"
+        placeSearchBelowTitle(search)
+        let filter = UISegmentedControl(items: ["全部", "图片", "视频", "文件", "语音"])
+        filter.selectedSegmentIndex = [[], [102], [104], [105], [103]].firstIndex(of: types) ?? UISegmentedControl.noSegment
+        filter.addTarget(self, action: #selector(filterChanged(_:)), for: .valueChanged)
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 52))
+        filter.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(filter)
+        NSLayoutConstraint.activate([
+            filter.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            filter.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
+            filter.topAnchor.constraint(equalTo: header.topAnchor, constant: 8),
+            filter.heightAnchor.constraint(equalToConstant: 36)
+        ])
+        tableView.tableHeaderView = header
     }
     override func reloadContent() { page = 1; load(reset: true) }
     func updateSearchResults(for searchController: UISearchController) { task?.cancel(); task = Task { do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }; page = 1; load(reset: true) } }

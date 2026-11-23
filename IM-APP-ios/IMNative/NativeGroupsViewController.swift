@@ -299,7 +299,7 @@ final class NativeContactPickerController: NativeBusinessListController, UISearc
 final class NativeGroupController: NativeBusinessListController, PHPickerViewControllerDelegate {
     private let service: NativeIMService; private let groupID: String; private var group: NativeGroup?
     private var conversation: NativeConversation?; private var previewMembers: [NativeGroupMember] = []; private var memberError: String?
-    private lazy var pendingJoins = NativePendingJoinRequests(service: service, groupID: groupID)
+    private lazy var pendingJoins = NativePendingRequests(service: service, source: .groupJoins(groupID: groupID))
     private let opensDissolved: Bool
     private var dissolvedConversation: NativeConversation?
     private struct Dissolved: Decodable { let id: String; let name: String; let avatar: String; let status: String }
@@ -314,8 +314,7 @@ final class NativeGroupController: NativeBusinessListController, PHPickerViewCon
             if opensDissolved { try await loadDissolved(); return }
             let g: NativeGroup
             do { g = try await context.request("groups/detail", query: [URLQueryItem(name: "groupId", value: groupID)]) }
-            catch APIError.httpStatus(404) { try await loadDissolved(); return }
-            catch APIError.business(let code, let message) { guard code == 404 else { throw APIError.business(code: code, message: message) }; try await loadDissolved(); return }
+            catch let error as APIError where error.isNotFound { try await loadDissolved(); return }
             if g.status == "dismissed" { try await loadDissolved(); return }
             group = g; previewMembers = []; memberError = nil; conversation = nil
             do { let result: NativePage<NativeGroupMember> = try await context.request("group-members", query: [URLQueryItem(name: "groupId", value: groupID), URLQueryItem(name: "limit", value: "40")]); previewMembers = Array(result.items.prefix(4)) }
@@ -454,7 +453,13 @@ final class NativeGroupController: NativeBusinessListController, PHPickerViewCon
         }
     }
     private func openMedia() { perform { [self] in let peer: NativeGroupPeer = try await context.request("im/groups/\(groupID)"); let conversation = try await service.openConversation(target: peer.imGroupId, type: 3); push(NativeGroupMediaController(service: service, conversation: conversation)) } }
-    private func editName() { edit(title: "群聊名称", value: group?.name ?? "") { [weak self] name in try await self?.saveSetting("name", .string(name)) } }
+    private func editName() {
+        let previousName = group?.name ?? ""
+        edit(title: "群聊名称", value: previousName) { [weak self] name in
+            guard let self else { return }
+            try await service.renameGroup(groupID, conversation: conversation, from: previousName, to: name)
+        }
+    }
     private func saveSetting(_ key: String, _ value: JSONValue) async throws { try await context.change("groups/settings/update", body: ["groupId": .string(groupID), key: value]) }
     private func updateSetting(_ key: String, _ value: JSONValue) { perform { [self] in do { try await saveSetting(key, value); scheduleReload() } catch { scheduleReload(); throw error } } }
     private func editMyNickname() { edit(title: "我在本群的昵称", value: group?.myNickname ?? "") { [weak self] name in guard let self = self else { return }; try await self.context.change("groups/\(self.groupID)/me/nickname", method: "PUT", body: ["nickname": .string(name)]) } }
@@ -483,7 +488,7 @@ final class NativeGroupController: NativeBusinessListController, PHPickerViewCon
 
 @MainActor
 final class NativeGroupMembersController: NativeBusinessListController {
-    private let service: NativeIMService; private let group: NativeGroup; private var members: [NativeGroupMember] = []; private var cursor: String?
+    private let service: NativeIMService; private let group: NativeGroup; private var members: [NativeGroupMember] = []; private var cursor: String?; private var hasMoreMembers = false
     init(service: NativeIMService, group: NativeGroup) { self.service = service; self.group = group; super.init(title: "群成员", context: service.business) }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
@@ -504,9 +509,26 @@ final class NativeGroupMembersController: NativeBusinessListController {
         perform { [self] in
             var query = [URLQueryItem(name: "groupId", value: group.id), URLQueryItem(name: "limit", value: "40")]; if !reset, let cursor = cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
             let result: NativePage<NativeGroupMember> = try await context.request("group-members", query: query)
-            if reset { members = [] }; members += result.items; cursor = result.nextCursor
-            var rows = members.map { member in NativeBusinessRow(title: member.name, detail: member.role == "owner" ? "群主" : member.role == "admin" ? "管理员" : member.isMuted == true ? "已禁言" : "", avatar: member.avatar, action: { [weak self] in self?.actions(member) }) }
-            if result.hasMore { rows.append(NativeBusinessRow(title: "加载更多", action: { [weak self] in self?.load(reset: false) })) }; setRows([rows])
+            if reset { members = [] }; members += result.items; cursor = result.nextCursor; hasMoreMembers = result.hasMore
+            renderMembers()
+        }
+    }
+    /// 人数标识跟随当前列表；移除成功后本地剔除即可立刻变化（对齐 Android / H5 members.vue）。
+    private func renderMembers() {
+        title = "群成员 (\(members.count))"
+        var rows = members.map { member in NativeBusinessRow(title: member.name, detail: member.role == "owner" ? "群主" : member.role == "admin" ? "管理员" : member.isMuted == true ? "已禁言" : "", avatar: member.avatar, action: { [weak self] in self?.actions(member) }) }
+        if hasMoreMembers { rows.append(NativeBusinessRow(title: "加载更多", action: { [weak self] in self?.load(reset: false) })) }
+        setRows([rows], titles: ["群成员 (\(members.count))"])
+    }
+    private func removeMember(_ member: NativeGroupMember, deleteMessages: Bool) {
+        confirm("确认移除 \(member.name)？", destructiveTitle: "移除") { [weak self] in
+            guard let self else { return }
+            self.perform {
+                try await self.context.change("groups/\(self.group.id)/members/\(member.id)", method: "DELETE", body: ["deleteMessages": .bool(deleteMessages)])
+                self.members.removeAll { $0.id == member.id }
+                self.renderMembers()
+                self.showNativeNotice(deleteMessages ? "已移除并清除其消息" : "已移除")
+            }
         }
     }
     private func actions(_ member: NativeGroupMember) {
@@ -516,7 +538,7 @@ final class NativeGroupMembersController: NativeBusinessListController {
         if group.canManage, group.managementRole.canModerate(target: GroupMemberRole(serverValue: member.role), isSelf: member.id == context.userID || member.id == context.profile.publicId) {
             sheet.addAction(UIAlertAction(title: member.isMuted == true ? "解除禁言" : "禁言", style: .default) { [weak self] _ in self?.chooseMute(member) })
             if group.isOwner { sheet.addAction(UIAlertAction(title: member.role == "admin" ? "取消管理员" : "设为管理员", style: .default) { [weak self] _ in guard let self = self else { return }; self.perform { try await self.context.change("groups/\(self.group.id)/members/\(member.id)/role", method: "PUT", body: ["role": .string(member.role == "admin" ? "member" : "admin")]); self.scheduleReload() } }) }
-            for deleteMessages in [false, true] { sheet.addAction(UIAlertAction(title: deleteMessages ? "移除并删除其消息" : "移除群成员", style: .destructive) { [weak self] _ in guard let self = self else { return }; self.confirm("确认移除 \(member.name)？", destructiveTitle: "移除") { self.perform { try await self.context.change("groups/\(self.group.id)/members/\(member.id)", method: "DELETE", body: ["deleteMessages": .bool(deleteMessages)]); self.scheduleReload() } } }) }
+            for deleteMessages in [false, true] { sheet.addAction(UIAlertAction(title: deleteMessages ? "移除并删除其消息" : "移除群成员", style: .destructive) { [weak self] _ in self?.removeMember(member, deleteMessages: deleteMessages) }) }
         }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel)); sheet.popoverPresentationController?.sourceView = tableView; present(sheet, animated: true)
     }

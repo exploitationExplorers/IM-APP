@@ -12,6 +12,14 @@ final class NativeContactsViewController: NativeBusinessListController {
     private let search = UITextField()
     private let searchHolder = UIView()
     private var headerWidth: CGFloat = 0
+    private let friendRequestsBadge = NativeCountBadge()
+    private var pendingFriendCount = 0
+
+    func setPendingFriendCount(_ count: Int) {
+        guard pendingFriendCount != count else { return }
+        pendingFriendCount = count
+        friendRequestsBadge.setCount(count)
+    }
     private var groups: [NativeGroup] = []
     private var searchTask: Task<Void, Never>?
     private var requestID = UUID()
@@ -88,6 +96,12 @@ final class NativeContactsViewController: NativeBusinessListController {
             let title = NativeUITheme.label(item.0, size: r(32)); title.frame = CGRect(x: r(96), y: 0, width: width - r(176), height: r(96))
             let chevron = UIImageView(image: UIImage(systemName: "chevron.right")); chevron.tintColor = NativeUITheme.body; chevron.contentMode = .scaleAspectFit; chevron.frame = CGRect(x: width - r(72), y: r(32), width: r(24), height: r(32))
             [icon, title, chevron].forEach { button.addSubview($0) }; button.addAction(UIAction { [weak self] _ in guard let self = self else { return }; if index == 0 { self.push(NativeFriendRequestsController(service: self.service)) } else if index == 1 { self.push(NativeTagsController(service: self.service)) } else { self.push(NativeGroupsController(service: self.service, onGroupCreated: self.onGroupCreated)) } }, for: .touchUpInside)
+            if index == 0 {
+                friendRequestsBadge.setCount(pendingFriendCount)
+                friendRequestsBadge.accessibilityLabel = "待处理好友申请"
+                friendRequestsBadge.frame = CGRect(x: width - r(140), y: r(32), width: r(50), height: r(32))
+                button.addSubview(friendRequestsBadge)
+            }
             header.addSubview(button); y += r(96)
         }
         let groupBackground = UIView(); groupBackground.backgroundColor = UIColor(hex: 0xf3f4f7); groupBackground.frame = CGRect(x: 0, y: y, width: width, height: groups.isEmpty ? 0 : r(32) + CGFloat(min(groups.count, 3)) * r(144) + (groups.count > 3 ? r(80) : 0)); header.addSubview(groupBackground)
@@ -189,8 +203,7 @@ final class NativeContactController: NativeBusinessListController {
         perform { [self] in
             if userID != context.userID {
                 do { contact = try await context.request("contacts/\(userID)"); isFriend = true }
-                catch APIError.httpStatus(404) { isFriend = false }
-                catch APIError.business(let code, let message) { guard code == 404 else { throw APIError.business(code: code, message: message) }; isFriend = false }
+                catch let error as APIError where error.isNotFound { isFriend = false }
             } else { isFriend = false }
             if !isFriend { contact = try await context.request("users/\(userID)", query: groupID.map { [URLQueryItem(name: "groupId", value: $0)] } ?? []) }
             try Task.checkCancellation(); guard let c = contact else { return }
