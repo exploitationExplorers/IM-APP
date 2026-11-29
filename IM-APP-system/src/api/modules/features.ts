@@ -4,11 +4,13 @@ export namespace AdminFeatures {
   export interface FeaturesConfig {
     mfa: boolean;
     report: boolean;
+    groupCacheSync: boolean;
   }
 
   export interface ReqUpdateFeaturesBody {
     mfa?: boolean;
     report?: boolean;
+    groupCacheSync?: boolean;
     reason: string;
   }
 }

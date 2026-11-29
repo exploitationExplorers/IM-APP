@@ -17,9 +17,9 @@
             <key>metadata</key>
             <dict>
                 <key>bundle-identifier</key>
-                <string>chat.hengyuanshanhui.app</string>
+                <string>com.ykl.yklapp</string>
                 <key>bundle-version</key>
-                <string>1.0.73</string>
+                <string>266</string>
                 <key>kind</key>
                 <string>software</string>
                 <key>title</key>

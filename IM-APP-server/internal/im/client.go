@@ -1073,6 +1073,26 @@ func (c *Client) ClearConversationMessages(ctx context.Context, userID string, c
 	}, nil)
 }
 
+// GlobalMsgRecvOpt reads the current setting again before delayed APNs delivery.
+// A missing user/field is not interpreted as permission to notify.
+func (c *Client) GlobalMsgRecvOpt(ctx context.Context, userID string) (int, error) {
+	var data struct {
+		UsersInfo []struct {
+			UserID           string `json:"userID"`
+			GlobalRecvMsgOpt *int   `json:"globalRecvMsgOpt"`
+		} `json:"usersInfo"`
+	}
+	if err := c.postWithAdmin(ctx, "/user/get_users_info", map[string]any{"userIDs": []string{userID}}, &data); err != nil {
+		return 0, err
+	}
+	for _, user := range data.UsersInfo {
+		if user.UserID == userID && user.GlobalRecvMsgOpt != nil {
+			return *user.GlobalRecvMsgOpt, nil
+		}
+	}
+	return 0, errors.New("missing user receive policy")
+}
+
 // SetGlobalMsgRecvOpt 设置用户级全局免打扰（对所有会话生效）。
 // opt 取值同 recvMsgOpt：0 正常 / 1 免打扰 / 2 仅在线接收。
 func (c *Client) SetGlobalMsgRecvOpt(ctx context.Context, opUserID string, opt int) error {

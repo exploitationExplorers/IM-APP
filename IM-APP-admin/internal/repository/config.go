@@ -213,7 +213,7 @@ func (r *OpsRepo) GroupLimitImpact(ctx context.Context, limit int) (models.Group
 const cfgKeyFeatureFlags = "feature.flags"
 
 func defaultFeatureFlags() *models.FeatureFlags {
-	return &models.FeatureFlags{MFA: true, Report: true}
+	return &models.FeatureFlags{MFA: true, Report: true, GroupCacheSync: true}
 }
 
 func (r *OpsRepo) GetFeatureFlags(ctx context.Context) (*models.FeatureFlags, error) {

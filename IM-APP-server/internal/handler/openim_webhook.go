@@ -65,8 +65,10 @@ type OpenIMWebhookHandler struct {
 	AdminUser    string
 	AllowNets    []*net.IPNet
 	// Pusher 消息推送服务（日志桩或真实 APNs/FCM 通道），AfterMessage 回调时触发。
+	OfflinePusher service.PushService
 	Pusher        service.PushService
 	Moderation    *moderation.Client
+	Words         *repository.SensitiveWords
 	AccountActive func(context.Context, string) (bool, error)
 }
 
@@ -128,7 +130,7 @@ func (h *OpenIMWebhookHandler) BeforeSingle(c *gin.Context) {
 	if h.checkMessageRestriction(c, req, "c2c", senderID, receiverID) {
 		return
 	}
-	if h.checkModeration(c, req, "c2c", senderID, receiverID) {
+	if h.checkWords(c, req, "c2c", senderID, receiverID) || h.checkModeration(c, req, "c2c", senderID, receiverID) {
 		return
 	}
 	c.JSON(http.StatusOK, allowWebhook())
@@ -175,7 +177,7 @@ func (h *OpenIMWebhookHandler) BeforeGroup(c *gin.Context) {
 	if h.checkMessageRestriction(c, req, "group", senderID, groupID) {
 		return
 	}
-	if h.checkModeration(c, req, "group", senderID, groupID) {
+	if h.checkWords(c, req, "group", senderID, groupID) || h.checkModeration(c, req, "group", senderID, groupID) {
 		return
 	}
 	if reason := h.checkGroupMessagePolicy(req, group.Role); reason != "" {
@@ -210,6 +212,19 @@ func (h *OpenIMWebhookHandler) senderActive(c *gin.Context, senderID string) boo
 		c.JSON(http.StatusOK, denyWebhook("账号已不可用或暂时无法验证"))
 		return false
 	}
+	return true
+}
+
+func (h *OpenIMWebhookHandler) checkWords(c *gin.Context, req openIMWebhookMessage, peerType, senderID, targetID string) bool {
+	if h.Words == nil {
+		return false
+	}
+	err := h.Words.Reject(c.Request.Context(), senderID, "message", moderation.MessageText(req.Content))
+	if err == nil {
+		return false
+	}
+	h.recordBeforeHookFailure(c.Request.Context(), req, peerType, senderID, targetID, err.Error())
+	c.JSON(http.StatusOK, denyWebhook(err.Error()))
 	return true
 }
 

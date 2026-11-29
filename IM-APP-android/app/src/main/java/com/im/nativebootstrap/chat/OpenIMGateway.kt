@@ -574,7 +574,10 @@ class OpenIMGateway(private val application:Application):ChatGateway {
         if(message.contentType==110)check(runCatching { JsonParser.parseString(message.customElem?.data.orEmpty()).asJsonObject.string("businessKey") }.getOrNull()=="message_pin")
         val callback=object:OnMsgSendCallback {
             override fun onSuccess(data:Message) { done(Result.success(map(data))) }
-            override fun onError(code:Int,error:String?) { done(Result.failure(ChatFailure(code))) }
+            override fun onError(code:Int,error:String?) {
+                val violation=code==5001 || error?.contains("内容违规，无法发送")==true
+                done(Result.failure(if(violation) ChatFailure(if(code==0)5001 else code,"内容违规，无法发送") else ChatFailure(code)))
+            }
         }
         // 媒体先经过现有业务签名上传和完成确认；这里不触发 SDK 二次 OSS 上传。
         if(OpenIMSendOptions.uploaded(message.contentType))

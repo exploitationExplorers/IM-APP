@@ -193,6 +193,9 @@ final class NativeIMService {
     private var pendingRecalls = Set<String>()
     private var lastKnownPreview: [String: NativeConversation] = [:]
     private var pendingGroupNames: [String: GroupRenamePresentation] = [:]
+    private var serverGroupNames: [String: String] = [:]
+    private var groupCacheSync: Bool?
+    private var groupCacheSyncAt = Date.distantPast
     private var revokers: [String: (id: String, name: String)] = [:]
     private var inviteStatuses: [String: String] = [:]
     private var deletedIDs = Set<String>()
@@ -674,6 +677,9 @@ final class NativeIMService {
         directForwardTasks.values.forEach { $0.cancel() }
         directForwardTasks.removeAll(); directForwardNotices.removeAll(); latestLocalForwards.removeAll()
         pendingGroupNames.removeAll()
+        serverGroupNames.removeAll()
+        groupCacheSync = nil
+        groupCacheSyncAt = .distantPast
         await forwardDelivery?.stop()
         forwardDelivery = nil
         visibilityRefreshTasks.values.forEach { $0.cancel() }; visibilityRefreshTasks.removeAll()
@@ -895,6 +901,7 @@ final class NativeIMService {
                 pendingGroupNames[row.id] = row.groupDismissed ? nil : rename.updated(
                     sdkTitle: row.title, messageID: row.latestMessageID, sequence: row.latestSeq, timestamp: row.timestamp)
             }
+            if serverGroupNames[row.id] == row.title || row.groupDismissed { serverGroupNames[row.id] = nil }
             if let local = latestLocalForwards[row.id],
                row.latestMessageID == local.clientMsgID || row.timestamp > local.createdAt {
                 latestLocalForwards.removeValue(forKey: row.id)
@@ -911,6 +918,7 @@ final class NativeIMService {
         if replacing {
             lastKnownPreview = lastKnownPreview.filter { byID[$0.key] != nil }
             pendingGroupNames = pendingGroupNames.filter { byID[$0.key] != nil }
+            serverGroupNames = serverGroupNames.filter { byID[$0.key] != nil }
         }
     }
 
@@ -1613,7 +1621,7 @@ final class NativeIMService {
             guard let item = Self.item(data), let id = data["conversationID"] as? String,
                   conversation == nil || conversation?.id == id,
                   canShowLocalSearchHit(item, conversationID: id, group: (data["sessionType"] as? NSNumber)?.intValue == 3) else { return nil }
-            return NativeSearchHit(conversationID: id, title: pendingGroupNames[id]?.name ?? data["conversationTitle"] as? String ?? "", message: item)
+            return NativeSearchHit(conversationID: id, title: serverGroupNames[id] ?? pendingGroupNames[id]?.name ?? data["conversationTitle"] as? String ?? "", message: item)
         }
         let scanned = (result["pageCount"] as? NSNumber)?.intValue ?? raw.count
         return NativeSearchPage(items: items, nextPage: conversation != nil && scanned >= 40 ? page + 1 : nil)
@@ -1761,13 +1769,14 @@ final class NativeIMService {
             guard isActive, generation == current else { throw error }
             // 本地明确拒绝可手动重试，网络/未知错误仍不得自动重发。
             let nativeError = error as NSError
-            let rejected = nativeError.domain == "NativeOpenIM" && SendFailurePolicy.rejectedBeforeSubmission(nativeError.code)
+            let contentRejected = nativeError.domain == "NativeOpenIM" && nativeError.code == 5001
+            let rejected = contentRejected || nativeError.domain == "NativeOpenIM" && SendFailurePolicy.rejectedBeforeSubmission(nativeError.code)
             try? await outbox.transition(entry.clientMsgID, to: rejected ? .failed : .uncertain)
             if isActive, generation == current {
                 let native = error as NSError
                 lastSendErrorCode = native.domain == "NativeOpenIM" ? native.code : nil
                 let code = lastSendErrorCode.map { "（SDK \($0)）" } ?? ""
-                lastError = rejected ? "消息未发送，请稍后点按重试。" : "发送结果待确认" + code + "。"
+                lastError = contentRejected ? "内容违规，无法发送" : rejected ? "消息未发送，请稍后点按重试。" : "发送结果待确认" + code + "。"
             }
             await refreshOutbox()
             await reconcile(conversationID: entry.conversationID)
@@ -2087,7 +2096,30 @@ final class NativeIMService {
     }
 
     func conversationTitle(_ conversation: NativeConversation) -> String {
-        pendingGroupNames[conversation.id]?.name ?? conversation.title
+        serverGroupNames[conversation.id] ?? pendingGroupNames[conversation.id]?.name ?? conversation.title
+    }
+
+    func groupCacheSyncEnabled() async -> Bool {
+        if let groupCacheSync, Date().timeIntervalSince(groupCacheSyncAt) < 30 { return groupCacheSync }
+        struct Flags: Decodable { let groupCacheSync: Bool? }
+        do {
+            let flags: Flags = try await business.request("config/features")
+            let enabled = flags.groupCacheSync ?? true
+            groupCacheSync = enabled
+            groupCacheSyncAt = Date()
+            return enabled
+        } catch {
+            return groupCacheSync ?? true
+        }
+    }
+
+    func applyServerGroupName(_ name: String, conversation: NativeConversation) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let row = conversations.first { $0.id == conversation.id } ?? conversation
+        if row.groupDismissed || row.title == trimmed { serverGroupNames[row.id] = nil }
+        else { serverGroupNames[row.id] = trimmed }
+        publish()
     }
 
     func roomTitle(_ conversation: NativeConversation) -> String {

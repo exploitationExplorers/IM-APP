@@ -483,7 +483,13 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
         if (![result.clientMsgID isEqualToString:message.clientMsgID] || result.status != OIMMessageStatusSendSuccess) { completion(nil, NativeError(-1)); return; }
         completion(MessageData(result), nil);
     };
-    OIMFailureCallback failure = ^(NSInteger code, NSString *msg) { completion(nil, NativeError(code)); };
+    OIMFailureCallback failure = ^(NSInteger code, NSString *msg) {
+        if (code == 5001 || [msg containsString:@"内容违规，无法发送"]) {
+            completion(nil, [NSError errorWithDomain:@"NativeOpenIM" code:5001 userInfo:@{NSLocalizedDescriptionKey: @"内容违规，无法发送"}]);
+            return;
+        }
+        completion(nil, NativeError(code));
+    };
     // 转发已上传媒体不能读取原发送者设备上的 sourcePath，也不能再次上传原对象。
     BOOL remote = (message.contentType == OIMMessageContentTypeImage && (message.pictureElem.sourcePicture.url.length || message.pictureElem.bigPicture.url.length))
         || (message.contentType == OIMMessageContentTypeAudio && message.soundElem.sourceUrl.length)

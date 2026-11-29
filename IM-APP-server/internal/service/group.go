@@ -24,6 +24,7 @@ type GroupService struct {
 	Users      *repository.UserRepo
 	IM         *im.Client
 	Moderation *moderation.Client
+	Words      *repository.SensitiveWords
 }
 
 // 群号：qun_ + 6–20 位字母数字（系统分配为 qun_ + 14 位小写随机）。遗留纯数字群号仍可查。
@@ -122,6 +123,9 @@ func (s *GroupService) Create(ctx context.Context, uid, name string, memberIDs [
 	}
 	if len(unique) < 3 {
 		return models.GroupInfo{}, repository.ErrInvalidGroupOperation
+	}
+	if err := s.rejectWords(ctx, uid, "group_name", name); err != nil {
+		return models.GroupInfo{}, err
 	}
 	if err := s.Moderation.CheckText(ctx, name); err != nil {
 		return models.GroupInfo{}, err
@@ -224,6 +228,9 @@ func (s *GroupService) UpdateSettings(
 		announcementImages = &images
 	}
 	if name != nil {
+		if err := s.rejectWords(ctx, uid, "group_name", *name); err != nil {
+			return err
+		}
 		if err := s.Moderation.CheckText(ctx, *name); err != nil {
 			return err
 		}
@@ -234,6 +241,9 @@ func (s *GroupService) UpdateSettings(
 		}
 	}
 	if announcement != nil {
+		if err := s.rejectWords(ctx, uid, "announcement", *announcement); err != nil {
+			return err
+		}
 		if err := s.Moderation.CheckText(ctx, *announcement); err != nil {
 			return err
 		}
@@ -354,6 +364,9 @@ func (s *GroupService) CreateAnnouncement(ctx context.Context, groupID, uid, con
 	if strings.TrimSpace(text) == "" && len(images) == 0 {
 		return repository.ErrInvalidGroupOperation
 	}
+	if err := s.rejectWords(ctx, uid, "announcement", text); err != nil {
+		return err
+	}
 	if err := s.Moderation.CheckText(ctx, text); err != nil {
 		return err
 	}
@@ -382,6 +395,9 @@ func (s *GroupService) UpdateAnnouncement(ctx context.Context, groupID, uid, ann
 	}
 	if strings.TrimSpace(text) == "" && len(images) == 0 {
 		return repository.ErrInvalidGroupOperation
+	}
+	if err := s.rejectWords(ctx, uid, "announcement", text); err != nil {
+		return err
 	}
 	if err := s.Moderation.CheckText(ctx, text); err != nil {
 		return err
@@ -445,10 +461,20 @@ func (s *GroupService) UpdateMyNickname(ctx context.Context, groupID, uid, nickn
 	if len([]rune(nickname)) > 32 {
 		return repository.ErrInvalidGroupOperation
 	}
+	if err := s.rejectWords(ctx, uid, "nickname", nickname); err != nil {
+		return err
+	}
 	if err := s.Moderation.CheckText(ctx, nickname); err != nil {
 		return err
 	}
 	return s.Groups.UpdateMyNickname(ctx, internalID, uid, nickname)
+}
+
+func (s *GroupService) rejectWords(ctx context.Context, uid, field, text string) error {
+	if s.Words == nil {
+		return nil
+	}
+	return s.Words.Reject(ctx, uid, field, text)
 }
 
 func (s *GroupService) CreateReport(ctx context.Context, groupID, uid, reason, description string, imageFileIDs []string) (models.GroupReportResult, error) {

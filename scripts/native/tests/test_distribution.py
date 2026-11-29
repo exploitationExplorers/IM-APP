@@ -10,6 +10,9 @@ from types import SimpleNamespace
 spec = importlib.util.spec_from_file_location("distribution", Path(__file__).resolve().parents[1] / "prepare_distribution.py")
 distribution = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(distribution)
+stage_spec = importlib.util.spec_from_file_location("stage_android_testapp", Path(__file__).resolve().parents[1] / "stage_android_testapp.py")
+stage_android = importlib.util.module_from_spec(stage_spec)
+stage_spec.loader.exec_module(stage_android)
 
 
 class DistributionTests(unittest.TestCase):
@@ -56,6 +59,21 @@ class DistributionTests(unittest.TestCase):
                 distribution.prepare(apk, self.artifact(), "https://downloads.example.test/", root / "site", testflight="https://example.test/fake.ipa")
             distribution.prepare(apk, self.artifact(), "https://downloads.example.test/", root / "site", testflight="https://testflight.apple.com/join/AbCd1234")
             self.assertIn("https://testflight.apple.com/join/AbCd1234", (root / "site/index.html").read_text(encoding="utf-8"))
+
+    def test_stage_points_at_versioned_apk_and_drops_generated_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            apk = root / "input.apk"
+            apk.write_bytes(b"fixture")
+            previous = root / "previous.json"
+            previous.write_text(json.dumps({"applicationId": distribution.APPLICATION_ID, "channel": distribution.CHANNEL, "releaseFamily": distribution.FAMILY, **self.artifact()}), encoding="utf-8")
+            newer = {**self.artifact(), "versionCode": 8}
+            with patch.object(stage_android.distribution, "inspect_apk", return_value=newer):
+                manifest = stage_android.stage(apk, root / "site", Path("aapt"), Path("apksigner"), None, previous)
+            self.assertEqual(manifest["downloadUrl"], stage_android.PAGE + "native-0.3.3-media-8-" + "a" * 12 + ".apk")
+            self.assertTrue((root / "site" / "update.json").is_file())
+            self.assertFalse((root / "site" / "index.html").exists())
+            self.assertFalse((root / "site" / "_headers").exists())
 
     def test_apk_verification_requires_real_tool_success_package_marker_and_expected_certificate(self):
         with tempfile.TemporaryDirectory() as folder:

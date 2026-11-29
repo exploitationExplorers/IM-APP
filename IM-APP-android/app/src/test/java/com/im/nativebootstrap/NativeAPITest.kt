@@ -96,9 +96,9 @@ class NativeAPITest {
         })
         val auth = api.passwordLogin("+86", "13000000000", "synthetic-password", "device")
         val profile = api.profile(auth.tokens.accessToken)
-        assertEquals("https://api.xn--jprz53bj9s.com/api/v1/auth/login", requests[0].url)
+        assertEquals("https://www.xn--jprz53bj9s.com/api/v1/auth/login", requests[0].url)
         assertEquals("POST", requests[0].method)
-        assertEquals("https://api.xn--jprz53bj9s.com/api/v1/me", requests[1].url)
+        assertEquals("https://www.xn--jprz53bj9s.com/api/v1/me", requests[1].url)
         assertEquals("GET", requests[1].method)
         assertEquals("", requests[1].body)
         assertEquals("Bearer synthetic-access-token", requests[1].headers["Authorization"])
@@ -141,8 +141,8 @@ class NativeAPITest {
         val source=fixture("im-token-success.json").replace("https://im.example.invalid","http://8.154.44.197/openim-api").replace("wss://im.example.invalid","ws://8.154.44.197/openim-ws")
         val api=NativeAPI(transport=HTTPTransport { APIResponse(200,source) })
         val token=api.imToken("synthetic-token")
-        assertEquals("https://api.xn--jprz53bj9s.com/openim-api",token.apiAddr)
-        assertEquals("wss://api.xn--jprz53bj9s.com/openim-ws",token.wsAddr)
+        assertEquals("https://www.xn--jprz53bj9s.com/openim-api",token.apiAddr)
+        assertEquals("wss://www.xn--jprz53bj9s.com/openim-ws",token.wsAddr)
         val different=NativeAPI("https://other.invalid/api/v1",HTTPTransport { APIResponse(200,source) })
         assertThrows(APIException::class.java) { different.imToken("synthetic-token") }
     }

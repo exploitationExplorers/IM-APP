@@ -29,8 +29,9 @@ func (h *MetaHandler) Meta(c *gin.Context) {
 		"commit":    h.Commit,
 		"buildTime": h.BuildTime,
 		"features": gin.H{
-			"mfa":    flags.MFA,
-			"report": flags.Report,
+			"mfa":            flags.MFA,
+			"report":         flags.Report,
+			"groupCacheSync": flags.GroupCacheSync,
 		},
 	})
 }
@@ -58,6 +59,9 @@ func (h *MetaHandler) SetFeatures(c *gin.Context) {
 	if req.Report != nil {
 		flags.Report = *req.Report
 	}
+	if req.GroupCacheSync != nil {
+		flags.GroupCacheSync = *req.GroupCacheSync
+	}
 	if err := h.Svc.SaveFeatureFlags(c.Request.Context(), flags, middleware.AdminID(c)); err != nil {
 		response.FailErr(c, 500, "保存失败", err)
 		return
@@ -73,5 +77,5 @@ func (h *MetaHandler) loadFeatureFlags(c *gin.Context) *models.FeatureFlags {
 			return f
 		}
 	}
-	return &models.FeatureFlags{MFA: true, Report: true}
+	return &models.FeatureFlags{MFA: true, Report: true, GroupCacheSync: true}
 }

@@ -258,9 +258,10 @@ public enum OutboxState: String, Codable, Sendable {
 }
 
 /// 固定 Core 的提交前拒绝码；未知、超时和重复 ID 均保持待核对。
+/// 5001 是发送前回调拒绝的违规内容，同样不再自动重试。
 public enum SendFailurePolicy {
     public static func rejectedBeforeSubmission(_ code: Int) -> Bool {
-        [10002, 10004, 10100, 10101, 10200, 10205, 10302, 10400, 10401].contains(code)
+        [10002, 10004, 10100, 10101, 10200, 10205, 10302, 10400, 10401, 5001].contains(code)
     }
 }
 

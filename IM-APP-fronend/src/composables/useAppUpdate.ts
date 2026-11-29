@@ -1,7 +1,7 @@
 import { checkAppRelease } from '@/api/app-release'
 import { APP_CONFIG } from '@/config'
 import type { AppReleaseCheckResult, AppReleaseLocalVersion } from '@/types'
-import { isAppPlatform } from '@/utils/platform'
+import { isAndroid, isAppPlatform, isIOS } from '@/utils/platform'
 
 const AUTO_CHECK_INTERVAL_MS = 2 * 60 * 1000
 
@@ -10,7 +10,8 @@ let installing = false
 let lastAutoCheckAt = 0
 
 function whenRuntimeReady(): Promise<void> {
-  if (!isAppPlatform() || plus?.runtime) return Promise.resolve()
+  const runtime = typeof plus === 'undefined' ? undefined : plus.runtime
+  if (!isAppPlatform() || runtime) return Promise.resolve()
   return new Promise((resolve) => {
     const done = () => resolve()
     try {
@@ -48,7 +49,7 @@ export async function readLocalAppVersion(): Promise<AppReleaseLocalVersion> {
   const fallbackWgt = parseVersionCode(sys.appWgtVersion, fallbackNative)
 
   return new Promise((resolve) => {
-    const runtime = plus?.runtime
+    const runtime = typeof plus === 'undefined' ? undefined : plus.runtime
     if (!runtime?.getProperty || !runtime.appid) {
       resolve({
         platform,
@@ -139,13 +140,6 @@ async function applyRelease(release: AppReleaseCheckResult): Promise<void> {
   if (installing) return
   installing = true
   try {
-    if (release.updateType === 'native') {
-      const platform = currentPlatform()
-      if (platform === 'ios') {
-        plus?.runtime?.openURL(release.downloadUrl)
-        return
-      }
-    }
     await downloadAndApply(release)
   } finally {
     installing = false
@@ -153,17 +147,20 @@ async function applyRelease(release: AppReleaseCheckResult): Promise<void> {
 }
 
 export async function checkAndPromptAppUpdate(options: { manual?: boolean } = {}): Promise<boolean> {
+  // iOS distribution updates are handled by the App Store for every account.
+  if (!isAppPlatform() || isIOS() || !isAndroid()) {
+    if (options.manual) {
+      const title = isAppPlatform() && isIOS() ? '请在 App Store 检查更新' : '当前平台不支持应用内更新'
+      uni.showToast({ title, icon: 'none' })
+    }
+    return false
+  }
   // Resource builds for OSS verification must never install/publish an existing release.
   if (APP_CONFIG.ossTest) {
     if (options.manual) uni.showToast({ title: 'OSS 隔离测试包不执行热更新', icon: 'none' })
     return false
   }
-  if (!isAppPlatform() || checking || installing) {
-    if (!isAppPlatform() && options.manual) {
-      uni.showToast({ title: '请在 App 内检查更新', icon: 'none' })
-    }
-    return false
-  }
+  if (checking || installing) return false
   if (!options.manual && Date.now() - lastAutoCheckAt < AUTO_CHECK_INTERVAL_MS) {
     return false
   }

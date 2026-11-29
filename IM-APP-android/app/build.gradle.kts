@@ -43,8 +43,8 @@ android {
         applicationId = "com.im.nativebootstrap.staging"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "0.3.15-media-compat"
+        versionCode = 21
+        versionName = "0.3.17-announcements"
         if (nativeAbis.isNotEmpty()) {
             ndk { abiFilters.addAll(nativeAbis) }
         }

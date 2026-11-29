@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Conversation } from '@/types'
-import { formatRelativeTime } from '@/utils/format'
+import { formatConversationListTime } from '@/utils/format'
 import { useChatStore } from '@/stores/chat'
 import { useAvatarThumbnail } from '@/composables/useAvatarThumbnail'
 
@@ -87,7 +87,7 @@ const { src: avatarSrc, onError: onAvatarError } = useAvatarThumbnail(
   () => props.item.avatar,
   '/static/avatar-1.png',
 )
-const timeText = computed(() => formatRelativeTime(props.item.lastMessageAt))
+const timeText = computed(() => formatConversationListTime(props.item.lastMessageAt))
 /** 列表预览压成单行，避免长文/换行把会话行撑开（对齐参考站省略号） */
 const previewText = computed(() =>
   String(props.item.lastMessage || '')

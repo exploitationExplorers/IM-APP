@@ -263,13 +263,83 @@ func main() {
 	feedbackH := &handler.FeedbackHandler{Svc: feedbackSvc}
 	appReleaseH := &handler.AppReleaseHandler{Svc: appReleaseSvc}
 	imInternalH := &handler.IMInternalHandler{Service: imAdminSvc}
-	// 消息推送服务：当前用日志桩（仅打印推送意图），后续替换为接入 APNs/FCM/个推 的实现。
-	pushSvc := service.NewLoggingPushService()
+	var apns *service.APNsService
+	var pushSvc service.PushService // After-send audit must not also trigger APNs.
+	if cfg.APNs.Enabled {
+		apns, err = service.NewAPNsService(service.APNsConfig{KeyPath: cfg.APNs.KeyPath, KeyID: cfg.APNs.KeyID, TeamID: cfg.APNs.TeamID, Topic: cfg.APNs.Topic, Environment: cfg.APNs.Environment}, redisClient.Client)
+		if err != nil {
+			log.Fatalf("APNs configuration invalid: %v", err)
+		}
+		if cfg.OpenIM.MobileSessionTakeover {
+			apns.ActiveMobileSession = func(ctx context.Context, userID, sessionID string) (bool, error) {
+				if !cfg.OpenIM.MobileSeatEnabledFor(userID) {
+					return true, nil
+				}
+				if sessionID == "" {
+					return false, nil
+				}
+				return imSessions.ActiveMobilePush(ctx, userID, sessionID)
+			}
+		}
+		apns.Policy = func(ctx context.Context, businessID string, message service.PushMessage) (bool, error) {
+			active, err := userRepo.Active(ctx, businessID)
+			if err != nil || !active {
+				return false, err
+			}
+			senderBusinessID, err := im.BusinessIDFromUserID(message.SenderOpenIMID)
+			if err != nil {
+				return false, err
+			}
+			if message.GroupID == "" {
+				peer, err := imAccessRepo.ResolvePeer(ctx, senderBusinessID, businessID)
+				if err != nil {
+					return false, err
+				}
+				if !peer.CanChat {
+					return false, nil
+				}
+			} else {
+				groupBusinessID, err := im.BusinessIDFromUserID(message.GroupID)
+				if err != nil {
+					return false, err
+				}
+				membership, err := imAccessRepo.ResolveGroup(ctx, businessID, groupBusinessID)
+				if err != nil {
+					return false, err
+				}
+				if membership.DenyReason == "group_inactive" {
+					return false, nil
+				}
+				// A member forbidden to send is still allowed to receive messages.
+			}
+			imID, err := im.UserIDFromBusinessID(businessID)
+			if err != nil {
+				return false, err
+			}
+			globalOpt, err := imClient.GlobalMsgRecvOpt(ctx, imID)
+			if err != nil || globalOpt != 0 {
+				return false, err
+			}
+			items, err := imClient.GetConversations(ctx, imID, []string{message.ConversationID})
+			if err != nil {
+				return false, err
+			}
+			// The offline callback has already applied global/mute options. A first message may precede conversation materialization.
+			if len(items) == 0 {
+				return true, nil
+			}
+			return items[0].RecvMsgOpt == 0 && !items[0].IsNotInGroup, nil
+		}
+	}
+	apnsH := &handler.APNsHandler{Service: apns}
 	webhookAccess := &service.IMWebhookAccess{Access: imAccessRepo, Redis: redisClient}
 	openIMWebhookH := handler.NewOpenIMWebhookHandler(
 		imAccessRepo, webhookAccess, imClient, &repository.RestrictionRepo{DB: pool}, redisClient,
 		cfg.OpenIM.WebhookSecret, cfg.OpenIM.AdminUser, cfg.OpenIM.WebhookAllowCIDRs, pushSvc,
 	)
+	if apns != nil {
+		openIMWebhookH.OfflinePusher = apns
+	}
 	// 安全提醒：配置了 webhook 密钥却没配来源 CIDR 白名单时，authorized 会整体拒绝所有回调，
 	// 等同于 webhook 功能静默失效——显式打 warning，避免排查时一脸懵。
 	if cfg.OpenIM.WebhookSecret != "" && len(cfg.OpenIM.WebhookAllowCIDRs) == 0 {
@@ -277,6 +347,9 @@ func main() {
 			"OpenIM 回调来源 IP 不在白名单内将被全部拒绝（webhook 实际失效）")
 	}
 	openIMWebhookH.Moderation = contentModeration
+	sensitiveWords := &repository.SensitiveWords{DB: pool}
+	openIMWebhookH.Words = sensitiveWords
+	groupSvc.Words = sensitiveWords
 	openIMWebhookH.AccountActive = userRepo.Active
 	forwardH := &handler.ForwardHandler{Svc: forwardSvc}
 	adminForwardH := &handler.AdminForwardHandler{Forward: forwardSvc}
@@ -297,6 +370,7 @@ func main() {
 	if cfg.OpenIM.WebhookSecret != "" {
 		base := "/internal/openim/webhooks/" + cfg.OpenIM.WebhookSecret
 		loggerConfig.SkipPaths = append(loggerConfig.SkipPaths,
+			base+"/callbackBeforeOfflinePushCommand",
 			base+"/callbackBeforeSendSingleMsgCommand",
 			base+"/callbackBeforeSendGroupMsgCommand",
 			base+"/callbackAfterSendSingleMsgCommand",
@@ -326,6 +400,7 @@ func main() {
 	{
 		webhooks.POST("/callbackBeforeSendSingleMsgCommand", openIMWebhookH.BeforeSingle)
 		webhooks.POST("/callbackBeforeSendGroupMsgCommand", openIMWebhookH.BeforeGroup)
+		webhooks.POST("/callbackBeforeOfflinePushCommand", openIMWebhookH.BeforeOfflinePush)
 		webhooks.POST("/callbackAfterSendSingleMsgCommand", openIMWebhookH.AfterMessage)
 		webhooks.POST("/callbackAfterSendGroupMsgCommand", openIMWebhookH.AfterMessage)
 		webhooks.POST("/callbackBeforeAfterMsgCommand", openIMWebhookH.AfterMessage)
@@ -415,6 +490,7 @@ func main() {
 		{
 			auth.POST("/auth/logout-all", authH.LogoutAll)
 			auth.GET("/me", userH.Profile)
+			auth.GET("/config/features", (&handler.ConfigHandler{DB: pool}).Features)
 			auth.PATCH("/me", userH.UpdateProfile)
 			// 账号注销：先出前置检查（群主等阻碍项），确认后再物理删除
 			auth.GET("/me/deletion-preview", accountDeletionH.Preview)
@@ -532,6 +608,8 @@ func main() {
 			auth.PUT("/im/me/global-msg-recv-opt", imH.SetGlobalMsgRecvOpt)
 
 			// 消息推送（来消息提示）：前端注册/注销设备推送凭证
+			auth.POST("/im/me/apns-token", apnsH.Register)
+			auth.POST("/im/me/apns-token/unregister", apnsH.Unregister)
 			auth.POST("/im/me/push-token", imH.RegisterPushToken)
 			auth.DELETE("/im/me/push-token", imH.UnregisterPushToken)
 
@@ -572,6 +650,11 @@ func main() {
 	}
 
 	workerCtx, stopWorker := context.WithCancel(context.Background())
+	if apns != nil {
+		if err := apns.Start(workerCtx); err != nil {
+			log.Fatalf("APNs queue initialization failed: %v", err)
+		}
+	}
 	if cfg.FavoriteArchiveWorkerEnabled {
 		if cfg.StorageBackend() != "oss" {
 			log.Fatal("legacy favorite archive worker requires OSS")

@@ -1300,6 +1300,42 @@ paths:
         '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
 
+  /api/v1/im/me/apns-token:
+    post:
+      tags: [OpenIM Client]
+      summary: 登记原生 iOS APNs 设备与当前账号
+      description: 必须配置 APNs。令牌原子转移到当前登录账号；同一服务只接受配置指定的 sandbox 或 production 环境。未配置返回 503。登记成功不代表 APNs 已送达。
+      operationId: registerAPNsDevice
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/APNsRegistrationRequest'}
+      responses:
+        '200': {description: 设备设置已保存}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/im/me/apns-token/unregister:
+    post:
+      tags: [OpenIM Client]
+      summary: 解绑当前登录账号的 APNs 设备
+      description: 只解绑仍属于当前账号的令牌；旧账号迟到解绑不会删除新账号登记。
+      operationId: unregisterAPNsDevice
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/APNsUnregisterRequest'}
+      responses:
+        '200': {description: 已解绑或令牌已不属于当前账号}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
   /api/v1/im/me/push-token:
     post:
       tags: [OpenIM Client]
@@ -2275,6 +2311,19 @@ components:
       content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
 
   schemas:
+    APNsUnregisterRequest:
+      type: object
+      required: [deviceToken, environment]
+      properties:
+        deviceToken: {type: string, minLength: 32, maxLength: 512, pattern: '^[0-9a-f]+$', description: APNs 令牌的十六进制小写字符串，不保存到日志}
+        environment: {type: string, enum: [sandbox, production]}
+    APNsRegistrationRequest:
+      allOf:
+        - {$ref: '#/components/schemas/APNsUnregisterRequest'}
+        - type: object
+          required: [enabled]
+          properties:
+            enabled: {type: boolean, description: 系统通知权限和本机免打扰设置合并后的状态}
     PrivacySettings:
       type: object
       required: [requireFriendApproval, requireGroupApproval]

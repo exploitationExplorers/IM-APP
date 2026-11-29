@@ -482,6 +482,9 @@ export function friendlySendFailMessage(err: unknown): string {
   }
   if (/群内不可分享个人名片/.test(text)) return '群内不可分享个人名片'
   if (/仅群主或管理员可以@所有人/.test(text)) return '仅群主或管理员可以@所有人'
+  if (text.includes('内容违规，无法发送') || /errCode=5001\b/.test(text) || (err instanceof IMCallError && err.code === 5001)) {
+    return '内容违规，无法发送'
+  }
   if (err instanceof IMCallError && err.code === SEND_WAIT_TIMEOUT) {
     return '发送超时，请检查网络后重试'
   }

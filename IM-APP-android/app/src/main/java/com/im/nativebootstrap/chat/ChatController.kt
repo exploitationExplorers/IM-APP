@@ -177,6 +177,9 @@ class ChatController(
     private val businessIO=Executors.newFixedThreadPool(2) { runnable -> Thread(runnable,"chat-media-business").apply { isDaemon=true } }
     private val priorityIO=Executors.newSingleThreadExecutor { runnable -> Thread(runnable,"chat-priority").apply { isDaemon=true } }
     private val priorityRetention=linkedSetOf<String>()
+    private val serverGroupNames=mutableMapOf<String,String>()
+    @Volatile private var groupCacheSync:Boolean?=null
+    @Volatile private var groupCacheSyncAt=0L
     private var permissionOperation=0L
     private var presentation:ChatRoomPresentation?=null
     private var membersOperation=0L
@@ -303,7 +306,9 @@ class ChatController(
     ) {
         val previousConversations=snapshot.conversations
         val core = coordinator.snapshot()
-        val id=next.active?.target?.conversationId.orEmpty()
+        if(serverGroupNames.isNotEmpty()) next.conversations.forEach { row -> if(serverGroupNames[row.target.conversationId]==row.title) serverGroupNames.remove(row.target.conversationId) }
+        val active=next.active?.let { room -> serverGroupNames[room.target.conversationId]?.takeIf { it.isNotBlank()&&it!=room.title }?.let { room.copy(title=it) } ?: room }
+        val id=active?.target?.conversationId.orEmpty()
         val uploads=mediaUploads?.all().orEmpty()
         val rebuildMessages=messagesDirty||uploads!=snapshot.mediaUploads
         val localMessages=if(rebuildMessages)uploads.filter { it.target.conversationId==id }.map { it.placeholder() } else emptyList()
@@ -316,16 +321,18 @@ class ChatController(
             // 边界/清理逻辑也会把预览置空；撤回文案与本地回填文案在最后一步兜底，避免会话列表留白或滞后。
             val patched=visible.map { row ->
                 val notice=localNotices[row.target.conversationId]
-                when {
+                val base=when {
                     notice!=null&&(row.latestMessage?.time ?: 0L)<=notice.stamp -> row.copy(preview=notice.text,title=notice.title.ifBlank { row.title })
                     row.preview.isNotBlank() -> row
                     else -> recalledConversation[row.target.conversationId]?.takeIf(String::isNotBlank)?.let { row.copy(preview=it) } ?: row
                 }
+                val name=serverGroupNames[row.target.conversationId]
+                if(!name.isNullOrBlank()&&name!=base.title) base.copy(title=name) else base
             }
             if(patched.indices.all {patched[it]===visible[it]})visible else patched
         }
         conversationVisibilityDirty=false
-        snapshot = next.copy(pendingForwards=pendingForwards?.all().orEmpty(),mediaUploads=uploads,localSentMedia=sentVideos?.all().orEmpty(),mediaOwnerDirectory=mediaUploads?.ownerDirectory().orEmpty(),messages=shownMessages,store=core.store,sync=core.sync,outbox=outbox?.all().orEmpty(),showPinnedBanner=next.active?.pinnedMessage?.let { presentation?.dismissed(id,"pin",pinPresentationKey(it))!=true } ?: true,showAnnouncementBanner=presentation?.dismissed(id,"announcement",next.groupAnnouncement)!=true,conversations=conversations,revision=snapshot.revision+1)
+        snapshot = next.copy(active=active,pendingForwards=pendingForwards?.all().orEmpty(),mediaUploads=uploads,localSentMedia=sentVideos?.all().orEmpty(),mediaOwnerDirectory=mediaUploads?.ownerDirectory().orEmpty(),messages=shownMessages,store=core.store,sync=core.sync,outbox=outbox?.all().orEmpty(),showPinnedBanner=active?.pinnedMessage?.let { presentation?.dismissed(id,"pin",pinPresentationKey(it))!=true } ?: true,showAnnouncementBanner=presentation?.dismissed(id,"announcement",next.groupAnnouncement)!=true,conversations=conversations,revision=snapshot.revision+1)
         if(conversationsDirty) {
             conversationDiagnostics.changed(source,previousConversations,snapshot.conversations)
             snapshot=snapshot.copy(conversationDiagnostics=conversationDiagnostics.report())
@@ -688,6 +695,7 @@ class ChatController(
         // 先启动历史首屏；retention 只在群消息区做门禁，不再串行阻塞其他房间初始化。
         loadHistory()
         refreshGroupPurges(conversation.target,true)
+        if(conversation.target.sessionType==3)syncOpenedGroupCache()
         refreshSendPermission()
         refreshPeerPresence()
         reconcileRoom()
@@ -1261,7 +1269,20 @@ class ChatController(
                         emit(snapshot.copy(groupBusinessId=groupId))
                         businessIO.execute {
                             val detail=runCatching { api.request("GET","/groups/${java.net.URLEncoder.encode(groupId,"UTF-8")}").asJsonObject }
-                            dispatch { if(current(t)&&operation==permissionOperation&&snapshot.active?.target==active.target)detail.onSuccess { value -> emit(snapshot.copy(groupMemberCount=value.number("memberCount").coerceAtLeast(0),groupAnnouncement=value.string("announcement").trim(),groupOwnerName=value.string("ownerName"))) } }
+                            val fetched=if(cachedGroupCacheSync()==null)runCatching { readGroupCacheSync(api) }.getOrNull() else null
+                            dispatch { if(current(t)&&operation==permissionOperation&&snapshot.active?.target==active.target) {
+                                if(fetched!=null) { groupCacheSync=fetched; groupCacheSyncAt=System.currentTimeMillis() }
+                                detail.onSuccess { value ->
+                                    val name=value.string("name").trim()
+                                    if((groupCacheSync ?: true)&&name.isNotBlank()) {
+                                        val conversationId=active.target.conversationId
+                                        val sdk=snapshot.conversations.firstOrNull { it.target.conversationId==conversationId }?.title ?: snapshot.active?.title
+                                        if(sdk==name)serverGroupNames.remove(conversationId) else serverGroupNames[conversationId]=name
+                                        conversationVisibilityDirty=true
+                                    }
+                                    emit(snapshot.copy(groupMemberCount=value.number("memberCount").coerceAtLeast(0),groupAnnouncement=value.string("announcement").trim(),groupOwnerName=value.string("ownerName")))
+                                }
+                            } }
                         }
                     }
                 },onFailure={ emit(snapshot.copy(permissionLoading=false,error="聊天权限暂未更新，发送前会重新校验。")) })
@@ -2025,11 +2046,37 @@ class ChatController(
             }
         }
     }
-    private fun refreshRetentionPriority(target:ChatTarget) {
+    private fun cachedGroupCacheSync(): Boolean? {
+        val value=groupCacheSync ?: return null
+        return if(System.currentTimeMillis()-groupCacheSyncAt<30_000) value else null
+    }
+    private fun readGroupCacheSync(api:ChatBusiness): Boolean {
+        val flag=api.request("GET","/config/features").asJsonObject.get("groupCacheSync") ?: return true
+        if(!flag.isJsonPrimitive||!flag.asJsonPrimitive.isBoolean) return true
+        return flag.asBoolean
+    }
+    private fun syncOpenedGroupCache() {
+        val room=snapshot.active ?: return
+        if(room.target.sessionType!=3) return
+        val t=ticket ?: return
+        val api=business ?: return
+        val known=cachedGroupCacheSync()
+        businessIO.execute {
+            val enabled=known ?: runCatching { readGroupCacheSync(api) }.getOrNull()
+            dispatch {
+                if(!current(t)||snapshot.active?.target!=room.target) return@dispatch
+                if(known==null&&enabled!=null) { groupCacheSync=enabled; groupCacheSyncAt=System.currentTimeMillis() }
+                if(enabled ?: groupCacheSync ?: true) refreshRetentionPriority(room.target, force=true)
+            }
+        }
+    }
+    private fun refreshRetentionPriority(target:ChatTarget, force:Boolean=false) {
         val t=ticket ?: return
         val api=business ?: return
         val id=target.conversationId
-        if(target.sessionType!=3||!GroupRetention.supported(id)||boundaryReady(target)||id in priorityRetention)return
+        if(target.sessionType!=3||!GroupRetention.supported(id)||id in priorityRetention)return
+        if(!force&&boundaryReady(target))return
+        if(force&&System.currentTimeMillis()-(retentionFresh[id] ?: 0)<15_000)return
         priorityRetention.add(id)
         priorityIO.execute {
             val result=runCatching {
@@ -2051,7 +2098,9 @@ class ChatController(
                     if(snapshot.active?.target?.conversationId==id)loadHistory()
                 },onFailure={
                     retentionFresh[id]=System.currentTimeMillis()
-                    if(snapshot.active?.target?.conversationId==id)emit(snapshot.copy(historyDiagnostic="群历史边界刷新失败",historySyncing=false,error="暂时无法读取此群历史，请稍后重试。"))
+                    val room=snapshot.active?.target
+                    val blocked=room!=null&&room.conversationId==id&&!boundaryReady(room)
+                    if(room?.conversationId==id)emit(snapshot.copy(historyDiagnostic="群历史边界刷新失败",historySyncing=false,error=if(blocked)"暂时无法读取此群历史，请稍后重试。" else snapshot.error))
                 })
             }
         }
@@ -2117,10 +2166,13 @@ class ChatController(
             },onFailure={ error ->
                 if(sendAttempts[entry.id]!=attempt)return@fold
                 if(outbox?.all()?.firstOrNull { it.id==entry.id }?.state==OutboxState.ACCEPTED)return@fold
-                val rejected=SendFailurePolicy.rejectedBeforeSubmission((error as? ChatFailure)?.code)
+                val failure=error as? ChatFailure
+                val contentRejected=failure?.message=="内容违规，无法发送"
+                val rejected=contentRejected||SendFailurePolicy.rejectedBeforeSubmission(failure?.code)
                 val alreadyFailed=outbox?.all()?.firstOrNull { it.id==entry.id }?.state==OutboxState.FAILED
                 outbox?.update(entry.id,if(rejected||alreadyFailed)OutboxState.FAILED else OutboxState.UNCERTAIN)
-                emit(snapshot.copy(lastSendErrorCode=(error as? ChatFailure)?.code,error=if(snapshot.active?.target?.conversationId==entry.target.conversationId)if(rejected)"消息未发送，请稍后点按重试。" else "发送结果待确认。" else snapshot.error))
+                val sendError=if(contentRejected)"内容违规，无法发送" else if(rejected)"消息未发送，请稍后点按重试。" else "发送结果待确认。"
+                emit(snapshot.copy(lastSendErrorCode=failure?.code,error=if(snapshot.active?.target?.conversationId==entry.target.conversationId)sendError else snapshot.error))
                 if(!rejected&&!alreadyFailed)checkLater()
                 complete(Result.failure(IllegalStateException("发送结果待核对，未自动重发",error)))
             })
@@ -2473,7 +2525,7 @@ class ChatController(
         coordinator.logout();ticket=null;syncAttempt=null;outbox=null;mediaUploads=null;sentVideos=null;pendingForwards=null;runningForwards.clear();announcedForwards.clear();uploadAttempts.clear();retention=null;historyChecks=null;purges=null;purgeFresh.clear();purgeInFlight.clear();retentionFresh.clear();retentionInFlight.clear();retentionChecked.clear();readReporting.clear();readReported.clear();readMarkedAt.clear();clearing.clear();uploadingTargets.clear();notified.clear();ownIMId="";pageGeneration+=1;roomGeneration+=1;remoteHistoryOperation++;remoteHistoryLoading=false;cursor=null;offset=0
         gateway.shutdown()
         authRevoked=false;syncFinishedBeforeStore=false;tombstones.clear();sendAttempts.clear();sendCompletions.clear()
-        recallBy.clear();recallById.clear();convLatest.clear();recalledConversation.clear();convOfMessage.clear();inviteHandled.clear();localNotices.clear();recentMessages.clear();recentPrefetching.clear();recentPrefetchDone.clear();recentPrefetchAttempts.clear();serverRecentInFlight.clear();serverRecentDone.clear();serverRecentFailures=0;serverRecentUnavailable=false;priorityRetention.clear();roomFirstPageRetry=false
+        recallBy.clear();recallById.clear();convLatest.clear();recalledConversation.clear();convOfMessage.clear();inviteHandled.clear();localNotices.clear();recentMessages.clear();recentPrefetching.clear();recentPrefetchDone.clear();recentPrefetchAttempts.clear();serverRecentInFlight.clear();serverRecentDone.clear();serverRecentFailures=0;serverRecentUnavailable=false;priorityRetention.clear();serverGroupNames.clear();groupCacheSync=null;groupCacheSyncAt=0L;roomFirstPageRetry=false
         snapshot=ChatState();changed(snapshot)
     }
 }

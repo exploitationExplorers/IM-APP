@@ -9,21 +9,22 @@ type FeaturesForm = AdminFeatures.FeaturesConfig;
 
 const loading = shallowRef(false);
 const saving = shallowRef(false);
-const form = reactive<FeaturesForm>({ mfa: false, report: false });
+const form = reactive<FeaturesForm>({ mfa: false, report: false, groupCacheSync: true });
 const initial = shallowRef<FeaturesForm | null>(null);
 
 const changed = computed(() => {
   if (!initial.value) return false;
-  return form.mfa !== initial.value.mfa || form.report !== initial.value.report;
+  return form.mfa !== initial.value.mfa || form.report !== initial.value.report || form.groupCacheSync !== initial.value.groupCacheSync;
 });
 
 function snapshotCurrent(): FeaturesForm {
-  return { mfa: Boolean(form.mfa), report: Boolean(form.report) };
+  return { mfa: Boolean(form.mfa), report: Boolean(form.report), groupCacheSync: Boolean(form.groupCacheSync) };
 }
 
 function applySnapshot(value: FeaturesForm): void {
   form.mfa = Boolean(value.mfa);
   form.report = Boolean(value.report);
+  form.groupCacheSync = value.groupCacheSync !== false;
 }
 
 async function fetchFeatures(): Promise<void> {
@@ -33,7 +34,7 @@ async function fetchFeatures(): Promise<void> {
     const data = res.data;
     if (data) {
       applySnapshot(data);
-      initial.value = { ...data };
+      initial.value = snapshotCurrent();
     } else {
       initial.value = snapshotCurrent();
     }
@@ -76,8 +77,9 @@ async function saveFeatures(): Promise<void> {
   const body: AdminFeatures.ReqUpdateFeaturesBody = { reason };
   if (form.mfa !== initial.value.mfa) body.mfa = form.mfa;
   if (form.report !== initial.value.report) body.report = form.report;
+  if (form.groupCacheSync !== initial.value.groupCacheSync) body.groupCacheSync = form.groupCacheSync;
 
-  if (body.mfa === undefined && body.report === undefined) return;
+  if (body.mfa === undefined && body.report === undefined && body.groupCacheSync === undefined) return;
 
   saving.value = true;
   const rollback = initial.value ? { ...initial.value } : snapshotCurrent();
@@ -116,6 +118,9 @@ onMounted(() => {
           </el-form-item>
           <el-form-item label="举报功能">
             <el-switch v-model="form.report" :disabled="saving" />
+          </el-form-item>
+          <el-form-item label="进群同步群名和记录">
+            <el-switch v-model="form.groupCacheSync" :disabled="saving" />
           </el-form-item>
         </div>
       </el-form>

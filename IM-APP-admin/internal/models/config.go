@@ -82,12 +82,14 @@ type GroupLimitImpact struct {
 
 // FeatureFlags 功能开关（供 meta /features 返回，APP 端读取）
 type FeatureFlags struct {
-	MFA    bool `json:"mfa"`    // MFA 多因素认证
-	Report bool `json:"report"` // 举报功能
+	MFA            bool `json:"mfa"`            // MFA 多因素认证
+	Report         bool `json:"report"`         // 举报功能
+	GroupCacheSync bool `json:"groupCacheSync"` // 打开群聊时同步服务端群名和历史水位
 }
 
 type FeatureFlagsRequest struct {
-	MFA    *bool  `json:"mfa"`
-	Report *bool  `json:"report"`
-	Reason string `json:"reason" binding:"required"`
+	MFA            *bool  `json:"mfa"`
+	Report         *bool  `json:"report"`
+	GroupCacheSync *bool  `json:"groupCacheSync"`
+	Reason         string `json:"reason" binding:"required"`
 }

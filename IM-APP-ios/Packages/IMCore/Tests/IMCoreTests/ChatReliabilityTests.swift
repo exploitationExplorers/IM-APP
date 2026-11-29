@@ -202,7 +202,7 @@ final class ChatReliabilityTests: XCTestCase {
     }
 
     func testSendPreflightRejectionDoesNotMisclassifyTransportOrRepeatedMessage() {
-        for code in [10002, 10004, 10100, 10101, 10200, 10205, 10302, 10400, 10401] {
+        for code in [10002, 10004, 10100, 10101, 10200, 10205, 10302, 10400, 10401, 5001] {
             XCTAssertTrue(SendFailurePolicy.rejectedBeforeSubmission(code))
         }
         for code in [10000, 10001, 10003, 10005, 10006, 10204, -1] {

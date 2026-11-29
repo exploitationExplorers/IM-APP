@@ -18,6 +18,7 @@ type Config struct {
 	RedisURL             string
 	MinIO                MinIOConfig
 	OpenIM               OpenIMConfig
+	APNs                 APNsConfig
 	IMInternalAPIKey     string
 	LegacyChatEnabled    bool
 	GroupMemberHardLimit int
@@ -93,6 +94,11 @@ type OpenIMConfig struct {
 	RecallWindowSeconds   int
 }
 
+type APNsConfig struct {
+	Enabled                                    bool
+	KeyPath, KeyID, TeamID, Topic, Environment string
+}
+
 type KafkaConfig struct {
 	Brokers string
 	Topic   string
@@ -129,6 +135,7 @@ func Load() Config {
 	mobileSeatUser, mobileSeatScoped := os.LookupEnv("IM_APP_MOBILE_SEAT_USER")
 
 	return Config{
+		APNs:                         APNsConfig{Enabled: strings.EqualFold(getenv("APNS_ENABLED", "false"), "true"), KeyPath: getenv("APNS_KEY_PATH", ""), KeyID: getenv("APNS_KEY_ID", ""), TeamID: getenv("APNS_TEAM_ID", ""), Topic: getenv("APNS_TOPIC", ""), Environment: getenv("APNS_ENVIRONMENT", "sandbox")},
 		GroupRetentionMode:           strings.ToLower(strings.TrimSpace(getenv("GROUP_RETENTION_MODE", "visibility_only"))),
 		GroupRetentionAdapterURL:     strings.TrimSpace(getenv("GROUP_RETENTION_ADAPTER_URL", "")),
 		GroupRetentionAdapterKey:     getenv("GROUP_RETENTION_ADAPTER_KEY", ""),

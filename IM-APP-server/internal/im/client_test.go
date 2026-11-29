@@ -720,3 +720,44 @@ func TestSetGroupMemberRoleDoesNotRetryUnrelatedError(t *testing.T) {
 		t.Fatalf("invite calls = %d, want 0（无关错误不该补人）", got)
 	}
 }
+
+func TestAPNsGlobalReceivePolicyRequiresMatchingUserAndField(t *testing.T) {
+	for _, test := range []struct {
+		payload string
+		want    int
+		valid   bool
+	}{
+		{`{"usersInfo":[{"userID":"recipient","globalRecvMsgOpt":0}]}`, 0, true},
+		{`{"usersInfo":[{"userID":"recipient","globalRecvMsgOpt":2}]}`, 2, true},
+		{`{"usersInfo":[{"userID":"other","globalRecvMsgOpt":0}]}`, 0, false},
+		{`{"usersInfo":[{"userID":"recipient"}]}`, 0, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/auth/get_admin_token" {
+				_, _ = w.Write([]byte(`{"errCode":0,"data":{"token":"test","expireTimeSeconds":3600}}`))
+				return
+			}
+			if r.URL.Path != "/user/get_users_info" {
+				http.NotFound(w, r)
+				return
+			}
+			var body struct {
+				UserIDs []string `json:"userIDs"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.UserIDs) != 1 || body.UserIDs[0] != "recipient" {
+				t.Error("invalid receive policy query")
+			}
+			_, _ = w.Write([]byte(`{"errCode":0,"data":` + test.payload + `}`))
+		}))
+		client := newClient(config.OpenIMConfig{APIURL: server.URL, Secret: "test", AdminUser: "admin"}, server.Client())
+		got, err := client.GlobalMsgRecvOpt(context.Background(), "recipient")
+		server.Close()
+		if test.valid && (err != nil || got != test.want) {
+			t.Fatalf("got=%d err=%v", got, err)
+		}
+		if !test.valid && err == nil {
+			t.Fatal("missing receive policy was accepted")
+		}
+	}
+}

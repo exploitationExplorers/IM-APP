@@ -15,7 +15,7 @@ var ErrIMInvalidPushPlatform = errors.New("invalid push platform, must be ios/an
 
 // 允许的推送平台取值，与前端 SDK 约定保持一致。
 var validPushPlatforms = map[string]bool{
-	"ios":    true,
+	"ios":     true,
 	"android": true,
 	"web":     true,
 	"harmony": true,
@@ -154,6 +154,7 @@ func (s *IMService) savePushTokens(ctx context.Context, openIMUserID string, lis
 
 // PushMessage 是「一条需要下发推送的消息」的抽象，由 OpenIM AfterMessage 回调构造。
 type PushMessage struct {
+	ClientMsgID    string   // 稳定消息标识，用于回调去重
 	ConversationID string   // 会话 ID（si_xxx / sg_xxx）
 	SenderOpenIMID string   // 发送方 OpenIM ID
 	RecvOpenIMIDs  []string // 需要接收推送的接收方 OpenIM ID（不含发送方）

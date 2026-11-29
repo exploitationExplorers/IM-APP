@@ -126,6 +126,23 @@ export function formatRelativeTime(iso: string): string {
   return `${m}/${d}`
 }
 
+/**
+ * 会话列表右侧时间，和微信一致：
+ * 今天 HH:mm，昨天「昨天 HH:mm」，今年更早「M月d日」，跨年「yyyy年M月d日」。
+ */
+export function formatConversationListTime(iso: string, now = new Date()): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime()
+  const diffDays = Math.round((start(now) - start(date)) / 86400000)
+  const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  if (diffDays === 0) return clock
+  if (diffDays === 1) return `昨天 ${clock}`
+  const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`
+  if (date.getFullYear() !== now.getFullYear()) return `${date.getFullYear()}年${monthDay}`
+  return monthDay
+}
+
 /** 收藏列表日期：今日 / 昨日 / 8月15日 */
 export function formatFavoriteDay(iso: string): string {
   const date = new Date(iso)

@@ -37,7 +37,7 @@ data class ChatGlobalHit(val conversation:ChatConversation,val message:ChatMessa
 data class ChatGlobalSearchPage(val hits:List<ChatGlobalHit>,val page:Int,val end:Boolean)
 data class ChatPickerItem(val id:String,val title:String,val type:String,val content:String="",val avatar:String="",val nickname:String=title)
 data class ChatPickerPage(val items:List<ChatPickerItem>,val page:Int,val nextCursor:String="",val end:Boolean)
-class ChatFailure(val code: Int) : Exception("聊天请求未完成（$code），可稍后重试。")
+class ChatFailure(val code: Int, message: String = "聊天请求未完成（$code），可稍后重试。") : Exception(message)
 enum class ConnectionState { IDLE, CONNECTING, CONNECTED, DISCONNECTED, AUTH_REQUIRED }
 
 interface ChatEvents {
@@ -101,14 +101,14 @@ interface ChatGateway {
 }
 
 object ChatEndpoints {
-    private const val DEFAULT_ORIGIN = "https://api.xn--jprz53bj9s.com"
+    private const val DEFAULT_ORIGIN = "https://www.xn--jprz53bj9s.com"
     fun normalize(businessBase: String, address: String, websocket: Boolean): String {
         val business = URI(businessBase.trim())
         val uri = URI(address.trim())
         require(uri.userInfo == null && uri.query == null && uri.fragment == null && !uri.host.isNullOrBlank()) { "聊天地址格式不受支持" }
         val scheme = if (websocket) "wss" else "https"
         if (uri.scheme == scheme) return uri.toASCIIString()
-        val defaultBusiness = business.scheme == "https" && business.host.equals("api.xn--jprz53bj9s.com", true) && business.port in listOf(-1,443)
+        val defaultBusiness = business.scheme == "https" && business.host.equals("www.xn--jprz53bj9s.com", true) && business.port in listOf(-1,443)
         val oldScheme = if (websocket) "ws" else "http"
         val oldPath = if (websocket) "/openim-ws" else "/openim-api"
         require(defaultBusiness && uri.scheme == oldScheme && uri.host == "8.154.44.197" && uri.port in listOf(-1,80) && uri.path in listOf(oldPath,oldPath+"/")) { "聊天服务必须使用 HTTPS / WSS" }

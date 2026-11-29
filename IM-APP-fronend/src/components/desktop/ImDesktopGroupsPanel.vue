@@ -14,7 +14,7 @@ const emit = defineEmits<{
   select: [group: GroupPreview]
 }>()
 
-const tab = ref<'created' | 'joined'>('created')
+const tab = ref<'all' | 'created' | 'joined'>('all')
 const panelGroups = ref<GroupPreview[]>([])
 const loading = ref(false)
 
@@ -27,7 +27,8 @@ function close() {
 async function loadPanelGroups() {
   loading.value = true
   try {
-    panelGroups.value = await fetchGroups(tab.value === 'created' ? 'owner' : 'member')
+    const role = tab.value === 'created' ? 'owner' : tab.value === 'joined' ? 'member' : undefined
+    panelGroups.value = await fetchGroups(role)
   } catch (e) {
     uni.showToast({ title: (e as Error)?.message || '群列表加载失败', icon: 'none' })
     panelGroups.value = []
@@ -40,7 +41,7 @@ watch(
   () => props.modelValue,
   (open) => {
     if (!open) return
-    tab.value = 'created'
+    tab.value = 'all'
     void loadPanelGroups()
   },
 )
@@ -103,6 +104,13 @@ function goCreate() {
       </view>
 
       <view class="groups-panel-tabs">
+        <view
+          class="groups-panel-tab"
+          :class="{ active: tab === 'all' }"
+          @click="tab = 'all'"
+        >
+          全部
+        </view>
         <view
           class="groups-panel-tab"
           :class="{ active: tab === 'created' }"

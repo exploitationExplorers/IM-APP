@@ -9,6 +9,7 @@ import (
 
 	"im-app-server/internal/middleware"
 	"im-app-server/internal/models"
+	"im-app-server/internal/moderation"
 	"im-app-server/internal/repository"
 	"im-app-server/internal/response"
 	"im-app-server/internal/service"
@@ -30,6 +31,9 @@ func (h *GroupHandler) Create(c *gin.Context) {
 	}
 	g, err := h.Svc.Create(c.Request.Context(), uid, req.Name, req.MemberIDs)
 	if err != nil {
+		if forbiddenContent(c, err) {
+			return
+		}
 		if errors.Is(err, repository.ErrGroupFull) {
 			response.Fail(c, http.StatusConflict, "建群成员数超过当前群人数上限")
 			return
@@ -183,6 +187,9 @@ func (h *GroupHandler) UpdateSettings(c *gin.Context) {
 		req.Name, req.AvatarFileID, req.Announcement,
 		req.AnnouncementImageFileIDs, req.KeepAnnouncementImages,
 		req.AllowMemberAddFriend, req.JoinMode, req.AllMuted); err != nil {
+		if forbiddenContent(c, err) {
+			return
+		}
 		if errors.Is(err, repository.ErrGroupNotFound) {
 			response.Fail(c, http.StatusNotFound, "群不存在")
 			return
@@ -229,8 +236,18 @@ func (h *GroupHandler) ListAnnouncementHistory(c *gin.Context) {
 	response.OK(c, gin.H{"items": items})
 }
 
+func forbiddenContent(c *gin.Context, err error) bool {
+	if !errors.Is(err, moderation.ErrForbiddenContent) {
+		return false
+	}
+	response.Fail(c, http.StatusBadRequest, moderation.ErrForbiddenContent.Error())
+	return true
+}
+
 func (h *GroupHandler) writeAnnouncementError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, moderation.ErrForbiddenContent):
+		response.Fail(c, http.StatusBadRequest, moderation.ErrForbiddenContent.Error())
 	case errors.Is(err, repository.ErrAnnouncementLimit):
 		response.Fail(c, http.StatusConflict, "最多 10 条公告，请先删除或编辑已有公告")
 	case errors.Is(err, repository.ErrInvalidGroupOperation):
@@ -384,6 +401,8 @@ func (h *GroupHandler) UpdateMyNickname(c *gin.Context) {
 	err := h.Svc.UpdateMyNickname(c.Request.Context(), c.Param("id"), middleware.UserID(c), req.Nickname)
 	if err != nil {
 		switch {
+		case errors.Is(err, moderation.ErrForbiddenContent):
+			response.Fail(c, http.StatusBadRequest, moderation.ErrForbiddenContent.Error())
 		case errors.Is(err, repository.ErrForbidden):
 			response.Fail(c, http.StatusForbidden, "不是有效群成员")
 		case errors.Is(err, repository.ErrInvalidGroupOperation):

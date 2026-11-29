@@ -12,7 +12,7 @@ enum class ImageVariant(val edge: Int, val process: String, val stable: String) 
 
 /** 不把业务凭据发往 CDN；签名直链的 host/path/query 字节不可随意改写。 */
 object MediaURLs {
-    const val DEFAULT_BASE = "https://api.xn--jprz53bj9s.com/api/v1"
+    const val DEFAULT_BASE = "https://www.xn--jprz53bj9s.com/api/v1"
     @Volatile var businessBase: String = DEFAULT_BASE
     // 旧 iOS 客户端把 /object/ 地址写成该业务域名；仅升级已知路径，不放开任意外域明文。
     private val legacyHTTPHosts = setOf("8.154.44.197", "api.whs188.xin")

@@ -10,7 +10,7 @@ import java.net.URI
 import java.net.URL
 
 object RuntimeEndpoints {
-    const val DEFAULT_API_BASE_URL = "https://api.xn--jprz53bj9s.com/api/v1"
+    const val DEFAULT_API_BASE_URL = "https://www.xn--jprz53bj9s.com/api/v1"
 }
 
 // 凭据不是 data class，默认 toString 不会打印字段。

@@ -1,0 +1,81 @@
+{
+  "info": {
+    "name": "IM-APP iOS APNs 推送",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "仅测试设备登记。真实送达必须完成 docs/iOS-APNs推送配置.md 的真机验收。"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080/api/v1"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "deviceToken",
+      "value": ""
+    },
+    {
+      "key": "apnsEnvironment",
+      "value": "sandbox"
+    }
+  ],
+  "item": [
+    {
+      "name": "登记或更新 APNs 设备",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/im/me/apns-token",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceToken\": \"{{deviceToken}}\",\n  \"environment\": \"{{apnsEnvironment}}\",\n  \"enabled\": true\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "解绑 APNs 设备",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/im/me/apns-token/unregister",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceToken\": \"{{deviceToken}}\",\n  \"environment\": \"{{apnsEnvironment}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    }
+  ]
+}
