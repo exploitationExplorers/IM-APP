@@ -1208,6 +1208,65 @@
         },
         "type": "object"
       },
+      "OfficialAnnouncement": {
+        "properties": {
+          "body": {
+            "description": "公告正文",
+            "type": "string"
+          },
+          "id": {
+            "description": "公告编号",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "publishedAt": {
+            "description": "发布时间",
+            "format": "date-time",
+            "type": "string"
+          },
+          "title": {
+            "description": "公告标题",
+            "type": "string"
+          },
+          "withdrawnAt": {
+            "description": "撤回时间，未撤回为 null",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "body",
+          "publishedAt",
+          "withdrawnAt"
+        ],
+        "type": "object"
+      },
+      "OfficialAnnouncementPage": {
+        "properties": {
+          "items": {
+            "description": "公告列表",
+            "items": {
+              "$ref": "#/components/schemas/OfficialAnnouncement"
+            },
+            "type": "array"
+          },
+          "nextBeforeId": {
+            "description": "下一页游标，0 表示无更多",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "nextBeforeId"
+        ],
+        "type": "object"
+      },
       "ProfileModeration": {
         "properties": {
           "field": {
@@ -7445,6 +7504,273 @@
         "summary": "恢复到待审核队列（状态→待审核）",
         "tags": [
           "敏感词审核"
+        ]
+      }
+    },
+    "/api/admin/v1/official-announcements": {
+      "get": {
+        "description": "查询官方公告及撤回状态，按公告编号倒序每页 25 条，需查看公告权限。接口路径：/api/admin/v1/official-announcements",
+        "operationId": "GET_api_admin_v1_official-announcements",
+        "parameters": [
+          {
+            "description": "上一页返回的 nextBeforeId，首次请求省略或传 0",
+            "in": "query",
+            "name": "beforeId",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "description": "0=成功",
+                      "type": "integer"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/OfficialAnnouncementPage"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "data",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "400": {
+            "description": "参数错误"
+          },
+          "401": {
+            "description": "未登录或登录已过期"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "服务异常"
+          }
+        },
+        "summary": "查询官方公告及撤回状态，按公告编号倒序每页 25 条，需查看公告权限",
+        "tags": [
+          "APP配置"
+        ]
+      }
+    },
+    "/api/admin/v1/official-announcements/publish": {
+      "post": {
+        "description": "向全体用户发布官方公告，需发布及撤回权限。接口路径：/api/admin/v1/official-announcements/publish",
+        "operationId": "POST_api_admin_v1_official-announcements_publish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "body": {
+                    "description": "公告正文，1–4000 字",
+                    "maxLength": 4000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "idempotencyKey": {
+                    "description": "同一次发布重试复用 UUID v4",
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "发布原因，1–200 字",
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "title": {
+                    "description": "公告标题，1–80 字",
+                    "maxLength": 80,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "body",
+                  "reason",
+                  "idempotencyKey"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "description": "0=成功",
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "id": {
+                          "description": "新公告编号",
+                          "format": "int64",
+                          "minimum": 1,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "data",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "400": {
+            "description": "参数错误"
+          },
+          "401": {
+            "description": "未登录或登录已过期"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "服务异常"
+          }
+        },
+        "summary": "向全体用户发布官方公告，需发布及撤回权限",
+        "tags": [
+          "APP配置"
+        ]
+      }
+    },
+    "/api/admin/v1/official-announcements/withdraw": {
+      "post": {
+        "description": "撤回官方公告，需发布及撤回权限。接口路径：/api/admin/v1/official-announcements/withdraw",
+        "operationId": "POST_api_admin_v1_official-announcements_withdraw",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "id": {
+                    "description": "公告编号",
+                    "format": "int64",
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "description": "撤回原因，1–200 字",
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "code": {
+                      "description": "0=成功",
+                      "type": "integer"
+                    },
+                    "data": {
+                      "properties": {
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "ok"
+                      ],
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "requestId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "data",
+                    "requestId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "400": {
+            "description": "参数错误"
+          },
+          "401": {
+            "description": "未登录或登录已过期"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "404": {
+            "description": "公告不存在"
+          },
+          "500": {
+            "description": "服务异常"
+          }
+        },
+        "summary": "撤回官方公告，需发布及撤回权限",
+        "tags": [
+          "APP配置"
         ]
       }
     },

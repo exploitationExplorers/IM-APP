@@ -5,6 +5,8 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const patch = require('./openim-scope/patch-openim.cjs')
+const mobile = require('../openim-mobile/apply.cjs')
+const openIMBinaries = { 'openim-rpc-third': './cmd/openim-rpc/openim-rpc-third', ...mobile.binaries }
 const { validateBinary } = require('../oss-test/build-openim-host.cjs')
 const root = path.resolve(__dirname, '../..')
 const artifacts = path.join(__dirname, 'artifacts')
@@ -31,16 +33,21 @@ function writable(dir) {
 }
 writable(checkout)
 patch.apply(checkout)
+mobile.apply(checkout, upstreamModule.Version)
 go(['mod', 'tidy'], checkout)
 go(['test', 'github.com/openimsdk/tools/s3/oss'], checkout)
-go(['test', './internal/rpc/third'], checkout)
-console.log('Cross-compiling business API and production OSS third service')
+go(['test', './internal/rpc/third', './pkg/mobileseat', './internal/rpc/auth', './internal/msggateway'], checkout)
+console.log('Cross-compiling business API and OpenIM services')
 go(['build', '-trimpath', '-o', path.join(output, 'im-server'), './cmd/server'], path.join(root, 'IM-APP-server'), linux)
-go(['build', '-trimpath', '-o', path.join(output, 'openim-rpc-third'), './cmd/openim-rpc/openim-rpc-third'], checkout, linux)
-for (const name of ['im-server', 'openim-rpc-third']) validateBinary(fs.readFileSync(path.join(output, name)))
+for (const [name, entry] of Object.entries(openIMBinaries)) {
+  go(['build', '-trimpath', '-o', path.join(output, name), entry], checkout, linux)
+}
+for (const name of ['im-server', ...Object.keys(openIMBinaries)]) validateBinary(fs.readFileSync(path.join(output, name)))
 fs.cpSync(path.join(root, 'IM-APP-server/migrations'), path.join(output, 'migrations'), { recursive: true })
 fs.writeFileSync(path.join(output, 'api.Dockerfile'), 'ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nCOPY --chmod=0755 im-server /app/im-server\nCOPY migrations /app/migrations\nLABEL im.app.oss-build="production"\n')
-fs.writeFileSync(path.join(output, 'openim.Dockerfile'), 'ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nCOPY --chmod=0755 openim-rpc-third /openim-server/_output/bin/platforms/linux/amd64/openim-rpc-third\nLABEL im.app.oss-build="production"\n')
+fs.writeFileSync(path.join(output, 'openim.Dockerfile'), 'ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n' +
+  Object.keys(openIMBinaries).map(name => `COPY --chmod=0755 ${name} /openim-server/_output/bin/platforms/linux/amd64/${name}\n`).join('') +
+  'LABEL im.app.oss-build="production"\n')
 const files = {}
 function collect(dir) { for (const item of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, item.name); if (item.isDirectory()) collect(p); else files[path.relative(output, p).replaceAll('\\', '/')] = crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex') } }
 collect(output)

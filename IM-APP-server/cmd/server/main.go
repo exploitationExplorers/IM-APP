@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
 	"net/http"
 	"os"
@@ -27,6 +29,9 @@ import (
 
 func main() {
 	cfg := config.Load()
+	if err := cfg.ValidateMobileSeat(); err != nil {
+		log.Fatalf("mobile seat configuration: %v", err)
+	}
 	if err := cfg.ValidateRetention(); err != nil {
 		log.Fatalf("retention configuration: %v", err)
 	}
@@ -56,7 +61,7 @@ func main() {
 	if err := db.RunStartupMigrations(context.Background(), pool, migrationsDir, cfg.MigrationsMode); err != nil {
 		log.Fatalf("migrate: %v", err)
 	}
-	if err := db.RequireColumns(context.Background(), pool, map[string][]string{
+	requiredColumns := map[string][]string{
 		"favorites":                  {"media_archived"},
 		"files":                      {"storage_provider", "storage_bucket"},
 		"report_reasons":             {"id", "target_type", "reason", "language", "sort_order", "status"},
@@ -77,11 +82,21 @@ func main() {
 		"groups":                     {"id", "public_id", "public_id_changed_at", "retention_max_messages", "retention_keep_hours"},
 		"user_stickers":              {"id", "user_id", "file_id", "url", "created_at"},
 		"friend_source_grants":       {"from_user", "to_user", "source", "expires_at", "granted_at"},
+		"friendships":                {"user_id", "friend_id", "source"},
 		"friend_request_attempts":    {"user_id", "created_at"},
 		// 058 账号注销：新二进制依赖这张审计表，缺表时宁可不启动也别让注销静默失败
-		"account_deletions": {"id", "user_id", "phone_e164_hash", "summary", "im_cleanup_status"},
-	}); err != nil {
-		log.Fatalf("schema check: %v; required migrations include 052 through 058 and 070", err)
+		"official_announcements":      {"id", "title", "body", "published_at", "withdrawn_at", "published_by", "request_key"},
+		"official_announcement_reads": {"user_id", "through_id"},
+		"account_deletions":           {"id", "user_id", "phone_e164_hash", "summary", "im_cleanup_status"},
+	}
+	if cfg.OpenIM.MobileSessionTakeover {
+		requiredColumns["auth_sessions"] = []string{"im_mobile_platform", "im_mobile_token_epoch"}
+	}
+	if cfg.OpenIM.MobileDeliverySync {
+		requiredColumns["im_mobile_delivery"] = []string{"user_id", "conversation_id", "received"}
+	}
+	if err := db.RequireColumns(context.Background(), pool, requiredColumns); err != nil {
+		log.Fatalf("schema check: %v; required migrations include 052 through 058, 070, 073 and 074, plus 071/072 when mobile features are enabled", err)
 	}
 	if cfg.MigrationsMode == "verify" {
 		log.Println("database schema verified; startup migration replay disabled")
@@ -156,8 +171,18 @@ func main() {
 	retentionVisibilityRepo := &repository.GroupRetentionRepo{DB: pool}
 
 	userSvc := &service.UserService{Moderation: contentModeration, Users: userRepo, Files: fileRepo, Contacts: contactRepo, Privacy: privacyRepo, Groups: groupRepo, FriendSecurity: friendSecurityRepo}
+	imSessions := &repository.IMSessionRepo{DB: pool}
+	apiAuth := middleware.AuthRequired(cfg.JWTSecret)
+	if cfg.OpenIM.MobileSessionTakeover {
+		apiAuth = middleware.AuthRequired(cfg.JWTSecret, func(ctx context.Context, userID, sessionID string) (bool, error) {
+			if !cfg.OpenIM.MobileSeatEnabledFor(userID) {
+				return true, nil
+			}
+			return imSessions.Active(ctx, userID, sessionID)
+		})
+	}
 	imSvc := &service.IMService{
-		Client: imClient, Users: userRepo, Groups: groupRepo, Access: imAccessRepo, ReadCursors: groupReadCursorRepo, Retention: retentionVisibilityRepo, Config: cfg.OpenIM, TokenCache: redisClient,
+		Client: imClient, Users: userRepo, Groups: groupRepo, Access: imAccessRepo, ReadCursors: groupReadCursorRepo, Retention: retentionVisibilityRepo, Config: cfg.OpenIM, TokenCache: redisClient, MobileSessions: imSessions,
 	}
 	imAdminSvc := &service.IMAdminService{
 		Client: imClient, Users: userRepo, Groups: groupRepo, Access: imAccessRepo, Outbox: imOutboxRepo,
@@ -228,7 +253,12 @@ func main() {
 	fileH := &handler.FileHandler{Moderation: contentModeration, Storage: storageClient, Files: fileRepo}
 	voiceH := &handler.VoiceHandler{Storage: storageClient}
 	imH := &handler.IMHandler{Service: imSvc}
+	if cfg.OpenIM.MobileDeliverySync {
+		key := sha256.Sum256([]byte("im-app/mobile-delivery/v1\x00" + cfg.JWTSecret))
+		imH.MobileDeliverySecret = hex.EncodeToString(key[:])
+	}
 	retentionH := &handler.GroupRetentionHandler{Reader: retentionVisibilityRepo}
+	officialAnnouncements := handler.OfficialAnnouncementsHandler{Repo: repository.OfficialAnnouncementsRepo{DB: pool}}
 	reportH := &handler.ReportHandler{Svc: reportSvc}
 	feedbackH := &handler.FeedbackHandler{Svc: feedbackSvc}
 	appReleaseH := &handler.AppReleaseHandler{Svc: appReleaseSvc}
@@ -267,6 +297,7 @@ func main() {
 	if cfg.OpenIM.WebhookSecret != "" {
 		base := "/internal/openim/webhooks/" + cfg.OpenIM.WebhookSecret
 		loggerConfig.SkipPaths = append(loggerConfig.SkipPaths,
+			base+"/callbackBeforeOfflinePushCommand",
 			base+"/callbackBeforeSendSingleMsgCommand",
 			base+"/callbackBeforeSendGroupMsgCommand",
 			base+"/callbackAfterSendSingleMsgCommand",
@@ -296,6 +327,7 @@ func main() {
 	{
 		webhooks.POST("/callbackBeforeSendSingleMsgCommand", openIMWebhookH.BeforeSingle)
 		webhooks.POST("/callbackBeforeSendGroupMsgCommand", openIMWebhookH.BeforeGroup)
+		webhooks.POST("/callbackBeforeOfflinePushCommand", openIMWebhookH.BeforeOfflinePush)
 		webhooks.POST("/callbackAfterSendSingleMsgCommand", openIMWebhookH.AfterMessage)
 		webhooks.POST("/callbackAfterSendGroupMsgCommand", openIMWebhookH.AfterMessage)
 		webhooks.POST("/callbackBeforeAfterMsgCommand", openIMWebhookH.AfterMessage)
@@ -366,8 +398,19 @@ func main() {
 		api.POST("/auth/password/reset", authH.ResetPassword)
 		api.POST("/auth/logout", authH.Logout)
 
+		if imH.MobileDeliverySecret != "" {
+			mobileDelivery := &handler.MobileDeliveryHandler{Sessions: imSessions}
+			delivery := api.Group("/im/mobile-delivery", middleware.AuthRequired(imH.MobileDeliverySecret, func(ctx context.Context, userID, sessionID string) (bool, error) {
+				if !cfg.OpenIM.MobileDeliveryEnabledFor(userID) {
+					return false, nil
+				}
+				return imSessions.Active(ctx, userID, sessionID)
+			}), middleware.ActiveAccount(userRepo.Active))
+			delivery.GET("", mobileDelivery.List)
+			delivery.POST("/ack", mobileDelivery.Acknowledge)
+		}
 		auth := api.Group("")
-		auth.Use(middleware.AuthRequired(cfg.JWTSecret), middleware.ActiveAccount(userRepo.Active), middleware.TouchLastSeen(userRepo.TouchLastSeen), middleware.NoStore())
+		auth.Use(apiAuth, middleware.ActiveAccount(userRepo.Active), middleware.TouchLastSeen(userRepo.TouchLastSeen), middleware.NoStore())
 		if mediaProtection != nil {
 			auth.Use(middleware.ProtectMedia(mediaProtection))
 		}
@@ -387,6 +430,8 @@ func main() {
 			auth.POST("/users/qrcode/resolve", userH.ResolveUserQRCode)
 			auth.GET("/users/search", userH.Search)
 			auth.GET("/users/:id", userH.GetUser)
+			auth.GET("/official-announcements", officialAnnouncements.List)
+			auth.POST("/official-announcements/read", officialAnnouncements.MarkRead)
 			auth.GET("/report-reasons", reportH.ListReasons)
 			auth.POST("/reports", reportH.Create)
 			auth.POST("/feedbacks", feedbackH.Create)

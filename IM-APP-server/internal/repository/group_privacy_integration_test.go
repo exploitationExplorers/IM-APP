@@ -4,10 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"im-app-server/internal/config"
+	"im-app-server/internal/im"
 	"im-app-server/internal/repository"
 	"im-app-server/internal/service"
 )
@@ -48,10 +56,15 @@ func groupPrivacyPool(t *testing.T) *pgxpool.Pool {
 		  group_id uuid NOT NULL REFERENCES groups(id), user_id uuid NOT NULL REFERENCES users(id),
 		  remark text NOT NULL DEFAULT '', status text NOT NULL DEFAULT 'pending',
 		  handler_id uuid REFERENCES users(id), created_at timestamptz NOT NULL DEFAULT now(),
-		  handled_at timestamptz);
-		CREATE TABLE im_sync_outbox(id bigserial PRIMARY KEY, aggregate_type text, aggregate_id uuid,
-		  event_type text NOT NULL, payload jsonb NOT NULL);`)
+		  handled_at timestamptz);`)
 	if err != nil {
+		t.Fatal(err)
+	}
+	ddl, err := os.ReadFile(filepath.Join("..", "..", "migrations", "010_openim_sync_outbox.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(context.Background(), string(ddl)); err != nil {
 		t.Fatal(err)
 	}
 	return pool
@@ -96,14 +109,14 @@ func TestGroupPrivacyPostgresIntegration(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT token FROM group_invitations WHERE invitee_id=$1`, groupPrivacyFirst).Scan(&token); err != nil {
 			t.Fatal(err)
 		}
-		inviter, card, err := repo.PendingInvitationCard(ctx, id, token)
+		inviter, card, err := repo.PendingInvitationCard(ctx, id, token, "")
 		if err != nil || inviter != groupPrivacyOwner || card.InviteeID != groupPrivacyFirst || card.MemberCount != 1 {
 			t.Fatalf("pending card missing: %s %#v %v", inviter, card, err)
 		}
 		if _, err := pool.Exec(ctx, `UPDATE group_invitations SET status='accepted' WHERE token=$1`, token); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := repo.PendingInvitationCard(ctx, id, token); !errors.Is(err, pgx.ErrNoRows) {
+		if _, _, err := repo.PendingInvitationCard(ctx, id, token, ""); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("accepted invite still deliverable: %v", err)
 		}
 	})
@@ -148,11 +161,145 @@ func TestGroupPrivacyPostgresIntegration(t *testing.T) {
 				t.Fatal(err)
 			}
 			var count int
-			if err := pool.QueryRow(ctx, `SELECT count(*) FROM im_sync_outbox WHERE event_type=$1`, repository.IMEventGroupInvitePending).Scan(&count); err != nil || count != 1 {
-				t.Fatalf("repeated invitation enqueued duplicate card: %d %v", count, err)
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM im_sync_outbox WHERE event_type=$1`, repository.IMEventGroupInvitePending).Scan(&count); err != nil || count != 2 {
+				t.Fatalf("two confirmations must enqueue two cards: %d %v", count, err)
 			}
 		})
 	}
+
+	t.Run("each_confirmation_delivers_a_card_for_the_same_invitation", func(t *testing.T) {
+		pool := groupPrivacyPool(t)
+		ctx := context.Background()
+		repo := &repository.GroupRepo{DB: pool}
+		group, err := repo.Create(ctx, groupPrivacyOwner, "retry", []string{groupPrivacyFirst})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := repo.InternalIDByPublicID(ctx, group.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var token string
+		if err := pool.QueryRow(ctx, `SELECT token FROM group_invitations WHERE group_id=$1`, id).Scan(&token); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO group_members(group_id,user_id,role) VALUES($1,$2,'admin')`, id, groupPrivacySecond); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO friendships(user_id,friend_id) VALUES($1,$2)`, groupPrivacySecond, groupPrivacyFirst); err != nil {
+			t.Fatal(err)
+		}
+		confirm := func(inviter string) {
+			t.Helper()
+			// Duplicate selections within one request still produce only one card.
+			result, cards, err := repo.InviteMembers(ctx, id, inviter, []string{groupPrivacyFirst, groupPrivacyFirst})
+			if err != nil || result.PendingCount != 1 || len(cards) != 1 || cards[0].Token != token {
+				t.Fatalf("invitation not queued with the original token: %#v, %v", result, err)
+			}
+		}
+		// Start with a legacy job that only carried the invitation token.
+		if _, err := pool.Exec(ctx, `UPDATE im_sync_outbox SET payload=payload-'inviterId' WHERE event_type=$1`, repository.IMEventGroupInvitePending); err != nil {
+			t.Fatal(err)
+		}
+		confirm(groupPrivacyOwner)
+		confirm(groupPrivacySecond)
+		assertQueued := func(want int) {
+			t.Helper()
+			var invites, tasks int
+			err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM group_invitations WHERE group_id=$1),
+				(SELECT count(*) FROM im_sync_outbox WHERE event_type=$2 AND payload->>'token'=$3)`, id, repository.IMEventGroupInvitePending, token).Scan(&invites, &tasks)
+			if err != nil || invites != 1 || tasks != want {
+				t.Fatalf("want one invitation and %d delivery jobs; got invites=%d jobs=%d err=%v", want, invites, tasks, err)
+			}
+		}
+		assertQueued(3) // First invite from group creation, then two separate confirmations before delivery.
+		var attempts, ownerCards, adminCards atomic.Int32
+		var failedOwnerOnce atomic.Bool
+		ownerIMID, _ := im.UserIDFromBusinessID(groupPrivacyOwner)
+		adminIMID, _ := im.UserIDFromBusinessID(groupPrivacySecond)
+		inviteeIMID, _ := im.UserIDFromBusinessID(groupPrivacyFirst)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/auth/get_admin_token":
+				_, _ = w.Write([]byte(`{"errCode":0,"data":{"token":"test-admin","expireTimeSeconds":3600}}`))
+			case "/msg/send_msg":
+				var card struct {
+					SendID      string `json:"sendID"`
+					RecvID      string `json:"recvID"`
+					ContentType int    `json:"contentType"`
+					SessionType int    `json:"sessionType"`
+					Content     struct {
+						Data string `json:"data"`
+					} `json:"content"`
+				}
+				var data struct {
+					BusinessKey string `json:"businessKey"`
+					Token       string `json:"token"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&card); err != nil || card.ContentType != 110 || card.SessionType != 1 || card.RecvID != inviteeIMID || json.Unmarshal([]byte(card.Content.Data), &data) != nil || data.Token != token || data.BusinessKey != "group_invite" {
+					t.Error("worker did not send the original C2C invitation to the expected recipient")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				call := attempts.Add(1)
+				if card.SendID == ownerIMID && failedOwnerOnce.CompareAndSwap(false, true) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				switch card.SendID {
+				case ownerIMID:
+					ownerCards.Add(1)
+				case adminIMID:
+					adminCards.Add(1)
+				default:
+					t.Errorf("unexpected sender %q", card.SendID)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"errCode": 0, "data": map[string]string{
+					"serverMsgID": fmt.Sprintf("server-card-%d", call), "clientMsgID": fmt.Sprintf("client-card-%d", call),
+				}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		if _, err := pool.Exec(ctx, `UPDATE im_sync_outbox SET status='completed' WHERE event_type<>$1`, repository.IMEventGroupInvitePending); err != nil {
+			t.Fatal(err)
+		}
+		worker := &service.IMSyncWorker{
+			Outbox: &repository.IMSyncOutboxRepo{DB: pool}, Groups: repo, WorkerID: "invite-test", MaxAttempts: 2,
+			Client: im.NewClient(config.OpenIMConfig{APIURL: server.URL, Secret: "test-secret", AdminUser: "imAdmin"}),
+		}
+		run := func(wantOwner, wantAdmin int32) {
+			t.Helper()
+			if err := worker.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if ownerCards.Load() != wantOwner || adminCards.Load() != wantAdmin {
+				t.Fatalf("wrong successful deliveries: owner=%d admin=%d; want owner=%d admin=%d", ownerCards.Load(), adminCards.Load(), wantOwner, wantAdmin)
+			}
+		}
+		run(1, 1)
+		confirm(groupPrivacyOwner)
+		assertQueued(4)
+		if _, err := pool.Exec(ctx, `UPDATE im_sync_outbox SET next_attempt_at=now() WHERE status='retry'`); err != nil {
+			t.Fatal(err)
+		}
+		run(3, 1)
+		run(3, 1)
+		var completed int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM im_sync_outbox WHERE event_type=$1 AND status='completed'`, repository.IMEventGroupInvitePending).Scan(&completed); err != nil || completed != 4 || attempts.Load() != 5 {
+			t.Fatalf("wrong delivery outcome: completed=%d attempts=%d err=%v", completed, attempts.Load(), err)
+		}
+		confirm(groupPrivacySecond)
+		if _, err := pool.Exec(ctx, `UPDATE group_members SET role='member' WHERE group_id=$1 AND user_id=$2`, id, groupPrivacySecond); err != nil {
+			t.Fatal(err)
+		}
+		run(3, 1) // A queued card must not be sent as an admin who has lost permission.
+		if attempts.Load() != 5 {
+			t.Fatalf("revoked admin's card reached OpenIM: %d total attempts", attempts.Load())
+		}
+	})
 
 	t.Run("nonfriend_cannot_be_initial_member", func(t *testing.T) {
 		pool := groupPrivacyPool(t)

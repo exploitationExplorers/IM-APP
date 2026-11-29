@@ -1,0 +1,79 @@
+{
+  "info": {
+    "name": "易可聊管理端 · 官方公告",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{adminToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "adminBaseUrl",
+      "value": "http://127.0.0.1:8081/api/admin/v1"
+    },
+    {
+      "key": "adminToken",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "查询公告",
+      "request": {
+        "method": "GET",
+        "url": "{{adminBaseUrl}}/official-announcements?beforeId=0"
+      }
+    },
+    {
+      "name": "发布公告",
+      "request": {
+        "method": "POST",
+        "url": "{{adminBaseUrl}}/official-announcements/publish",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"维护公告\",\n  \"body\": \"请填写维护时间和影响范围。\",\n  \"reason\": \"运营维护\",\n  \"idempotencyKey\": \"{{$guid}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "撤回公告",
+      "request": {
+        "method": "POST",
+        "url": "{{adminBaseUrl}}/official-announcements/withdraw",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"id\": 1,\n  \"reason\": \"更正维护时间\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

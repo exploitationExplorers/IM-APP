@@ -162,6 +162,7 @@ services:
       - "10001:10001"   # WS 网关端口，客户端 SDK 的 wsAddr 指向它（原版未暴露）
     environment:
       OPENIM_API_PORT: "10002"
+      IM_APP_MOBILE_SEAT: ${IM_APP_MOBILE_SEAT:-false}
       # ↓↓↓ 以下 IMENV_* 是 openim-server 连接各依赖的必需配置，原版缺失导致连不上 ↓↓↓
       IMENV_MONGODB_ADDRESS: mongodb:27017
       IMENV_MONGODB_USERNAME: root

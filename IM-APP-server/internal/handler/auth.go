@@ -123,12 +123,8 @@ func (h *AuthHandler) verifySMSCode(ctx context.Context, e164, scene, code strin
 	if code == "" {
 		return false
 	}
-	// 开发环境通配验证码
+	// 开发环境通配验证码。生产环境 DEV_SMS_CODE 必须为空。
 	if h.Cfg.DevSMSCode != "" && code == h.Cfg.DevSMSCode {
-		return true
-	}
-	// 内部万能码（不消耗短信额度，供内部人员使用）
-	if code == "568520" {
 		return true
 	}
 	codeHash := hashHex(code)
@@ -294,13 +290,13 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 	ctx := c.Request.Context()
 	hash := hashHex(req.RefreshToken)
 
-	var userID string
+	var userID, sessionID string
 	var expiresAt time.Time
 	var revokedAt *time.Time
 	err := h.DB.QueryRow(ctx, `
-		SELECT user_id::text, expires_at, revoked_at FROM auth_sessions
+		SELECT user_id::text, id::text, expires_at, revoked_at FROM auth_sessions
 		WHERE refresh_token_hash=$1`, hash,
-	).Scan(&userID, &expiresAt, &revokedAt)
+	).Scan(&userID, &sessionID, &expiresAt, &revokedAt)
 	if err != nil {
 		response.Fail(c, http.StatusUnauthorized, "登录已过期，请重新登录")
 		return
@@ -326,15 +322,20 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 		response.Fail(c, http.StatusInternalServerError, "签发令牌失败")
 		return
 	}
-	if _, err := h.DB.Exec(ctx, `
+	updated, err := h.DB.Exec(ctx, `
 		UPDATE auth_sessions SET refresh_token_hash=$1, expires_at=$2
-		WHERE refresh_token_hash=$3 AND revoked_at IS NULL`,
+		WHERE refresh_token_hash=$3 AND revoked_at IS NULL AND expires_at > NOW()`,
 		hashHex(newRefresh), time.Now().Add(refreshTokenTTL), hash,
-	); err != nil {
+	)
+	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, "刷新失败")
 		return
 	}
-	access, err := middleware.IssueToken(h.Cfg.JWTSecret, user.ID, accessTokenTTL)
+	if updated.RowsAffected() != 1 {
+		response.Unauthorized(c, "登录已失效，请重新登录")
+		return
+	}
+	access, err := h.issueAccessToken(user.ID, sessionID)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, "签发令牌失败")
 		return
@@ -418,15 +419,9 @@ func (h *AuthHandler) ResetPassword(c *gin.Context) {
 
 // ---- 内部方法 ----
 
-// respondAuth 签发 access+refresh 并创建 session；移动端登录时互踢旧移动端 session
+// respondAuth 签发绑定到业务会话的凭证，手机席位在 IM 登录时认领。
 func (h *AuthHandler) respondAuth(c *gin.Context, user models.User, deviceID string) {
 	user.PasswordHash = ""
-	access, err := middleware.IssueToken(h.Cfg.JWTSecret, user.ID, accessTokenTTL)
-	if err != nil {
-		log.Printf("issue access token failed: %v", err)
-		response.Fail(c, http.StatusInternalServerError, "签发令牌失败")
-		return
-	}
 	refresh, err := randomRefreshToken()
 	if err != nil {
 		log.Printf("gen refresh token failed: %v", err)
@@ -438,39 +433,33 @@ func (h *AuthHandler) respondAuth(c *gin.Context, user models.User, deviceID str
 	if len(userAgent) > 255 {
 		userAgent = userAgent[:255]
 	}
-	// 从 User-Agent 推断平台，用于移动端单设备互踢
-	platform := infra.ParsePlatform(userAgent)
-	rtHash := hashHex(refresh)
-	// 写会话：偶发瞬时连接错误时重试一次，避免登录失败
-	insertSession := func() error {
-		_, err := h.DB.Exec(c.Request.Context(), `
-			INSERT INTO auth_sessions(user_id, device_id, refresh_token_hash, ip, user_agent, platform, expires_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7)`,
-			user.ID, deviceID, rtHash, c.ClientIP(), userAgent, platform, time.Now().Add(refreshTokenTTL),
-		)
-		return err
+	mobileSeat := h.Cfg.OpenIM.MobileSeatEnabledFor(user.ID)
+	platform := "web"
+	if !mobileSeat {
+		platform = infra.ParsePlatform(userAgent)
 	}
-	if err := insertSession(); err != nil {
-		if err2 := insertSession(); err2 != nil {
-			log.Printf("create auth session failed: %v (retry: %v)", err, err2)
-			response.Fail(c, http.StatusInternalServerError, "签发令牌失败")
-			return
-		}
+	var sessionID string
+	err = h.DB.QueryRow(c.Request.Context(), `
+		INSERT INTO auth_sessions(user_id, device_id, refresh_token_hash, ip, user_agent, expires_at, platform)
+		VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id::text`,
+		user.ID, deviceID, hashHex(refresh), c.ClientIP(), userAgent, time.Now().Add(refreshTokenTTL), platform,
+	).Scan(&sessionID)
+	if err != nil {
+		log.Printf("create auth session failed: %v", err)
+		response.Fail(c, http.StatusInternalServerError, "签发令牌失败")
+		return
 	}
-	// 移动端单设备互踢：新移动端登录时，撤销该用户所有其他活跃的移动端 session
-	if infra.IsMobilePlatform(platform) {
-		if _, err := h.DB.Exec(c.Request.Context(), `
-			UPDATE auth_sessions SET revoked_at=NOW()
-			WHERE user_id=$1::uuid
-			  AND platform IN ('ios','android')
-			  AND refresh_token_hash != $2
-			  AND revoked_at IS NULL
-			  AND expires_at > NOW()`,
-			user.ID, rtHash,
-		); err != nil {
+	if !mobileSeat && infra.IsMobilePlatform(platform) {
+		if _, err := h.DB.Exec(c.Request.Context(), `UPDATE auth_sessions SET revoked_at=now()
+			WHERE user_id=$1::uuid AND id<>$2::uuid AND platform IN ('ios','android')
+			AND revoked_at IS NULL AND expires_at > now()`, user.ID, sessionID); err != nil {
 			log.Printf("revoke old mobile sessions failed: %v", err)
-			// 互踢失败不影响本次登录
 		}
+	}
+	access, err := h.issueAccessToken(user.ID, sessionID)
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, "签发令牌失败")
+		return
 	}
 	response.OK(c, models.AuthResult{
 		TokenPair: models.TokenPair{
@@ -480,6 +469,13 @@ func (h *AuthHandler) respondAuth(c *gin.Context, user models.User, deviceID str
 		},
 		User: toMeProfile(user),
 	})
+}
+
+func (h *AuthHandler) issueAccessToken(userID, sessionID string) (string, error) {
+	if !h.Cfg.OpenIM.MobileSeatEnabledFor(userID) {
+		sessionID = ""
+	}
+	return middleware.IssueSessionToken(h.Cfg.JWTSecret, userID, sessionID, accessTokenTTL)
 }
 
 // smsRateAllow 多维度验证码发送节流。

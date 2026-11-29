@@ -3,9 +3,11 @@ import { computed, onMounted, shallowRef } from "vue";
 import { useRoute } from "vue-router";
 import { getAdminHealth, getAdminMeta } from "@/api/modules/admin";
 import type { Auth } from "@/api/interface";
+import { useAuthStore } from "@/stores/auth";
 import SystemHeader from "./components/SystemHeader.vue";
 import SystemTabs from "./components/SystemTabs.vue";
 
+const auth = useAuthStore();
 const route = useRoute();
 const isCollapse = shallowRef(false);
 const activeMenu = computed(() => {
@@ -118,6 +120,10 @@ onMounted(async () => {
                 <el-menu-item index="/app-config/app-versions">
                   <el-icon><Document /></el-icon>
                   <template #title>APP 版本</template>
+                </el-menu-item>
+                <el-menu-item v-if="auth.permissions.includes('official-announcements.read')" index="/app-config/official-announcements">
+                  <el-icon><Message /></el-icon>
+                  <template #title>官方公告</template>
                 </el-menu-item>
                 <el-menu-item index="/app-config/legal-documents">
                   <el-icon><Tickets /></el-icon>

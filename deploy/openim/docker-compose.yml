@@ -220,6 +220,7 @@ services:
       - "127.0.0.1:10001:10001"   # WS 网关，客户端 wsAddr 经 nginx 走这里
     environment:
       OPENIM_API_PORT: "10002"
+      IM_APP_MOBILE_SEAT: ${IM_APP_MOBILE_SEAT:-false}
       IMENV_MONGODB_ADDRESS: openim-mongodb:27017
       IMENV_MONGODB_USERNAME: root
       IMENV_MONGODB_PASSWORD: openIM123

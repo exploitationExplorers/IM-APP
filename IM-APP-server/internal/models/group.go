@@ -118,9 +118,10 @@ type InviteGroupMembersReq struct {
 
 /** 邀请入群结果：直接入群人数 + 待对方确认人数（邀请卡异步投递并重试） */
 type InviteGroupMembersResult struct {
-	InvitedCount    int `json:"invitedCount"`
-	PendingCount    int `json:"pendingCount"`
-	CardFailedCount int `json:"cardFailedCount,omitempty"`
+	InvitedCount        int `json:"invitedCount"`
+	PendingCount        int `json:"pendingCount"`
+	AlreadyPendingCount int `json:"alreadyPendingCount,omitempty"`
+	CardFailedCount     int `json:"cardFailedCount,omitempty"`
 }
 
 /** 被邀请人点击「申请入群」后的下一步 */

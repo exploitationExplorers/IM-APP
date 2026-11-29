@@ -121,7 +121,8 @@
       "TokenRequest": {
         "type": "object",
         "properties": {
-          "platformId": { "type": "integer", "description": "OpenIM 平台 ID（1-11），缺省默认 5", "example": 5 }
+          "platformId": { "type": "integer", "description": "OpenIM 平台 ID（1-11），缺省默认 5", "example": 5 },
+          "mobileDelivery": { "type": "boolean", "description": "支持落库确认的原生 SDK 可申请专用凭证" }
         }
       },
       "TokenResponse": {
@@ -132,9 +133,11 @@
           "platform": { "type": "integer", "example": 5 },
           "expireSec": { "type": "integer", "example": 86400 },
           "apiAddr": { "type": "string", "example": "http://openim-api:10002" },
-          "wsAddr": { "type": "string", "example": "ws://openim-api:10001" }
+          "wsAddr": { "type": "string", "example": "ws://openim-api:10001" },
+          "mobileDeliveryToken": { "type": "string", "description": "绑定当前手机席位的送达凭证" }
         }
       },
+      "MobileDeliveryRange": {"type": "object", "required": ["conversationId", "first", "last"], "properties": {"conversationId": {"type": "string"}, "first": {"type": "integer", "format": "int64", "minimum": 1}, "last": {"type": "integer", "format": "int64", "minimum": 1}}},
       "IMPeer": {
         "type": "object",
         "description": "业务好友解析结果（可能含更多字段）。",
@@ -270,6 +273,7 @@
     "/api/v1/im/token": {
       "post": {
         "summary": "获取 OpenIM 登录 Token",
+        "description": "网页使用平台 5。启用手机单设备登录时，iOS（1）和 Android（2）共用手机席位，需要绑定业务会话的登录凭证。503 表示可使用当前业务会话重试。",
         "operationId": "getIMToken",
         "tags": ["IM"],
         "requestBody": {
@@ -292,6 +296,46 @@
             }
           },
           "401": { "description": "未登录", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+        }
+      }
+    },
+    "/api/v1/im/mobile-delivery": {
+      "get": {
+        "summary": "分页读取手机已落库的消息序号范围",
+        "description": "使用 mobileDeliveryToken Bearer 凭证，两项游标须一起传入。",
+        "operationId": "listMobileDelivery",
+        "tags": ["IM"],
+        "parameters": [
+          { "in": "query", "name": "afterConversationId", "schema": { "type": "string" } },
+          { "in": "query", "name": "afterFirst", "schema": { "type": "integer", "format": "int64" } }
+        ],
+        "responses": {
+          "200": { "description": "返回 data.ranges 和 data.hasMore" },
+          "400": { "description": "游标不正确" },
+          "401": { "description": "手机凭证已失效" },
+          "503": { "description": "暂时无法访问送达记录" }
+        }
+      }
+    },
+    "/api/v1/im/mobile-delivery/ack": {
+      "post": {
+        "summary": "确认手机本地 SDK 库的已落库区间",
+        "description": "使用 mobileDeliveryToken Bearer 凭证，区间可以幂等重试。",
+        "operationId": "acknowledgeMobileDelivery",
+        "tags": ["IM"],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object", "required": ["ranges"], "properties": {
+              "ranges": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "$ref": "#/components/schemas/MobileDeliveryRange" } }
+            }
+          } } }
+        },
+        "responses": {
+          "200": { "description": "已确认写入" },
+          "400": { "description": "范围格式不正确" },
+          "401": { "description": "手机凭证已失效" },
+          "503": { "description": "暂时无法保存送达记录" }
         }
       }
     },

@@ -43,7 +43,7 @@ class ExistingAPIContractTest(unittest.TestCase):
                     self.assertEqual(item["requestFields"], [])
                     continue
                 fields = go_fields(im, "imTokenRequest") if item["id"] == "imToken" else go_fields(self.auth, structs[item["id"]])
-                self.assertEqual(set(item["requestFields"]), fields)
+                self.assertEqual(set(item["requestFields"]) | set(item.get("optionalRequestFields", [])), fields)
 
     def test_success_fixtures_match_response_dtos(self):
         auth = load_fixture("auth-success.json")["data"]
@@ -51,7 +51,9 @@ class ExistingAPIContractTest(unittest.TestCase):
         self.assertTrue(go_fields(self.auth, "MeProfile") - {"phone"} <= set(auth["user"]))
         im_source = (ROOT / "IM-APP-server/internal/service/im.go").read_text(encoding="utf-8-sig")
         im = load_fixture("im-token-success.json")["data"]
-        self.assertEqual(go_fields(im_source, "IMToken"), set(im))
+        im_contract = next(item for item in self.contract["endpoints"] if item["id"] == "imToken")
+        optional = set(im_contract.get("optionalResponseFields", []))
+        self.assertEqual(go_fields(im_source, "IMToken"), set(im) | optional)
         self.assertNotEqual(auth["user"]["id"], im["userId"])
         self.assertEqual(go_fields(self.auth, "TokenPair"), set(load_fixture("refresh-success.json")["data"]))
         self.assertEqual(go_fields(self.auth, "SendSMSResult") - {"devCode"}, set(load_fixture("sms-success.json")["data"]))

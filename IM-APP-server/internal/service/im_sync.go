@@ -108,16 +108,14 @@ func (w *IMSyncWorker) syncEvent(ctx context.Context, event repository.IMSyncEve
 }
 
 func (w *IMSyncWorker) syncGroupInvitation(ctx context.Context, event repository.IMSyncEvent) error {
-	var payload struct {
-		Token string `json:"token"`
-	}
+	var payload repository.IMGroupInvitePayload
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
 		return fmt.Errorf("decode %s payload: %w", event.EventType, err)
 	}
 	if payload.Token == "" {
 		return errors.New("group invitation token is required")
 	}
-	inviterID, card, err := w.Groups.PendingInvitationCard(ctx, event.AggregateID, payload.Token)
+	inviterID, card, err := w.Groups.PendingInvitationCard(ctx, event.AggregateID, payload.Token, payload.InviterID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

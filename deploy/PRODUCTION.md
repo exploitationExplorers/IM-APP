@@ -8,7 +8,7 @@
 
 1. 按 `ram-chat-gc-policy.json` 给现有 RAM 用户追加新聊天 managed-v1 前缀删除权限和只读版本查询权限。保留旧授权和 AK/SK，业务桶不授权删除，聊天桶须从未开启版本控制。
 2. 本地完成测试，执行 `node deploy/openim-retention/build-release.cjs`，上传生成的新 `media-gc-release-*` 包到后端宝塔 `/root/im-app-retention/` 并解压。
-3. 在解压的新包目录执行：
+3. 若新版本包含官方公告，先执行下文「官方公告上线顺序」中的业务库迁移，再在解压的新包目录执行：
 
 ```bash
 sha256sum -c SHA256SUMS && python3 cleanup-production.py deploy
@@ -68,3 +68,10 @@ npm run build:h5
 以新包 `ACCEPTANCE.md` 和 `OBJECT-GC.md` 的真实状态为准，完整 OpenIM/Kafka、自然时间回收和真机验收仍需执行。不要在正式群灌 501 条、改线上时钟或手改账本加速测试。
 
 关闭任务不会恢复已经过期的消息或已经删除的文件。保留新引用保护程序，禁止回滚到未实现 managed-v1 围栏的旧写入进程；禁止清空账本、降低 min_seq、删除映射或 tombstone。出现问题先 `disable`，再依据安全输出诊断。
+
+
+## 官方公告上线顺序
+
+业务 API 使用 `MIGRATIONS_MODE=verify` 的环境，在切换新 API 镜像前，通过现有增量 SQL 流程在业务库执行 `IM-APP-server/migrations/074_official_announcements.sql`。保留模式发布包已包含该 SQL，保留模式的清理脚本只应用消息保留所需的迁移。先确认 `official_announcements` 和 `official_announcement_reads` 已建表，再切换业务 API。
+
+管理 API 连接同一业务库，通过现有管理端迁移流程执行 `IM-APP-admin/migrations/016_official_announcement_permissions.sql`，随后更新管理前端。超级管理员可在「APP配置 → 官方公告」发布和撤回公告，也可以把查看或写入权限授权给其他角色。原生客户端首次连接公告 API 后显示入口。

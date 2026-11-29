@@ -1,0 +1,37 @@
+//go:build !js
+
+package db
+
+import (
+	"context"
+	"testing"
+
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/model_struct"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/utils"
+)
+
+func TestMobileDeliveryJournalsOnlyPersistedMessages(t *testing.T) {
+	const user = "11111111111111111111111111111111"
+	const id = "sg_22222222222222222222222222222222"
+	ctx := context.Background()
+	db, err := NewDataBase(ctx, user, t.TempDir(), 0)
+	if err != nil { t.Fatal(err) }
+	defer db.Close(ctx)
+	if err := db.initChatLog(ctx, id); err != nil { t.Fatal(err) }
+	insert := func(seq int64, idempotencyKey string, status int32) {
+		t.Helper()
+		if err := db.InsertMessage(ctx, id, &model_struct.LocalChatLog{ClientMsgID: idempotencyKey, Seq: seq, Status: status}); err != nil { t.Fatal(err) }
+	}
+	insert(1, "previously-stored", 2)
+	if err := db.EnableMobileDelivery(ctx); err != nil { t.Fatal(err) }
+	if err := db.seedMobileDelivery(ctx); err != nil { t.Fatal(err) }
+	insert(3, "realtime", 2)
+	insert(4, "placeholder", 4)
+	insert(0, "outbox", 1)
+	if err := db.conn.Table(utils.GetTableName(id)).Where("client_msg_id=?", "outbox").Updates(map[string]any{"seq": 5, "status": 2}).Error; err != nil { t.Fatal(err) }
+	var rows []mobileReceipt
+	if err := db.conn.Raw(`SELECT id, conversation_id, seq FROM im_mobile_delivery_journal ORDER BY seq`).Scan(&rows).Error; err != nil { t.Fatal(err) }
+	if len(rows) != 3 || rows[0].Seq != 1 || rows[1].Seq != 3 || rows[2].Seq != 5 {
+		t.Fatalf("unexpected receipts: %v", rows)
+	}
+}

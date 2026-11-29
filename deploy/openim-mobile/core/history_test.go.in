@@ -1,0 +1,51 @@
+package conversation_msg
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/model_struct"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/delivery"
+)
+
+func TestMobileDeliveryHistoryCrossesConfirmedWindowsWithoutSkippingMissingMessages(t *testing.T) {
+	const conversationID = "sg_11111111111111111111111111111111"
+	snapshot := delivery.Snapshot{conversationID: {
+		{ConversationID: conversationID, First: 2, Last: 200},
+		{ConversationID: conversationID, First: 202, Last: 300},
+	}}
+	for _, withLocalAnchor := range []bool{false, true} {
+		var requests, pages []int64
+		// Begin at 301, the oldest of the newer messages from the server.
+		// The next visible client cursor must be 201 in both device states.
+		for cursor := int64(301); cursor > 1; {
+			var page []*model_struct.LocalChatLog
+			if withLocalAnchor {
+				page = []*model_struct.LocalChatLog{{Seq: 1, SendTime: 1}}
+			}
+			err := completeMobileHistoryPage(context.Background(), snapshot.Missing(conversationID, 1, cursor-1),
+				1, false, &page, func(batch []int64) error {
+					requests = append(requests, batch...)
+					incoming := []*model_struct.LocalChatLog{{Seq: batch[0], SendTime: batch[0]}}
+					page = mergeSortedArrays(page, incoming, 1, true)
+					return nil
+				})
+			if err != nil || len(page) != 1 || page[0].Seq >= cursor {
+				t.Fatalf("cursor %d: did not advance: %v", cursor, err)
+			}
+			cursor = page[0].Seq
+			pages = append(pages, cursor)
+		}
+		if !slices.Equal(pages, []int64{201, 1}) {
+			t.Fatalf("local anchor=%v, visible sequence pages: %v", withLocalAnchor, pages)
+		}
+		wanted := []int64{201, 1}
+		if withLocalAnchor {
+			wanted = []int64{201}
+		}
+		if !slices.Equal(requests, wanted) {
+			t.Fatalf("local anchor=%v, requested sequence IDs: %v", withLocalAnchor, requests)
+		}
+	}
+}

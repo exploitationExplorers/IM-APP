@@ -73,10 +73,10 @@ func friendTestPool(t *testing.T) *pgxpool.Pool {
 		CREATE TABLE users(id uuid PRIMARY KEY, phone text NOT NULL DEFAULT '', country_code text NOT NULL DEFAULT '86',
 		 public_id text NOT NULL DEFAULT '', password_hash text NOT NULL DEFAULT '', nickname text NOT NULL DEFAULT '',
 		 avatar text NOT NULL DEFAULT '', bio text NOT NULL DEFAULT '', status text NOT NULL DEFAULT 'active',
-		 created_at timestamptz NOT NULL DEFAULT now(), password_set boolean NOT NULL DEFAULT false);
+		 created_at timestamptz NOT NULL DEFAULT now(), password_set boolean NOT NULL DEFAULT false, last_seen_at timestamptz);
 		INSERT INTO users(id, public_id) VALUES ('11111111-1111-4111-8111-111111111111','caller'),
 		 ('22222222-2222-4222-8222-222222222222','target1234'), ('33333333-3333-4333-8333-333333333333','other');
-		CREATE TABLE friendships(user_id uuid, friend_id uuid, PRIMARY KEY(user_id, friend_id));
+		CREATE TABLE friendships(user_id uuid, friend_id uuid, remark text, created_at timestamptz DEFAULT now(), PRIMARY KEY(user_id, friend_id));
 		CREATE TABLE user_blocks(user_id uuid, blocked_id uuid);
 		CREATE TABLE friend_requests(id uuid DEFAULT gen_random_uuid(), from_user uuid, to_user uuid, message text,
 		 status text, source text, source_group_id uuid, created_at timestamptz DEFAULT now());
@@ -105,7 +105,59 @@ func friendTestPool(t *testing.T) *pgxpool.Pool {
 			t.Fatal(err)
 		}
 	}
+	applyFriendshipSourceMigration(t, pool)
 	return pool
+}
+
+func applyFriendshipSourceMigration(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ddl, err := os.ReadFile(filepath.Join("..", "..", "migrations", "073_friendship_source.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(context.Background(), string(ddl)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFriendshipSourcePostgresIntegration(t *testing.T) {
+	pool := friendTestPool(t)
+	ctx := context.Background()
+	repo := &repository.ContactRepo{DB: pool}
+	assertSource := func(want string) {
+		t.Helper()
+		for _, pair := range [][2]string{{friendCaller, friendTarget}, {friendTarget, friendCaller}} {
+			contact, err := repo.GetContact(ctx, pair[0], pair[1])
+			if err != nil || contact.FriendSource != want {
+				t.Fatalf("friendship %v source = %q, want %q (%v)", pair, contact.FriendSource, want, err)
+			}
+		}
+	}
+	if _, err := repo.AddFriendDirect(ctx, friendCaller, friendTarget, "", "user_qrcode", ""); err != nil {
+		t.Fatal(err)
+	}
+	assertSource("user_qrcode")
+	// Reproduce a relationship created before the source column existed.
+	if _, err := pool.Exec(ctx, `UPDATE friendships SET source=''`); err != nil {
+		t.Fatal(err)
+	}
+	assertSource("user_qrcode")
+
+	if err := repo.DeleteFriend(ctx, friendCaller, friendTarget); err != nil {
+		t.Fatal(err)
+	}
+	id, err := repo.CreateFriendRequest(ctx, friendTarget, friendCaller, "", "group", friendGroup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AcceptFriendRequest(ctx, id, friendCaller); err != nil {
+		t.Fatal(err)
+	}
+	assertSource("group")
+	if _, err := pool.Exec(ctx, `UPDATE friendships SET source=''`); err != nil {
+		t.Fatal(err)
+	}
+	assertSource("") // An older accepted request cannot supply a source for the current relationship.
 }
 
 func TestFriendSecurityPostgresIntegration(t *testing.T) {

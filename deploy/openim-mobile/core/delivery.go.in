@@ -1,0 +1,136 @@
+package delivery
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const BatchSize = 256
+
+type Range struct {
+	ConversationID string `json:"conversationId"`
+	First          int64  `json:"first"`
+	Last           int64  `json:"last"`
+}
+
+type Snapshot map[string][]Range
+
+// Missing subtracts exact, sorted delivery spans without iterating message IDs.
+func (s Snapshot) Missing(conversationID string, first, last int64) []Range {
+	var result []Range
+	for _, delivered := range s[conversationID] {
+		if delivered.Last < first { continue }
+		if delivered.First > last { break }
+		if delivered.First > first {
+			result = append(result, Range{conversationID, first, delivered.First-1})
+		}
+		if delivered.Last >= last { return result }
+		first = delivered.Last + 1
+	}
+	if first <= last { result = append(result, Range{conversationID, first, last}) }
+	return result
+}
+
+func (s Snapshot) Contains(id string, seq int64) bool {
+	spans := s[id]
+	index, _ := slices.BinarySearchFunc(spans, seq, func(r Range, n int64) int {
+		if r.Last < n { return -1 }
+		if n < r.First { return 1 }
+		return 0
+	})
+	return index < len(spans) && spans[index].First <= seq && seq <= spans[index].Last
+}
+
+func (s Snapshot) Filter(id string, seqs []int64) []int64 {
+	if len(s[id]) == 0 { return seqs }
+	result := make([]int64, 0, len(seqs))
+	for _, seq := range seqs {
+		if !s.Contains(id, seq) { result = append(result, seq) }
+	}
+	return result
+}
+
+type Client struct {
+	endpoint string
+	token string
+	http *http.Client
+	mu sync.Mutex
+	snapshot Snapshot
+}
+
+func New(base, token string) (*Client, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || token == "" {
+		return nil, errors.New("invalid mobile delivery configuration")
+	}
+	return &Client{endpoint: strings.TrimRight(u.String(), "/") + "/im/mobile-delivery", token: token,
+		http: &http.Client{Timeout: 5*time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+func (c *Client) request(ctx context.Context, method, suffix string, input []byte, data any) error {
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+suffix, bytes.NewReader(input))
+	if err != nil { return err }
+	req.Header.Set("Authorization", "Bearer " + c.token)
+	if input != nil { req.Header.Set("Content-Type", "application/json") }
+	resp, err := c.http.Do(req)
+	if err != nil { return err }
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK { return errors.New("mobile delivery request rejected") }
+	envelope := struct { Code *int `json:"code"`; Data json.RawMessage `json:"data"` }{}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&envelope); err != nil { return err }
+	if envelope.Code == nil || *envelope.Code != 0 { return errors.New("mobile delivery request failed") }
+	return json.Unmarshal(envelope.Data, data)
+}
+
+// The startup snapshot stays fixed for this SDK login. Receipts recorded by
+// this phone during sync do not change its own history requests mid-session.
+func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.snapshot != nil { return c.snapshot, nil }
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	result := make(Snapshot)
+	var cursor Range
+	for page := 0; page < 256; page++ {
+		suffix := ""
+		if cursor.ConversationID != "" {
+			suffix = "?" + url.Values{"afterConversationId": {cursor.ConversationID}, "afterFirst": {strconv.FormatInt(cursor.First, 10)}}.Encode()
+		}
+		response := struct { Ranges []Range `json:"ranges"`; HasMore bool `json:"hasMore"` }{}
+		if err := c.request(ctx, http.MethodGet, suffix, nil, &response); err != nil { return nil, err }
+		for _, span := range response.Ranges {
+			if span.First < 1 || span.Last < span.First || span.Last > 1<<53-1 || span.ConversationID < cursor.ConversationID ||
+				(span.ConversationID == cursor.ConversationID && span.First <= cursor.Last) {
+				return nil, errors.New("invalid mobile delivery snapshot")
+			}
+			result[span.ConversationID] = append(result[span.ConversationID], span)
+			cursor = span
+		}
+		if !response.HasMore || page == 255 {
+			c.snapshot = result
+			return result, nil
+		}
+		if len(response.Ranges) == 0 { return nil, errors.New("mobile delivery pagination did not progress") }
+	}
+	panic("unreachable")
+}
+
+func (c *Client) Acknowledge(ctx context.Context, ranges []Range) error {
+	data, err := json.Marshal(struct { Ranges []Range `json:"ranges"` }{ranges})
+	if err != nil { return err }
+	var response struct { OK bool `json:"ok"` }
+	if err := c.request(ctx, http.MethodPost, "/ack", data, &response); err != nil { return err }
+	if !response.OK { return errors.New("mobile delivery acknowledgement not confirmed") }
+	return nil
+}

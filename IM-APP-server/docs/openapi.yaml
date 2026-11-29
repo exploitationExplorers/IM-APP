@@ -40,6 +40,75 @@ tags:
     description: 仅供 OpenIM Server 回调
 
 paths:
+  /api/v1/official-announcements:
+    get:
+      operationId: listOfficialAnnouncements
+      summary: 查询官方公告及当前账号的未读数
+      description: 按公告 ID 倒序，只返回已发布且未撤回的公告。首次加载或查询最新预览时省略 beforeId，加载历史时传 nextBeforeId。
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: beforeId, schema: {type: integer, format: int64, minimum: 0, default: 0}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+      responses:
+        '200':
+          description: 当前页公告；nextBeforeId 为 0 表示已读到最早一页
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: {type: integer, enum: [0]}
+                  message: {type: string}
+                  data:
+                    type: object
+                    required: [items, unread, nextBeforeId]
+                    properties:
+                      nextBeforeId: {type: integer, format: int64}
+                      unread: {type: integer, minimum: 0}
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, title, body, publishedAt]
+                          properties:
+                            id: {type: integer, format: int64}
+                            title: {type: string}
+                            body: {type: string}
+                            publishedAt: {type: string, format: date-time}
+        '400': {description: 分页参数错误}
+        '401': {description: 未登录或登录已过期}
+  /api/v1/official-announcements/read:
+    post:
+      operationId: markOfficialAnnouncementsRead
+      summary: 记录当前账号已打开的最新公告
+      description: 提交客户端已加载的最新公告 ID，标记该公告及之前的可见公告为已读；较早的请求不会回退已读状态。
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [throughId]
+              properties:
+                throughId: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: 已读状态已记录
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: {type: integer, enum: [0]}
+                  message: {type: string}
+                  data:
+                    type: object
+                    properties:
+                      ok: {type: boolean}
+        '400': {description: 公告编号错误}
+        '401': {description: 未登录或登录已过期}
+        '404': {description: 公告不存在}
   /api/v1/me/privacy-settings:
     get:
       tags: [Auth Sync]
@@ -255,6 +324,42 @@ paths:
         '500': {$ref: '#/components/responses/InternalError'}
 
   /api/v1/contacts/{id}:
+    get:
+      tags: [Contact Sync]
+      summary: 查询当前账号的好友详情及添加来源
+      operationId: getContactDetail
+      security: [{bearerAuth: []}]
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 好友详情；历史关系来源无法确定时不返回 friendSource
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: {type: integer, example: 0}
+                  message: {type: string, example: ok}
+                  data:
+                    type: object
+                    properties:
+                      id: {type: string, format: uuid}
+                      publicId: {type: string}
+                      nickname: {type: string}
+                      avatar: {type: string}
+                      remark: {type: string}
+                      isBlocked: {type: boolean}
+                      friendSince: {type: string, format: date-time}
+                      lastSeenAt: {type: string, format: date-time}
+                      friendSource: {type: string, enum: [public_id, user_qrcode, group]}
+                      tags: {type: array, items: {type: object}}
+                      commonGroups: {type: array, items: {type: object}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404':
+          description: 未找到当前账号与该用户的好友关系
+
     delete:
       tags: [Contact Sync]
       summary: 删除好友并同步 OpenIM
@@ -865,7 +970,8 @@ paths:
       summary: 获取当前业务用户的 OpenIM Token 和连接地址
       description: |
         该接口在签发 Token 前会兜底确保用户已经存在于 OpenIM。
-        相同业务用户和 platformId 在 Token 刷新时间到达前会返回同一份 Token，重复或并发调用不会反复踢掉 WebSocket 登录。
+        网页（platformId=5）按业务用户和平台复用 IM Token。
+        启用手机单设备登录后，iOS（1）与 Android（2）共用手机席位，同一手机会话重复请求时复用 IM Token。被替换的业务会话返回 401，接管暂未完成返回 503，客户端可用当前业务会话重试。
         客户端使用返回的 userId、token、wsAddr 初始化 OpenIM SDK；聊天 WebSocket 不连接 Go 后端。
       operationId: getOpenIMToken
       x-change-type: optimized
@@ -881,6 +987,57 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/im/mobile-delivery:
+    get:
+      tags: [OpenIM Client]
+      operationId: listMobileDelivery
+      summary: 分页读取当前手机席位已经落库的序号范围
+      description: 需要 /im/token 签发的 mobileDeliveryToken。网页会话无法使用此凭证。
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: query, name: afterConversationId, schema: {type: string}}
+        - {in: query, name: afterFirst, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: 送达范围和分页标志
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/BaseEnvelope'}
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          ranges: {type: array, items: {$ref: '#/components/schemas/MobileDeliveryRange'}}
+                          hasMore: {type: boolean}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/im/mobile-delivery/ack:
+    post:
+      tags: [OpenIM Client]
+      operationId: acknowledgeMobileDelivery
+      summary: 确认已写入手机本地 SDK 数据库的序号范围
+      description: 需要 /im/token 签发的 mobileDeliveryToken。区间可幂等重试。
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ranges]
+              properties:
+                ranges: {type: array, minItems: 1, maxItems: 256, items: {$ref: '#/components/schemas/MobileDeliveryRange'}}
+      responses:
+        '200': {description: 已确认写入}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
 
   /api/v1/im/messages/recall:
@@ -3116,6 +3273,15 @@ components:
           maximum: 11
           default: 5
           description: OpenIM 客户端平台编号；省略或传 0 时按 uni-app 默认平台 5 处理。
+        mobileDelivery: {type: boolean, description: 支持本地落库确认的原生 SDK 可申请专用凭证。}
+
+    MobileDeliveryRange:
+      type: object
+      required: [conversationId, first, last]
+      properties:
+        conversationId: {type: string}
+        first: {type: integer, format: int64, minimum: 1}
+        last: {type: integer, format: int64, minimum: 1, description: 包含在范围内的最后一个序号。}
 
     OpenIMToken:
       type: object
@@ -3127,6 +3293,8 @@ components:
         expireSec: {type: integer, description: 令牌剩余有效秒数。, example: 86400}
         apiAddr: {type: string, description: OpenIM HTTP API 地址，传给客户端 SDK 配置。, example: 'http://8.210.72.157:10002'}
         wsAddr: {type: string, description: OpenIM WebSocket 地址，客户端聊天长连接使用该地址。, example: 'ws://8.210.72.157:10001'}
+
+        mobileDeliveryToken: {type: string, description: 绑定当前原生手机席位的送达凭证。}
 
     OpenIMTokenEnvelope:
       allOf:

@@ -1,0 +1,37 @@
+package interaction
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/golang/protobuf/proto"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/delivery"
+	"github.com/openimsdk/protocol/sdkws"
+)
+
+func TestMobileDeliveryPullRequestsSkipStoredMessages(t *testing.T) {
+	const id = "sg_11111111111111111111111111111111"
+	stored := delivery.Snapshot{id: {{ConversationID: id, First: 1, Last: 300}, {ConversationID: id, First: 302, Last: 500}}}
+	request := &sdkws.PullMessageBySeqsReq{SeqRanges: []*sdkws.SeqRange{{ConversationID: id, Begin: 0, End: 501, Num: 100}}}
+	response := &sdkws.PullMessageBySeqsResp{}
+	var pulled []int64
+	send := func(_ context.Context, in proto.Message, _ int, out proto.Message) error {
+		for _, row := range in.(*sdkws.PullMessageBySeqsReq).SeqRanges {
+			for n := row.Begin; n <= row.End; n++ {
+				pulled = append(pulled, n)
+			}
+			out.(*sdkws.PullMessageBySeqsResp).Msgs = map[string]*sdkws.PullMsgs{id: {Msgs: []*sdkws.MsgData{{Seq: row.Begin}}}}
+		}
+		return nil
+	}
+	if err := pullUndelivered(context.Background(), stored, request, 0, response, send); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pulled, []int64{301, 501}) {
+		t.Fatalf("unexpected sequences sent to the wire: %v", pulled)
+	}
+	if len(response.Msgs[id].Msgs) != 2 {
+		t.Fatal("separate response spans for the same conversation were not merged")
+	}
+}

@@ -255,15 +255,24 @@ func (c *Client) ForceLogoutAll(ctx context.Context, userID string) error {
 			}
 			return lastErr
 		}
-		if err := c.postWithAdmin(ctx, "/auth/force_logout", map[string]any{
-			"userID":     userID,
-			"platformID": platformID,
-		}, nil); err != nil {
+		if err := c.forceLogoutPlatform(ctx, userID, platformID); err != nil {
 			// 用户本就没在该平台登录时 OpenIM 会报错，属预期情况，只记录不中断
 			lastErr = err
 		}
 	}
 	return lastErr
+}
+
+// ForceLogoutMobile invalidates the two OpenIM SDK platforms used by the phone
+// apps. Browser credentials (platform 5) are outside its scope.
+func (c *Client) ForceLogoutMobile(ctx context.Context, userID string) error {
+	return errors.Join(c.forceLogoutPlatform(ctx, userID, 1), c.forceLogoutPlatform(ctx, userID, 2))
+}
+
+func (c *Client) forceLogoutPlatform(ctx context.Context, userID string, platformID int) error {
+	return c.postWithAdmin(ctx, "/auth/force_logout", map[string]any{
+		"userID": userID, "platformID": platformID,
+	}, nil)
 }
 
 // AnonymizeUser 把 OpenIM 侧的用户资料抹成「已注销用户」并清空头像。

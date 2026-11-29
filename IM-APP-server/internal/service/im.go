@@ -23,6 +23,7 @@ import (
 
 var (
 	ErrIMUnavailable               = errors.New("OpenIM service is unavailable")
+	ErrMobileIMSessionPending      = errors.New("mobile IM session is pending")
 	ErrIMAccountInactive           = errors.New("account is not active")
 	ErrIMConversationNotFound      = errors.New("conversation not found")
 	ErrIMInvalidRecvMsgOpt         = errors.New("invalid recvMsgOpt, must be 0/1/2")
@@ -53,12 +54,13 @@ var (
 )
 
 type IMToken struct {
-	UserID    string `json:"userId"`
-	Token     string `json:"token"`
-	Platform  int    `json:"platform"`
-	ExpireSec int    `json:"expireSec"`
-	APIAddr   string `json:"apiAddr"`
-	WSAddr    string `json:"wsAddr"`
+	UserID              string `json:"userId"`
+	Token               string `json:"token"`
+	Platform            int    `json:"platform"`
+	ExpireSec           int    `json:"expireSec"`
+	APIAddr             string `json:"apiAddr"`
+	WSAddr              string `json:"wsAddr"`
+	MobileDeliveryToken string `json:"mobileDeliveryToken,omitempty"`
 }
 
 type RecentMessageItem struct {
@@ -103,15 +105,20 @@ type imTokenKeyLock struct {
 	refs int
 }
 
+type mobileIMSessions interface {
+	WithMobileSession(ctx context.Context, userID, sessionID string, platform int, takeover func() error, issue func(epoch string) error) error
+}
+
 type IMService struct {
-	Client      *im.Client
-	Users       *repository.UserRepo
-	Groups      *repository.GroupRepo
-	Access      *repository.IMAccessRepo
-	ReadCursors *repository.GroupReadCursorRepo
-	Retention   *repository.GroupRetentionRepo
-	Config      config.OpenIMConfig
-	TokenCache  IMTokenCache
+	MobileSessions mobileIMSessions
+	Client         *im.Client
+	Users          *repository.UserRepo
+	Groups         *repository.GroupRepo
+	Access         *repository.IMAccessRepo
+	ReadCursors    *repository.GroupReadCursorRepo
+	Retention      *repository.GroupRetentionRepo
+	Config         config.OpenIMConfig
+	TokenCache     IMTokenCache
 
 	tokenLocksMu sync.Mutex
 	tokenLocks   map[string]*imTokenKeyLock
@@ -336,7 +343,7 @@ func recentGroupPreviewMessages(item im.SeqRange, rawMessages []json.RawMessage,
 	return messages
 }
 
-func (s *IMService) Token(ctx context.Context, userID string, platformID int) (IMToken, error) {
+func (s *IMService) Token(ctx context.Context, userID string, platformID int, sessionID string) (IMToken, error) {
 	if s.Client == nil || !s.Client.Available() || s.Config.PublicAPIURL == "" || s.Config.PublicWSURL == "" {
 		return IMToken{}, ErrIMUnavailable
 	}
@@ -356,7 +363,7 @@ func (s *IMService) Token(ctx context.Context, userID string, platformID int) (I
 	}
 
 	cacheKey := fmt.Sprintf("%s%s:%s:%d", imTokenCachePrefix, s.tokenCacheNamespace(), openIMUserID, platformID)
-	return s.getOrIssueToken(ctx, cacheKey, func() (IMToken, error) {
+	issue := func() (IMToken, error) {
 		if err := s.Client.EnsureUser(ctx, im.User{
 			UserID: openIMUserID, Nickname: user.Nickname, FaceURL: user.Avatar,
 		}); err != nil {
@@ -370,7 +377,30 @@ func (s *IMService) Token(ctx context.Context, userID string, platformID int) (I
 			UserID: openIMUserID, Token: token.Token, Platform: token.PlatformID,
 			ExpireSec: token.ExpireSec, APIAddr: s.Config.PublicAPIURL, WSAddr: s.Config.PublicWSURL,
 		}, nil
+	}
+	if !s.Config.MobileSeatEnabledFor(user.ID) || (platformID != 1 && platformID != 2) {
+		return s.getOrIssueToken(ctx, cacheKey, issue)
+	}
+	if s.MobileSessions == nil {
+		return IMToken{}, ErrIMUnavailable
+	}
+	if sessionID == "" {
+		return IMToken{}, repository.ErrMobileSessionInactive
+	}
+	var result IMToken
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	err = s.MobileSessions.WithMobileSession(ctx, userID, sessionID, platformID, func() error {
+		return s.Client.ForceLogoutMobile(ctx, openIMUserID)
+	}, func(epoch string) error {
+		var issueErr error
+		result, issueErr = s.getOrIssueToken(ctx, cacheKey+":"+epoch, issue)
+		return issueErr
 	})
+	if err != nil && !errors.Is(err, repository.ErrMobileSessionInactive) {
+		return IMToken{}, fmt.Errorf("%w: %w", ErrMobileIMSessionPending, err)
+	}
+	return result, err
 }
 
 func (s *IMService) tokenCacheNamespace() string {
@@ -866,8 +896,8 @@ func (s *IMService) RecallMessage(ctx context.Context, userID string, req models
 	req.ClientMsgID = strings.TrimSpace(req.ClientMsgID)
 	req.Reason = strings.TrimSpace(req.Reason)
 	result.PeerType, result.PeerID, result.ClientMsgID = req.PeerType, req.PeerID, req.ClientMsgID
-	if (req.PeerType != "c2c" && req.PeerType != "group") || req.PeerID == "" ||
-		req.ClientMsgID == "" || len(req.ClientMsgID) > 128 || req.Seq <= 0 || len([]rune(req.Reason)) > 500 {
+	// 原生端发送成功时 seq 经常还是 0，先放行，后面按 clientMsgID 补序号。
+	if invalidRecallRequest(req) {
 		return result, ErrIMInvalidRecallRequest
 	}
 
@@ -937,6 +967,9 @@ func (s *IMService) RecallMessage(ctx context.Context, userID string, req models
 	}
 	req.Seq = seq
 	result.Seq = seq
+	if req.Seq <= 0 {
+		return result, ErrIMInvalidRecallRequest
+	}
 	if message.ContentType >= 1000 || message.SenderIMID == s.Config.AdminUser {
 		return result, ErrIMUnsupportedMessage
 	}
@@ -1080,6 +1113,11 @@ func alternateGroupConversationID(conversationID string) string {
 	default:
 		return ""
 	}
+}
+
+func invalidRecallRequest(req models.RecallMessageRequest) bool {
+	return (req.PeerType != "c2c" && req.PeerType != "group") || req.PeerID == "" ||
+		req.ClientMsgID == "" || len(req.ClientMsgID) > 128 || req.Seq < 0 || len([]rune(req.Reason)) > 500
 }
 
 func validateRecallPermission(peerType string, ownMessage bool, operatorRole, senderRole, reason string, sendTime int64, now time.Time, window time.Duration) error {

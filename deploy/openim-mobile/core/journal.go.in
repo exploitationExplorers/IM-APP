@@ -1,0 +1,127 @@
+//go:build !js
+
+package db
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/delivery"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/utils"
+	"github.com/openimsdk/tools/log"
+	"gorm.io/gorm"
+)
+
+var mobileDeliveryConversation = regexp.MustCompile(`^(si_[a-f0-9]{32}_[a-f0-9]{32}|sg_[a-f0-9]{32})$`)
+
+func (d *DataBase) EnableMobileDelivery(ctx context.Context) error {
+	d.mRWMutex.Lock()
+	defer d.mRWMutex.Unlock()
+	conn := d.conn.WithContext(ctx)
+	if err := conn.Exec(`CREATE TABLE IF NOT EXISTS im_mobile_delivery_journal (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL, seq INTEGER NOT NULL,
+		UNIQUE (conversation_id, seq))`).Error; err != nil { return err }
+	if err := conn.Exec(`CREATE TABLE IF NOT EXISTS im_mobile_delivery_seed (
+		conversation_id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0)`).Error; err != nil { return err }
+	tables, err := conn.Migrator().GetTables()
+	if err != nil { return err }
+	for _, table := range tables {
+		id, ok := strings.CutPrefix(table, constant.ChatLogsTableNamePre)
+		if ok && mobileDeliveryConversation.MatchString(id) {
+			if err := d.installDeliveryTriggers(ctx, id); err != nil { return err }
+		}
+	}
+	d.mobileDeliveryEnabled = true
+	return nil
+}
+
+// Called by the SDK while holding its database write lock. SQLite records both
+// the message and its receipt in the same transaction, even on batch inserts.
+func (d *DataBase) installDeliveryTriggers(ctx context.Context, id string) error {
+	if !mobileDeliveryConversation.MatchString(id) { return nil }
+	conn := d.conn.WithContext(ctx)
+	table := utils.GetTableName(id)
+	for _, op := range []struct{ name, event, extra string }{
+		{"insert", "INSERT", ""},
+		{"update", "UPDATE OF seq, status", "AND (OLD.seq IS NOT NEW.seq OR OLD.status IS NOT NEW.status)"},
+	} {
+		stmt := fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS "%s" AFTER %s ON "%s"
+			WHEN NEW.seq > 0 AND NEW.status = 2 %s BEGIN
+			INSERT OR IGNORE INTO im_mobile_delivery_journal (conversation_id, seq) VALUES ('%s', NEW.seq); END`,
+			"im_mobile_delivery_"+op.name+"_"+id, op.event, table, op.extra, id)
+		if err := conn.Exec(stmt).Error; err != nil { return err }
+	}
+	return conn.Exec(`INSERT OR IGNORE INTO im_mobile_delivery_seed (conversation_id, last_seq) VALUES (?, 0)`, id).Error
+}
+
+type mobileReceipt struct {
+	ID int64
+	ConversationID string
+	Seq int64
+}
+
+// Backfill one short page from the SDK's own database. Only actual successful
+// messages count. Soft-deleted rows and synthetic sequence placeholders do not.
+func (d *DataBase) seedMobileDelivery(ctx context.Context) error {
+	d.mRWMutex.Lock()
+	defer d.mRWMutex.Unlock()
+	return d.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var seed struct { ConversationID string; LastSeq int64 }
+		if err := tx.Raw(`SELECT conversation_id, last_seq FROM im_mobile_delivery_seed WHERE done=0 ORDER BY conversation_id LIMIT 1`).Scan(&seed).Error; err != nil { return err }
+		if seed.ConversationID == "" { return nil }
+		if !mobileDeliveryConversation.MatchString(seed.ConversationID) { return fmt.Errorf("invalid mobile delivery seed") }
+		table := utils.GetTableName(seed.ConversationID)
+		var seqs []int64
+		if err := tx.Table(table).Where("seq > ? AND status = ?", seed.LastSeq, constant.MsgStatusSendSuccess).
+			Distinct("seq").Order("seq").Limit(1024).Pluck("seq", &seqs).Error; err != nil { return err }
+		if len(seqs) > 0 {
+			if err := tx.Exec(fmt.Sprintf(`INSERT OR IGNORE INTO im_mobile_delivery_journal (conversation_id, seq)
+				SELECT ?, seq FROM "%s" WHERE seq > ? AND seq <= ? AND status = ?`, table),
+				seed.ConversationID, seed.LastSeq, seqs[len(seqs)-1], constant.MsgStatusSendSuccess).Error; err != nil { return err }
+			seed.LastSeq = seqs[len(seqs)-1]
+		}
+		return tx.Exec(`UPDATE im_mobile_delivery_seed SET last_seq=?, done=? WHERE conversation_id=?`, seed.LastSeq, len(seqs)<1024, seed.ConversationID).Error
+	})
+}
+
+func (d *DataBase) sendMobileDelivery(ctx context.Context, client *delivery.Client) (bool, error) {
+	var rows []mobileReceipt
+	if err := d.conn.WithContext(ctx).Raw(`SELECT id, conversation_id, seq FROM im_mobile_delivery_journal ORDER BY id LIMIT ?`, delivery.BatchSize).Scan(&rows).Error; err != nil { return false, err }
+	if len(rows) == 0 { return false, nil }
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows { ids = append(ids, row.ID) }
+	// Receipt rows are immutable. Only IDs in this confirmed request can be deleted.
+	coalesced := make([]delivery.Range, 0, len(rows))
+	for _, row := range rows {
+		if n := len(coalesced); n > 0 && coalesced[n-1].ConversationID == row.ConversationID && coalesced[n-1].Last+1 == row.Seq {
+			coalesced[n-1].Last = row.Seq
+		} else { coalesced = append(coalesced, delivery.Range{ConversationID: row.ConversationID, First: row.Seq, Last: row.Seq}) }
+	}
+	if err := client.Acknowledge(ctx, coalesced); err != nil { return false, err }
+	return true, d.conn.WithContext(ctx).Exec(`DELETE FROM im_mobile_delivery_journal WHERE id IN ?`, ids).Error
+}
+
+func (d *DataBase) RunMobileDelivery(ctx context.Context, client *delivery.Client) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done(): return
+		case <-timer.C:
+		}
+		next := time.Second
+		if _, err := client.Snapshot(ctx); err != nil {
+			next = 5*time.Second
+		} else if sent, err := d.sendMobileDelivery(ctx, client); err != nil {
+			log.ZWarn(ctx, "mobile delivery acknowledgement failed", err)
+			next = 5*time.Second
+		} else if !sent {
+			if err := d.seedMobileDelivery(ctx); err != nil { log.ZWarn(ctx, "mobile delivery seed failed", err) }
+		}
+		timer.Reset(next)
+	}
+}

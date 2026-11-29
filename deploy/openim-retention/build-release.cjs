@@ -9,11 +9,13 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { apply } = require('./patch-openim.cjs')
 const objectGC = require('./patch-object-gc.cjs')
+const mobile = require('../openim-mobile/apply.cjs')
 
 const version = 'v3.8.3-patch.15'
 const root = path.resolve(__dirname, '../..')
-const migrations = ['052_media_preservation.sql', '053_forward_media_preservation.sql', '054_group_retention_plans.sql', '055_group_retention_visibility.sql']
+const migrations = ['052_media_preservation.sql', '053_forward_media_preservation.sql', '054_group_retention_plans.sql', '055_group_retention_visibility.sql', '071_mobile_im_sessions.sql', '072_mobile_delivery.sql', '073_friendship_source.sql', '074_official_announcements.sql']
 const binaries = {
+  ...mobile.binaries,
   'openim-rpc-msg': './cmd/openim-rpc/openim-rpc-msg',
   // REQUIRED: the unpatched transfer allocator resets Mongo min_seq.
   'openim-msgtransfer': './cmd/openim-msgtransfer',
@@ -29,8 +31,8 @@ function overlayFiles() {
   return {
     'api.Dockerfile': 'ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nCOPY --chmod=0755 im-server /app/im-server\nCOPY migrations /app/migrations\nENV MIGRATIONS_MODE=verify GROUP_RETENTION_MODE=visibility_only FAVORITE_ARCHIVE_WORKER_ENABLED=false SEED_DEMO=false GROUP_RETENTION_ALL_GROUPS=true MEDIA_GC_REFERENCE_GUARD_ENABLED=true\nLABEL im.app.retention="visibility-v2-managed-gc1"\n',
     // BASE_IMAGE must be the CURRENT production OSS image, pinned by digest/ID.
-    // Preserve API, gateway, config, libraries and entrypoint. Replace all five
-    // participating writers, not just the message reader.
+    // Preserve API, config, libraries and entrypoint. Include the auth and
+    // gateway binaries so a future mobile-seat rollout can activate both.
     'openim.Dockerfile': 'ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n' + Object.keys(binaries).map(name => `COPY --chmod=0755 ${name} /openim-server/_output/bin/platforms/linux/amd64/${name}\n`).join('') + 'ENV IM_APP_RETENTION_BODY_PURGE_ENABLED=false IM_APP_RETENTION_BODY_PURGE_GROUP_IDS="" IM_APP_RETENTION_BODY_PURGE_ACK=""\nLABEL im.app.retention="visibility-v2-managed-gc1"\n',
   }
 }
@@ -71,6 +73,8 @@ function build() {
     writable(checkout)
     apply(checkout)
     objectGC.apply(checkout)
+    mobile.apply(checkout, version)
+    go(['test', './pkg/mobileseat', './internal/msggateway', './internal/rpc/auth'], checkout)
     go(['test', './internal/imappgc', './internal/rpc/third', './internal/imappretention', './internal/rpc/msg', './pkg/common/storage/controller', '-run', 'Test(IMAppRetention|Retention|PlanGroupRetention)', '-count=1'], checkout)
     go(['build', '-trimpath', '-o', path.join(output, 'im-server'), './cmd/server'], path.join(root, 'IM-APP-server'), linux)
     for (const [name, pkg] of Object.entries(binaries)) go(['build', '-trimpath', '-o', path.join(output, name), pkg], checkout, linux)

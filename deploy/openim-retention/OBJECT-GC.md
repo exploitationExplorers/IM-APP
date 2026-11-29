@@ -52,7 +52,7 @@ node deploy/openim-retention/build-release.cjs
 
 ## 三、宝塔后端部署：一条主命令
 
-先在宝塔文件管理上传并解压**新包**到 `/root/im-app-retention/media-gc-release-本次标识/`，再在后端终端执行（目录名换成实际值）：
+先在宝塔文件管理上传并解压**新包**到 `/root/im-app-retention/media-gc-release-本次标识/`。若新版本包含官方公告，并且业务 API 使用 `MIGRATIONS_MODE=verify`，先通过现有增量 SQL 流程在业务库执行包内的 `migrations/074_official_announcements.sql`，确认 `official_announcements` 和 `official_announcement_reads` 已建表。部署脚本只应用 052–055。完成迁移后在后端终端执行（目录名换成实际值）：
 
 ```bash
 cd /root/im-app-retention/media-gc-release-本次标识

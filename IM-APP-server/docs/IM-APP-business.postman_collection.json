@@ -24,6 +24,40 @@
   },
   "item": [
     {
+      "name": "官方公告",
+      "item": [
+        {
+          "name": "查询公告与未读数",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/official-announcements?limit=20"
+          }
+        },
+        {
+          "name": "记录已读",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/official-announcements/read",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"throughId\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "用户",
       "item": [
         {
@@ -167,7 +201,7 @@
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/contacts/{{contactId}}",
-            "description": "含 remark、tags、commonGroups（共同群组）。对齐参考站好友详情页。"
+            "description": "好友详情包含备注、标签和共同群组。friendSource 为 public_id（聊天号）、user_qrcode（二维码）或 group（群聊）；未记录时省略。"
           },
           "response": []
         },

@@ -265,8 +265,8 @@ func (r *ContactRepo) AddFriendDirect(ctx context.Context, fromID, toID, message
 		return "", err
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO friendships(user_id, friend_id) VALUES($1::uuid,$2::uuid),($2::uuid,$1::uuid)
-		ON CONFLICT DO NOTHING`, fromID, toID)
+		INSERT INTO friendships(user_id, friend_id, source) VALUES($1::uuid,$2::uuid,$3),($2::uuid,$1::uuid,$3)
+		ON CONFLICT DO NOTHING`, fromID, toID, source)
 	if err != nil {
 		return "", err
 	}
@@ -281,26 +281,31 @@ func (r *ContactRepo) AddFriendDirect(ctx context.Context, fromID, toID, message
 	return id, nil
 }
 
+// groupFriendAddAllowed 群内加好友。群主/管理员可以加群内任何人；
+// 普通成员在禁止互加时仍可以加群主和管理员，不能加其他普通成员。
+func groupFriendAddAllowed(callerRole, targetRole string, allowMembers bool) bool {
+	if callerRole == "owner" || callerRole == "admin" || targetRole == "owner" || targetRole == "admin" {
+		return true
+	}
+	return allowMembers
+}
+
 // IsGroupAddFriendAllowed 检查从某群加好友是否被允许。
-// 群主/管理员始终可加群内成员；普通成员受 allow_member_add_friend 开关约束。
 func (r *ContactRepo) IsGroupAddFriendAllowed(ctx context.Context, uid, toUserID, groupID string) (bool, error) {
 	var allow bool
-	var role string
+	var callerRole, targetRole string
 	err := r.DB.QueryRow(ctx, `
-		SELECT g.allow_member_add_friend, gm1.role
+		SELECT g.allow_member_add_friend, gm1.role, gm2.role
 		FROM groups g
 		JOIN group_members gm1 ON gm1.group_id=g.id AND gm1.user_id=$1 AND COALESCE(gm1.status,'active')='active'
 		JOIN group_members gm2 ON gm2.group_id=g.id AND gm2.user_id=$2 AND COALESCE(gm2.status,'active')='active'
 		JOIN users u1 ON u1.id=gm1.user_id AND COALESCE(u1.status,'active')='active'
 		JOIN users u2 ON u2.id=gm2.user_id AND COALESCE(u2.status,'active')='active'
-		WHERE g.id=$3::uuid AND COALESCE(g.status,'active')='active'`, uid, toUserID, groupID).Scan(&allow, &role)
+		WHERE g.id=$3::uuid AND COALESCE(g.status,'active')='active'`, uid, toUserID, groupID).Scan(&allow, &callerRole, &targetRole)
 	if err != nil {
 		return false, err
 	}
-	if role == "owner" || role == "admin" {
-		return true, nil
-	}
-	return allow, nil
+	return groupFriendAddAllowed(callerRole, targetRole, allow), nil
 }
 
 // IsGroupAdminOfTarget 只向同一个有效群内的群主或管理员公开目标聊天号。
@@ -337,11 +342,19 @@ func (r *ContactRepo) GetContact(ctx context.Context, uid, friendID string) (mod
 	err := r.DB.QueryRow(ctx, `
 		SELECT u.id::text, COALESCE(u.public_id,''), u.nickname, u.avatar, COALESCE(f.remark,''),
 			EXISTS(SELECT 1 FROM user_blocks b WHERE b.user_id=$1::uuid AND b.blocked_id=f.friend_id),
-			f.created_at, u.last_seen_at
+			f.created_at, u.last_seen_at,
+			CASE WHEN f.source <> '' THEN f.source ELSE COALESCE((
+				-- Direct adds wrote request and friendship in one transaction. Older approvals have no acceptance timestamp.
+				SELECT min(fr.source) FROM friend_requests fr
+				WHERE fr.created_at = f.created_at AND fr.status IN ('accepted', 'rejected') AND fr.status = 'accepted'
+				AND ((fr.to_user = f.user_id AND fr.from_user = f.friend_id)
+				  OR (fr.to_user = f.friend_id AND fr.from_user = f.user_id))
+				HAVING count(*) = 1 AND min(fr.source) IN ('public_id', 'user_qrcode', 'group')
+			), '') END
 		FROM friendships f
 		JOIN users u ON u.id = f.friend_id
 		WHERE f.user_id=$1 AND f.friend_id=$2`, uid, friendID,
-	).Scan(&item.ID, &item.PublicID, &item.Nickname, &item.Avatar, &item.Remark, &item.IsBlocked, &friendSince, &lastSeen)
+	).Scan(&item.ID, &item.PublicID, &item.Nickname, &item.Avatar, &item.Remark, &item.IsBlocked, &friendSince, &lastSeen, &item.FriendSource)
 	if err != nil {
 		return item, err
 	}
@@ -385,11 +398,11 @@ func (r *ContactRepo) AcceptFriendRequest(ctx context.Context, requestID, uid st
 	}
 	defer tx.Rollback(ctx)
 
-	var fromID, toID string
+	var fromID, toID, source string
 	err = tx.QueryRow(ctx, `
 		UPDATE friend_requests SET status='accepted'
 		WHERE id=$1 AND to_user=$2 AND status='pending'
-		RETURNING from_user::text, to_user::text`, requestID, uid).Scan(&fromID, &toID)
+		RETURNING from_user::text, to_user::text, source`, requestID, uid).Scan(&fromID, &toID, &source)
 	if err != nil {
 		return err
 	}
@@ -400,8 +413,8 @@ func (r *ContactRepo) AcceptFriendRequest(ctx context.Context, requestID, uid st
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO friendships(user_id, friend_id) VALUES($1::uuid,$2::uuid),($2::uuid,$1::uuid)
-		ON CONFLICT DO NOTHING`, fromID, toID)
+		INSERT INTO friendships(user_id, friend_id, source) VALUES($1::uuid,$2::uuid,$3),($2::uuid,$1::uuid,$3)
+		ON CONFLICT DO NOTHING`, fromID, toID, source)
 	if err != nil {
 		return err
 	}

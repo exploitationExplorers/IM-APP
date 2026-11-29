@@ -72,6 +72,11 @@ const routes: RouteRecordRaw[] = [
         meta: { title: "APP配置-APP版本", icon: "Iphone" },
       },
       {
+        path: "app-config/official-announcements",
+        component: () => import("./views/appConfig/OfficialAnnouncementsView.vue"),
+        meta: { title: "官方公告", icon: "Message" },
+      },
+      {
         path: "app-config/legal-documents",
         component: () => import("./views/appConfig/LegalDocumentsView.vue"),
         meta: { title: "APP配置-协议文档", icon: "Tickets" },

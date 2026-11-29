@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"context"
+	"net/http"
 	"strings"
 	"time"
 
@@ -11,6 +13,9 @@ import (
 )
 
 const ContextUserID = "userId"
+const contextSessionID = "authSessionId"
+
+type SessionActive func(ctx context.Context, userID, sessionID string) (bool, error)
 
 type Claims struct {
 	UserID string `json:"uid"`
@@ -18,9 +23,14 @@ type Claims struct {
 }
 
 func IssueToken(secret, userID string, ttl time.Duration) (string, error) {
+	return IssueSessionToken(secret, userID, "", ttl)
+}
+
+func IssueSessionToken(secret, userID, sessionID string, ttl time.Duration) (string, error) {
 	claims := Claims{
 		UserID: userID,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        sessionID,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
@@ -43,7 +53,7 @@ func ParseToken(secret, tokenStr string) (*Claims, error) {
 	return claims, nil
 }
 
-func AuthRequired(secret string) gin.HandlerFunc {
+func AuthRequired(secret string, sessionActive ...SessionActive) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		h := c.GetHeader("Authorization")
 		if h == "" || !strings.HasPrefix(h, "Bearer ") {
@@ -58,6 +68,20 @@ func AuthRequired(secret string) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		if claims.ID != "" && len(sessionActive) > 0 {
+			active, err := sessionActive[0](c.Request.Context(), claims.UserID, claims.ID)
+			if err != nil {
+				response.Fail(c, http.StatusServiceUnavailable, "暂时无法验证登录状态")
+				c.Abort()
+				return
+			}
+			if !active {
+				response.Unauthorized(c, "登录已失效，请重新登录")
+				c.Abort()
+				return
+			}
+		}
+		c.Set(contextSessionID, claims.ID)
 		c.Set(ContextUserID, claims.UserID)
 		c.Next()
 	}
@@ -68,3 +92,5 @@ func UserID(c *gin.Context) string {
 	s, _ := v.(string)
 	return s
 }
+
+func SessionID(c *gin.Context) string { return c.GetString(contextSessionID) }

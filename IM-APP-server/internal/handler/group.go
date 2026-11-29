@@ -443,10 +443,11 @@ func (h *GroupHandler) InviteMembers(c *gin.Context) {
 		return
 	}
 	response.OK(c, gin.H{
-		"ok":              true,
-		"invitedCount":    result.InvitedCount,
-		"pendingCount":    result.PendingCount,
-		"cardFailedCount": result.CardFailedCount,
+		"ok":                  true,
+		"invitedCount":        result.InvitedCount,
+		"pendingCount":        result.PendingCount,
+		"cardFailedCount":     result.CardFailedCount,
+		"alreadyPendingCount": result.AlreadyPendingCount,
 	})
 }
 

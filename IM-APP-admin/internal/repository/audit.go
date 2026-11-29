@@ -7,6 +7,7 @@ import (
 	"im-app-admin/internal/middleware"
 	"im-app-admin/internal/models"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -15,7 +16,15 @@ type AuditRepo struct{ DB *pgxpool.Pool }
 
 // InsertAudit 实现 middleware.AuditStore，统一写入审计
 func (r *AuditRepo) InsertAudit(ctx context.Context, log *middleware.AuditLog) error {
-	_, err := r.DB.Exec(ctx, `
+	return insertAudit(ctx, r.DB, log)
+}
+
+type auditWriter interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func insertAudit(ctx context.Context, db auditWriter, log *middleware.AuditLog) error {
+	_, err := db.Exec(ctx, `
 		INSERT INTO admin_audit_logs(admin_id, action, resource, resource_id, reason,
 			before_value, after_value, ip, user_agent, request_id, result)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,

@@ -59,7 +59,8 @@ type Contact struct {
 	Tags         []ContactTagItem `json:"tags,omitempty"`
 	CommonGroups []GroupPreview   `json:"commonGroups"`
 	// FriendSince 成为好友的时间，挽回客户时看是什么时候加上的
-	FriendSince string `json:"friendSince,omitempty"`
+	FriendSince  string `json:"friendSince,omitempty"`
+	FriendSource string `json:"friendSource,omitempty"`
 	// LastSeenAt 对方最近上线；空表示还没有记录
 	LastSeenAt string `json:"lastSeenAt,omitempty"`
 }

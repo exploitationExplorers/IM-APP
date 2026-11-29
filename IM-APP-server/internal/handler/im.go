@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"im-app-server/internal/im"
 	"im-app-server/internal/middleware"
@@ -20,11 +21,13 @@ import (
 )
 
 type IMHandler struct {
-	Service *service.IMService
+	Service              *service.IMService
+	MobileDeliverySecret string
 }
 
 type imTokenRequest struct {
-	PlatformID int `json:"platformId"`
+	PlatformID     int  `json:"platformId"`
+	MobileDelivery bool `json:"mobileDelivery"`
 }
 
 // Token keeps the original API contract. User creation/synchronization is a
@@ -39,19 +42,33 @@ func (h *IMHandler) Token(c *gin.Context) {
 	if req.PlatformID == 0 {
 		req.PlatformID = 5
 	}
-	result, err := h.Service.Token(c.Request.Context(), middleware.UserID(c), req.PlatformID)
+	result, err := h.Service.Token(c.Request.Context(), middleware.UserID(c), req.PlatformID, middleware.SessionID(c))
 	if err != nil {
 		switch {
+		case errors.Is(err, repository.ErrMobileSessionInactive):
+			response.Unauthorized(c, "手机登录已失效，请重新登录")
 		case errors.Is(err, im.ErrInvalidPlatform):
 			response.Fail(c, http.StatusBadRequest, "platformId 不正确")
 		case errors.Is(err, service.ErrIMAccountInactive):
 			response.Fail(c, http.StatusForbidden, "账号不可用")
+		case errors.Is(err, service.ErrMobileIMSessionPending):
+			c.Header("Retry-After", "1")
+			response.Fail(c, http.StatusServiceUnavailable, "手机聊天连接暂未完成，请重试")
 		case errors.Is(err, service.ErrIMUnavailable), errors.Is(err, im.ErrUnavailable):
 			response.Fail(c, http.StatusServiceUnavailable, "OpenIM 服务不可用")
 		default:
 			response.Fail(c, http.StatusBadGateway, "获取 IM Token 失败")
 		}
 		return
+	}
+	if req.MobileDelivery && h.MobileDeliverySecret != "" && h.Service.Config.MobileDeliveryEnabledFor(middleware.UserID(c)) && (req.PlatformID == 1 || req.PlatformID == 2) {
+		deliveryToken, err := middleware.IssueSessionToken(h.MobileDeliverySecret, middleware.UserID(c), middleware.SessionID(c),
+			time.Duration(min(result.ExpireSec, 30*24*60*60))*time.Second)
+		if err != nil {
+			response.Fail(c, http.StatusServiceUnavailable, "手机送达凭证暂不可用")
+			return
+		}
+		result.MobileDeliveryToken = deliveryToken
 	}
 	response.OK(c, result)
 }

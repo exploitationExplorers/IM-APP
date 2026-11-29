@@ -15,7 +15,7 @@
     {"id": "smsLogin", "method": "POST", "path": "/auth/login/sms", "auth": false, "requestFields": ["countryCode", "phone", "code", "deviceId"], "response": "AuthResult"},
     {"id": "sendSms", "method": "POST", "path": "/auth/sms/send", "auth": false, "requestFields": ["countryCode", "phone", "scene", "deviceId"], "response": "SendSMSResult"},
     {"id": "refreshToken", "method": "POST", "path": "/auth/token/refresh", "auth": false, "requestFields": ["refreshToken", "deviceId"], "response": "TokenPair"},
-    {"id": "imToken", "method": "POST", "path": "/im/token", "auth": true, "requestFields": ["platformId"], "response": "IMToken"},
+    {"id": "imToken", "method": "POST", "path": "/im/token", "auth": true, "requestFields": ["platformId"], "optionalRequestFields": ["mobileDelivery"], "optionalResponseFields": ["mobileDeliveryToken"], "response": "IMToken"},
     {"id": "profile", "method": "GET", "path": "/me", "auth": true, "requestFields": [], "response": "MeProfile"}
   ],
   "rules": [

@@ -5,9 +5,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { overlayFiles, binaries, migrations, productionFiles, validateBinary } = require('./build-release.cjs')
 
-test('overlay includes all five fenced writer types, preserving API/gateway/config', () => {
-  assert.deepEqual(Object.keys(binaries).sort(), ['openim-msgtransfer', 'openim-rpc-group', 'openim-rpc-msg', 'openim-rpc-third', 'openim-rpc-user'])
+test('overlay includes retention writers and mobile-seat processes, preserving API/config', () => {
+  assert.deepEqual(Object.keys(binaries).sort(), ['openim-msggateway', 'openim-msgtransfer', 'openim-rpc-auth', 'openim-rpc-group', 'openim-rpc-msg', 'openim-rpc-third', 'openim-rpc-user'])
   const overlay = overlayFiles()
+  assert.match(overlay['openim.Dockerfile'], /COPY --chmod=0755 openim-rpc-auth /)
+  assert.match(overlay['openim.Dockerfile'], /COPY --chmod=0755 openim-msggateway /)
+  assert.doesNotMatch(overlay['openim.Dockerfile'], /IM_APP_MOBILE_SEAT=true/)
   assert.match(overlay['openim.Dockerfile'], /COPY --chmod=0755 openim-rpc-msg /)
   assert.match(overlay['openim.Dockerfile'], /COPY --chmod=0755 openim-msgtransfer /)
   assert.match(overlay['openim.Dockerfile'], /IM_APP_RETENTION_BODY_PURGE_ENABLED=false IM_APP_RETENTION_BODY_PURGE_GROUP_IDS="" IM_APP_RETENTION_BODY_PURGE_ACK=""/)
@@ -16,7 +19,7 @@ test('overlay includes all five fenced writer types, preserving API/gateway/conf
   assert.match(overlay['api.Dockerfile'], /MIGRATIONS_MODE=verify GROUP_RETENTION_MODE=visibility_only/)
   assert.match(overlay['api.Dockerfile'], /FAVORITE_ARCHIVE_WORKER_ENABLED=false SEED_DEMO=false/)
   assert.match(overlay['api.Dockerfile'], /GROUP_RETENTION_ALL_GROUPS=true/)
-  assert.deepEqual(migrations.map(m => m.slice(0,3)), ['052','053','054','055'])
+  assert.deepEqual(migrations.map(m => m.slice(0,3)), ['052','053','054','055','071','072','073','074'])
 })
 
 test('production templates preserve OSS overrides and separate install, canary, enable', () => {

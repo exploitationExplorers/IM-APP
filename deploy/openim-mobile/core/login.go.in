@@ -1,0 +1,43 @@
+package open_im_sdk
+
+import (
+	"context"
+	"errors"
+
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/delivery"
+	"github.com/openimsdk/tools/log"
+)
+
+// ConfigureMobileDelivery is called by the native owner between InitSDK and
+// Login, and again before a credential-recovery login. It uses a receipt-only
+// capability and never receives the broader business login credentials.
+func ConfigureMobileDelivery(baseURL, token string) bool {
+	u := UserForSDK
+	if u == nil { return false }
+	u.w.Lock()
+	defer u.w.Unlock()
+	if u.loginStatus != LogoutStatus { return false }
+	u.mobileDelivery = nil
+	if token == "" { return true }
+	if u.info.PlatformID != 1 && u.info.PlatformID != 2 { return false }
+	client, err := delivery.New(baseURL, token)
+	if err != nil { return false }
+	u.mobileDelivery = client
+	return true
+}
+
+type deliveryJournal interface {
+	EnableMobileDelivery(context.Context) error
+	RunMobileDelivery(context.Context, *delivery.Client)
+}
+
+func (u *LoginMgr) enableMobileDelivery(ctx context.Context) error {
+	if u.mobileDelivery == nil { return nil }
+	journal, ok := u.db.(deliveryJournal)
+	if !ok { return errors.New("mobile database does not support delivery journaling") }
+	if err := journal.EnableMobileDelivery(ctx); err != nil { return err }
+	u.longConnMgr.SetMobileDelivery(u.mobileDelivery)
+	go journal.RunMobileDelivery(u.ctx, u.mobileDelivery)
+	log.ZInfo(ctx, "mobile delivery enabled")
+	return nil
+}

@@ -13,6 +13,38 @@
   ],
   "item": [
     {
+      "name": "获取 OpenIM Token（本地测试）",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"platformId\": 5\n}" },
+        "url": "{{baseUrl}}/im/token",
+        "description": "5 为网页。启用手机单设备登录时，1 为 iOS，2 为 Android，两者共用手机席位。503 可使用同一业务会话重试。"
+      },
+      "response": []
+    },
+    {
+      "name": "手机送达记录",
+      "request": {
+        "method": "GET",
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{mobileDeliveryToken}}", "type": "string" }] },
+        "url": "{{baseUrl}}/im/mobile-delivery"
+      }
+    },
+    {
+      "name": "确认手机实际落库",
+      "request": {
+        "method": "POST",
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{mobileDeliveryToken}}", "type": "string" }] },
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"ranges\": [{ \"conversationId\": \"sg_11111111111111111111111111111111\", \"first\": 1, \"last\": 3 }]\n}" },
+        "url": "{{baseUrl}}/im/mobile-delivery/ack"
+      }
+    },
+    {
       "name": "健康检查",
       "request": {
         "method": "GET",

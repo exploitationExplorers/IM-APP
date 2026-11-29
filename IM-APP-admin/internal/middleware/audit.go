@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"im-app-admin/internal/response"
 	"im-app-admin/internal/util"
@@ -41,7 +42,9 @@ func Audit(store AuditStore) gin.HandlerFunc {
 			method != http.MethodPatch && method != http.MethodDelete {
 			return
 		}
-		adminID := AdminID(c)
+		if logged, _ := c.Get("auditPersisted"); logged == true {
+			return
+		}
 		result := "success"
 		if denied, _ := c.Get("auditDenied"); denied == true {
 			result = "denied"
@@ -49,36 +52,32 @@ func Audit(store AuditStore) gin.HandlerFunc {
 			result = "failed"
 		}
 
-		action := method + " " + c.FullPath()
-		resource, resourceID := parseResource(c)
-
-		reason := ""
-		if b, err := c.Get("auditReason"); err {
-			reason, _ = b.(string)
-		}
+		reason := c.GetString("auditReason")
 		if reason == "" {
 			reason = extractReason(c)
 		}
-
-		reqID, _ := c.Get(response.RequestIDKey)
-		reqIDStr, _ := reqID.(string)
-		if reqIDStr == "" {
-			reqIDStr = util.NewUUID()
-		}
-
-		_ = store.InsertAudit(c.Request.Context(), &AuditLog{
-			AdminID:    adminID,
-			Action:     action,
-			Resource:   resource,
-			ResourceID: resourceID,
-			Reason:     reason,
-			IP:         ClientIP(c),
-			UserAgent:  truncate(c.Request.UserAgent(), 255),
-			RequestID:  reqIDStr,
-			Result:     result,
-		})
+		log := NewRequestAudit(c, reason)
+		log.Result = result
+		_ = store.InsertAudit(c.Request.Context(), &log)
 	}
 }
+
+// NewRequestAudit captures request metadata for a write and its success audit in one transaction.
+func NewRequestAudit(c *gin.Context, reason string) AuditLog {
+	resource, resourceID := parseResource(c)
+	requestID := truncate(c.GetString(response.RequestIDKey), 64)
+	if requestID == "" {
+		requestID = util.NewUUID()
+	}
+	return AuditLog{
+		AdminID: AdminID(c), Action: c.Request.Method + " " + c.FullPath(),
+		Resource: resource, ResourceID: resourceID, Reason: reason,
+		IP: ClientIP(c), UserAgent: truncate(c.Request.UserAgent(), 255),
+		RequestID: requestID, Result: "success",
+	}
+}
+
+func ConfirmAuditLogged(c *gin.Context) { c.Set("auditPersisted", true) }
 
 // parseResource 从路由路径解析资源与资源 ID：/users/:id/ban -> (user.ban, :id)
 func parseResource(c *gin.Context) (string, string) {
@@ -131,8 +130,12 @@ func extractReason(c *gin.Context) string {
 }
 
 func truncate(s string, n int) string {
+	s = strings.ToValidUTF8(s, "")
 	if len(s) <= n {
 		return s
+	}
+	for !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n]
 }

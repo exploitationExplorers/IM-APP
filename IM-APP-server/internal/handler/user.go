@@ -394,8 +394,8 @@ func (h *ContactHandler) GetConversation(c *gin.Context) {
 }
 
 func (h *ContactHandler) GetContact(c *gin.Context) {
-	uid := middleware.UserID(c)
 	cid := c.Param("id")
+	uid := middleware.UserID(c)
 	item, err := h.Svc.GetContact(c.Request.Context(), uid, cid)
 	if err != nil {
 		response.Fail(c, http.StatusNotFound, "好友不存在")

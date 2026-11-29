@@ -1631,45 +1631,44 @@ func groupInviteRequiresApproval(ctx context.Context, q interface {
 	return required, err
 }
 
-// 邀请记录与待发消息在同一事务中保存，发送失败交由现有同步任务重试。
+// 复用待确认邀请，但每次确认操作都独立排队；投递重试只处理自己的任务。
 func enqueueGroupInvitation(ctx context.Context, tx pgx.Tx, groupID, inviterID, inviteeID string) (string, error) {
 	var token string
 	err := tx.QueryRow(ctx, `SELECT token FROM group_invitations
 		WHERE group_id=$1::uuid AND invitee_id=$2::uuid AND status='pending'
 		ORDER BY created_at DESC LIMIT 1`, groupID, inviteeID).Scan(&token)
-	if err == nil {
-		return token, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		token = strings.ReplaceAll(uuid.NewString(), "-", "")
+		if _, err := tx.Exec(ctx, `INSERT INTO group_invitations(group_id, inviter_id, invitee_id, token, status)
+			VALUES($1::uuid,$2::uuid,$3::uuid,$4,'pending')`, groupID, inviterID, inviteeID, token); err != nil {
+			return "", err
+		}
+	case err != nil:
 		return "", err
 	}
-	token = strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := tx.Exec(ctx, `INSERT INTO group_invitations(group_id, inviter_id, invitee_id, token, status)
-		VALUES($1::uuid,$2::uuid,$3::uuid,$4,'pending')`, groupID, inviterID, inviteeID, token); err != nil {
-		return "", err
-	}
-	if err := EnqueueIMSyncAggregateTx(ctx, tx, "group", groupID, IMEventGroupInvitePending, map[string]string{"token": token}); err != nil {
+	if err := EnqueueIMSyncAggregateTx(ctx, tx, "group", groupID, IMEventGroupInvitePending, IMGroupInvitePayload{Token: token, InviterID: inviterID}); err != nil {
 		return "", err
 	}
 	return token, nil
 }
 
 // 发送时重查待确认状态及当前成员权限，已接受、已解散或失效的邀请不再投递。
-func (r *GroupRepo) PendingInvitationCard(ctx context.Context, groupID, token string) (string, PendingGroupInviteCard, error) {
+func (r *GroupRepo) PendingInvitationCard(ctx context.Context, groupID, token, senderID string) (string, PendingGroupInviteCard, error) {
 	var inviterID string
 	var card PendingGroupInviteCard
-	err := r.DB.QueryRow(ctx, `SELECT i.inviter_id::text, i.token, i.invitee_id::text,
+	err := r.DB.QueryRow(ctx, `SELECT inviter.user_id::text, i.token, i.invitee_id::text,
 		g.public_id, g.name, COALESCE(g.avatar,''),
 		(SELECT COUNT(*) FROM group_members gm WHERE gm.group_id=g.id)
 		FROM group_invitations i
 		JOIN groups g ON g.id=i.group_id AND g.status='active'
-		JOIN group_members inviter ON inviter.group_id=g.id AND inviter.user_id=i.inviter_id
+		JOIN group_members inviter ON inviter.group_id=g.id AND inviter.user_id=COALESCE(NULLIF($3, '')::uuid, i.inviter_id)
 		  AND inviter.role IN ('owner','admin') AND COALESCE(inviter.status,'active')='active'
-		JOIN users sender ON sender.id=i.inviter_id AND COALESCE(sender.status,'active')='active'
+		JOIN users sender ON sender.id=inviter.user_id AND COALESCE(sender.status,'active')='active'
 		JOIN users receiver ON receiver.id=i.invitee_id AND COALESCE(receiver.status,'active')='active'
 		WHERE i.group_id=$1::uuid AND i.token=$2 AND i.status='pending'
 		  AND NOT EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id=g.id AND gm.user_id=i.invitee_id)`,
-		groupID, token).Scan(&inviterID, &card.Token, &card.InviteeID, &card.PublicGroupID, &card.GroupName, &card.GroupAvatar, &card.MemberCount)
+		groupID, token, senderID).Scan(&inviterID, &card.Token, &card.InviteeID, &card.PublicGroupID, &card.GroupName, &card.GroupAvatar, &card.MemberCount)
 	return inviterID, card, err
 }
 

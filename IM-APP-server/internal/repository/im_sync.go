@@ -40,6 +40,13 @@ type IMSyncEvent struct {
 	AttemptCount int
 }
 
+// IMGroupInvitePayload identifies the pending invitation and the sender of this card.
+// Jobs queued before InviterID was introduced use the invitation's original sender.
+type IMGroupInvitePayload struct {
+	Token     string `json:"token"`
+	InviterID string `json:"inviterId,omitempty"`
+}
+
 // IMGroupUpdatePayload stores the exact user-requested patch. Keeping values in
 // the outbox (instead of re-reading all fields later) preserves event ordering
 // and prevents two queued updates from both announcing the latest group name.

@@ -1,0 +1,295 @@
+diff --git a/internal/msggateway/hub_server.go b/internal/msggateway/hub_server.go
+index 443e1ea..4398651 100644
+--- a/internal/msggateway/hub_server.go
++++ b/internal/msggateway/hub_server.go
+@@ -219,7 +219,7 @@ func (s *Server) SuperGroupOnlineBatchPushOneMsg(ctx context.Context, req *msgga
+ 
+ func (s *Server) KickUserOffline(ctx context.Context, req *msggateway.KickUserOfflineReq) (*msggateway.KickUserOfflineResp, error) {
+ 	for _, v := range req.KickUserIDList {
+-		if s.LongConnServer.MobileSeatEnabled() && isPhonePlatform(int(req.PlatformID)) {
++		if s.LongConnServer.MobileSeatEnabled(v) && isPhonePlatform(int(req.PlatformID)) {
+ 			if err := s.LongConnServer.KickMobilePlatform(ctx, v, int(req.PlatformID)); err != nil {
+ 				return nil, err
+ 			}
+@@ -244,7 +244,7 @@ func (s *Server) KickUserOffline(ctx context.Context, req *msggateway.KickUserOf
+ }
+ 
+ func (s *Server) MultiTerminalLoginCheck(ctx context.Context, req *msggateway.MultiTerminalLoginCheckReq) (*msggateway.MultiTerminalLoginCheckResp, error) {
+-	if s.LongConnServer.MobileSeatEnabled() && isPhonePlatform(int(req.PlatformID)) {
++	if s.LongConnServer.MobileSeatEnabled(req.UserID) && isPhonePlatform(int(req.PlatformID)) {
+ 		return &msggateway.MultiTerminalLoginCheckResp{}, nil
+ 	}
+ 	if oldClients, userOK, clientOK := s.LongConnServer.GetUserPlatformCons(req.UserID, int(req.PlatformID)); userOK {
+diff --git a/internal/msggateway/ws_server.go b/internal/msggateway/ws_server.go
+index 9e14f01..f4fcd02 100644
+--- a/internal/msggateway/ws_server.go
++++ b/internal/msggateway/ws_server.go
+@@ -5,7 +5,6 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"net/http"
+-	"os"
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+@@ -18,6 +17,7 @@ import (
+ 	"github.com/openimsdk/open-im-server/v3/pkg/common/prommetrics"
+ 	"github.com/openimsdk/open-im-server/v3/pkg/common/servererrs"
+ 	"github.com/openimsdk/open-im-server/v3/pkg/common/webhook"
++	"github.com/openimsdk/open-im-server/v3/pkg/mobileseat"
+ 	"github.com/openimsdk/open-im-server/v3/pkg/rpccache"
+ 	pbAuth "github.com/openimsdk/protocol/auth"
+ 	"github.com/openimsdk/protocol/constant"
+@@ -41,7 +41,7 @@ type LongConnServer interface {
+ 	SetDiscoveryRegistry(ctx context.Context, client discovery.SvcDiscoveryRegistry, config *Config) error
+ 	KickUserConn(client *Client) error
+ 	KickMobilePlatform(context.Context, string, int) error
+-	MobileSeatEnabled() bool
++	MobileSeatEnabled(userID string) bool
+ 	UnRegister(c *Client)
+ 	SetKickHandlerInfo(i *kickHandler)
+ 	SubUserOnlineStatus(ctx context.Context, client *Client, data *Req) ([]byte, error)
+@@ -62,7 +62,6 @@ func isPhonePlatform(platform int) bool {
+ 
+ type WsServer struct {
+ 	mobileKickChan    chan mobileKick
+-	mobileSeatEnabled bool
+ 	mobileLogins      mobileLoginFence
+ 	websocket         *websocket.Upgrader
+ 	msgGatewayConfig  *Config
+@@ -171,16 +170,15 @@ func NewWsServer(msgGatewayConfig *Config, opts ...Option) *WsServer {
+ 				return new(Client)
+ 			},
+ 		},
+-		registerChan:      make(chan *Client, 1000),
+-		unregisterChan:    make(chan *Client, 1000),
+-		kickHandlerChan:   make(chan *kickHandler, 1000),
+-		mobileKickChan:    make(chan mobileKick),
+-		mobileSeatEnabled: os.Getenv("IM_APP_MOBILE_SEAT") == "true",
+-		validate:          v,
+-		clients:           newUserMap(),
+-		subscription:      newSubscription(),
+-		Compressor:        NewGzipCompressor(),
+-		webhookClient:     webhook.NewWebhookClient(msgGatewayConfig.WebhooksConfig.URL),
++		registerChan:    make(chan *Client, 1000),
++		unregisterChan:  make(chan *Client, 1000),
++		kickHandlerChan: make(chan *kickHandler, 1000),
++		mobileKickChan:  make(chan mobileKick),
++		validate:        v,
++		clients:         newUserMap(),
++		subscription:    newSubscription(),
++		Compressor:      NewGzipCompressor(),
++		webhookClient:   webhook.NewWebhookClient(msgGatewayConfig.WebhooksConfig.URL),
+ 	}
+ }
+ 
+@@ -199,7 +197,7 @@ func (ws *WsServer) Run(done chan error) error {
+ 			case <-shutdownDone:
+ 				return
+ 			case client = <-ws.registerChan:
+-				phone := ws.mobileSeatEnabled && isPhonePlatform(client.PlatformID)
++				phone := ws.MobileSeatEnabled(client.UserID) && isPhonePlatform(client.PlatformID)
+ 				if phone && !ws.mobileLogins.finish(client.mobileLogin) {
+ 					client.conn.Close()
+ 					client.hbCancel()
+@@ -334,7 +332,7 @@ func (ws *WsServer) registerClient(client *Client) {
+ 	wg := sync.WaitGroup{}
+ 	log.ZDebug(client.ctx, "ws.msgGatewayConfig.Discovery.Enable", "discoveryEnable", ws.msgGatewayConfig.Discovery.Enable)
+ 
+-	if ws.msgGatewayConfig.Discovery.Enable != "k8s" && !(ws.mobileSeatEnabled && isPhonePlatform(client.PlatformID)) {
++	if ws.msgGatewayConfig.Discovery.Enable != "k8s" && !(ws.MobileSeatEnabled(client.UserID) && isPhonePlatform(client.PlatformID)) {
+ 		wg.Add(1)
+ 		go func() {
+ 			defer wg.Done()
+@@ -365,7 +363,7 @@ func getRemoteAdders(client []*Client) string {
+ 	return ret
+ }
+ 
+-func (ws *WsServer) MobileSeatEnabled() bool { return ws.mobileSeatEnabled }
++func (ws *WsServer) MobileSeatEnabled(userID string) bool { return mobileseat.Enabled(userID) }
+ 
+ func (ws *WsServer) KickMobilePlatform(ctx context.Context, userID string, platform int) error {
+ 	command := mobileKick{ctx: ctx, userID: userID, platform: platform, done: make(chan error, 1)}
+@@ -390,7 +388,7 @@ func (ws *WsServer) KickUserConn(client *Client) error {
+ func (ws *WsServer) multiTerminalLoginChecker(clientOK bool, oldClients []*Client, newClient *Client) {
+ 	// Mobile authorization is owned by the business session, including when
+ 	// a delayed connection notification reaches this worker after a takeover.
+-	if ws.mobileSeatEnabled && isPhonePlatform(newClient.PlatformID) {
++	if ws.MobileSeatEnabled(newClient.UserID) && isPhonePlatform(newClient.PlatformID) {
+ 		return
+ 	}
+ 	kickTokenFunc := func(kickClients []*Client) {
+@@ -444,7 +442,7 @@ func (ws *WsServer) multiTerminalLoginChecker(clientOK bool, oldClients []*Clien
+ 		oldClients = make([]*Client, 0, len(clients))
+ 		for _, c := range clients {
+ 			if constant.PlatformIDToClass(c.PlatformID) == constant.TerminalPC ||
+-				(ws.mobileSeatEnabled && isPhonePlatform(c.PlatformID)) {
++				(ws.MobileSeatEnabled(c.UserID) && isPhonePlatform(c.PlatformID)) {
+ 				continue
+ 			}
+ 			oldClients = append(oldClients, c)
+@@ -486,7 +484,8 @@ func (ws *WsServer) multiTerminalLoginChecker(clientOK bool, oldClients []*Clien
+ 
+ 		var kickClients []*Client
+ 		for _, client := range clients {
+-			if constant.PlatformIDToClass(client.PlatformID) == constant.PlatformIDToClass(newClient.PlatformID) {
++			if constant.PlatformIDToClass(client.PlatformID) == constant.PlatformIDToClass(newClient.PlatformID) &&
++				!(ws.MobileSeatEnabled(client.UserID) && isPhonePlatform(client.PlatformID)) {
+ 				kickClients = append(kickClients, client)
+ 			}
+ 		}
+@@ -573,7 +572,7 @@ func (ws *WsServer) wsHandler(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 
+ 	var mobileLogin *mobileLoginAttempt
+-	if ws.mobileSeatEnabled && isPhonePlatform(connContext.GetPlatformID()) {
++	if ws.MobileSeatEnabled(connContext.GetUserID()) && isPhonePlatform(connContext.GetPlatformID()) {
+ 		mobileLogin = ws.mobileLogins.begin(mobileLoginKey{connContext.GetUserID(), connContext.GetPlatformID()})
+ 		defer func() {
+ 			// The registration worker takes ownership once the socket is queued.
+diff --git a/internal/rpc/auth/auth.go b/internal/rpc/auth/auth.go
+index 4337e78..e9f13ae 100644
+--- a/internal/rpc/auth/auth.go
++++ b/internal/rpc/auth/auth.go
+@@ -17,8 +17,8 @@ package auth
+ import (
+ 	"context"
+ 	"errors"
+-	"os"
+ 
++	"github.com/openimsdk/open-im-server/v3/pkg/mobileseat"
+ 	"github.com/openimsdk/open-im-server/v3/pkg/rpcli"
+ 
+ 	"github.com/openimsdk/open-im-server/v3/pkg/common/config"
+@@ -188,8 +188,7 @@ func (s *authServer) ForceLogout(ctx context.Context, req *pbauth.ForceLogoutReq
+ }
+ 
+ func (s *authServer) forceKickOff(ctx context.Context, userID string, platformID int32) error {
+-	if os.Getenv("IM_APP_MOBILE_SEAT") == "true" &&
+-		(platformID == constant.IOSPlatformID || platformID == constant.AndroidPlatformID) {
++	if mobileseat.Enabled(userID) && mobileseat.IsPhone(int(platformID)) {
+ 		return s.forceKickPhone(ctx, userID, platformID)
+ 	}
+ 	conns, err := s.RegisterCenter.GetConns(ctx, s.config.Share.RpcRegisterName.MessageGateway)
+diff --git a/pkg/common/storage/controller/auth.go b/pkg/common/storage/controller/auth.go
+index 1be9dfb..e8e6501 100644
+--- a/pkg/common/storage/controller/auth.go
++++ b/pkg/common/storage/controller/auth.go
+@@ -10,6 +10,7 @@ import (
+ 	"github.com/openimsdk/open-im-server/v3/pkg/common/config"
+ 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/cache"
+ 	"github.com/openimsdk/open-im-server/v3/pkg/common/storage/cache/cachekey"
++	"github.com/openimsdk/open-im-server/v3/pkg/mobileseat"
+ 	"github.com/openimsdk/protocol/constant"
+ 	"github.com/openimsdk/tools/errs"
+ 	"github.com/openimsdk/tools/log"
+@@ -82,12 +83,21 @@ func (a *authDatabase) BatchSetTokenMapByUidPid(ctx context.Context, tokens []st
+ // Create Token.
+ func (a *authDatabase) CreateToken(ctx context.Context, userID string, platformID int) (string, error) {
+ 	isAdmin := authverify.IsManagerUserID(userID, a.adminUserIDs)
++	seat := mobileseat.Enabled(userID)
+ 	if !isAdmin {
+ 		tokens, err := a.cache.GetAllTokensWithoutError(ctx, userID)
+ 		if err != nil {
+ 			return "", err
+ 		}
+ 
++		if seat {
++			// Legacy token limits must not cross the phone/non-phone boundary.
++			for plt := range tokens {
++				if mobileseat.IsPhone(plt) != mobileseat.IsPhone(platformID) {
++					delete(tokens, plt)
++				}
++			}
++		}
+ 		deleteTokenKey, kickedTokenKey, err := a.checkToken(ctx, tokens, platformID)
+ 		if err != nil {
+ 			return "", err
+@@ -110,7 +120,7 @@ func (a *authDatabase) CreateToken(ctx context.Context, userID string, platformI
+ 	}
+ 
+ 	claims := tokenverify.BuildClaims(userID, platformID, a.accessExpire)
+-	if platformID == constant.IOSPlatformID || platformID == constant.AndroidPlatformID {
++	if seat && mobileseat.IsPhone(platformID) {
+ 		var nonce [16]byte
+ 		if _, err := rand.Read(nonce[:]); err != nil {
+ 			return "", err
+@@ -199,7 +209,7 @@ func (a *authDatabase) checkToken(ctx context.Context, tokens map[int]map[string
+ 						continue
+ 					} else {
+ 						// Prioritize keeping Android
+-						if plt == 2 {
++						if plt == constant.AndroidPlatformID {
+ 							kickToken = append(kickToken, preKick...)
+ 							kickToken = append(kickToken, ts[:len(ts)-1]...)
+ 						} else {
+diff --git a/pkg/mobileseat/scope.go b/pkg/mobileseat/scope.go
+new file mode 100644
+index 0000000..9f56d3a
+--- /dev/null
++++ b/pkg/mobileseat/scope.go
+@@ -0,0 +1,31 @@
++package mobileseat
++
++import (
++	"os"
++	"strings"
++
++	"github.com/openimsdk/protocol/constant"
++)
++
++var canaryUser, scoped = os.LookupEnv("IM_APP_MOBILE_SEAT_USER")
++var enabled = os.Getenv("IM_APP_MOBILE_SEAT") == "true"
++var allUsers = os.Getenv("IM_APP_MOBILE_SEAT_ALL_USERS") == "true"
++
++func Enabled(userID string) bool { return matches(enabled, scoped, allUsers, canaryUser, userID) }
++
++func matches(active, limited, all bool, scope, userID string) bool {
++	if !active || (limited && all) {
++		return false
++	}
++	if !limited {
++		return all
++	}
++	if len(scope) != 32 || strings.Trim(scope, "0123456789abcdef") != "" || scope == "00000000000000000000000000000000" {
++		return false
++	}
++	return scope == userID
++}
++
++func IsPhone(platform int) bool {
++	return platform == constant.IOSPlatformID || platform == constant.AndroidPlatformID
++}
+diff --git a/pkg/mobileseat/scope_test.go b/pkg/mobileseat/scope_test.go
+new file mode 100644
+index 0000000..e699a5d
+--- /dev/null
++++ b/pkg/mobileseat/scope_test.go
+@@ -0,0 +1,27 @@
++package mobileseat
++
++import "testing"
++
++func TestMatches(t *testing.T) {
++	const user = "11111111222243338444555555555555"
++	const other = "22222222222243338444555555555555"
++	for _, test := range []struct {
++		enabled, limited, all bool
++		scope, id             string
++		want                  bool
++	}{
++		{true, true, false, user, user, true},
++		{true, true, false, user, other, false},
++		{true, true, false, "", user, false},
++		{true, true, false, "11111111-2222-4333-8444-555555555555", user, false},
++		{true, true, false, "00000000000000000000000000000000", "00000000000000000000000000000000", false},
++		{false, true, false, user, user, false},
++		{true, false, true, "", other, true},
++		{true, false, false, "", other, false},
++		{true, true, true, user, user, false},
++	} {
++		if got := matches(test.enabled, test.limited, test.all, test.scope, test.id); got != test.want {
++			t.Fatalf("scope %q for %q = %v, want %v", test.scope, test.id, got, test.want)
++		}
++	}
++}

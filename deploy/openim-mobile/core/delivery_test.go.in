@@ -1,0 +1,21 @@
+package delivery
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestMobileDeliveryPreservesMissingAndHoles(t *testing.T) {
+	const id = "conversation"
+	acknowledged := Snapshot{id: {{id, 1, 100}, {id, 102, 103}, {id, 107, 107}}}
+	missing := []Range{{id, 101, 101}, {id, 104, 106}, {id, 108, 110}}
+	if actual := acknowledged.Missing(id, 1, 110); !reflect.DeepEqual(actual, missing) {
+		t.Fatalf("unexpected missing spans: %v", actual)
+	}
+	if actual := acknowledged.Filter(id, []int64{90, 100, 101, 102, 103, 104, 105}); !reflect.DeepEqual(actual, []int64{101, 104, 105}) {
+		t.Fatalf("unexpected explicit pull: %v", actual)
+	}
+	if actual := acknowledged.Missing("sn_notification", 1, 110); len(actual) != 1 || actual[0].First != 1 || actual[0].Last != 110 {
+		t.Fatal("notification or other conversation sequence was altered")
+	}
+}

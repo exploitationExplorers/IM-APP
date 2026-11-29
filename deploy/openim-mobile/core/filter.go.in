@@ -1,0 +1,105 @@
+package interaction
+
+import (
+	"context"
+	"github.com/golang/protobuf/proto"
+
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/delivery"
+	"github.com/openimsdk/protocol/msg"
+	"github.com/openimsdk/protocol/sdkws"
+)
+
+func (c *LongConnMgr) SetMobileDelivery(client *delivery.Client) { c.mobileDelivery = client }
+func (c *LongConnMgr) MobileDeliveryEnabled() bool { return c.mobileDelivery != nil }
+
+func (c *LongConnMgr) MobileDeliverySnapshot(ctx context.Context) (delivery.Snapshot, error) {
+	if c.mobileDelivery == nil { return nil, nil }
+	return c.mobileDelivery.Snapshot(ctx)
+}
+
+func (c *LongConnMgr) FilterMobileDelivery(ctx context.Context, id string, seqs []int64) ([]int64, error) {
+	if c.mobileDelivery == nil { return seqs, nil }
+	snapshot, err := c.mobileDelivery.Snapshot(ctx)
+	if err != nil { return nil, err }
+	return snapshot.Filter(id, seqs), nil
+}
+
+func (c *LongConnMgr) SendReqWaitResp(ctx context.Context, request proto.Message, identifier int, response proto.Message) error {
+	if c.mobileDelivery == nil { return c.sendReqWaitResp(ctx, request, identifier, response) }
+	switch identifier {
+	case constant.PullMsgByRange, constant.PullMsgBySeqList, constant.PullConvLastMessage:
+	default:
+		return c.sendReqWaitResp(ctx, request, identifier, response)
+	}
+	snapshot, err := c.mobileDelivery.Snapshot(ctx)
+	if err != nil { return err }
+	switch req := request.(type) {
+	case *sdkws.PullMessageBySeqsReq:
+		return pullUndelivered(ctx, snapshot, req, identifier, response.(*sdkws.PullMessageBySeqsResp), c.sendReqWaitResp)
+	case *msg.GetSeqMessageReq:
+		filtered := &msg.GetSeqMessageReq{UserID: req.UserID, Order: req.Order}
+		for _, row := range req.Conversations {
+			seqs := snapshot.Filter(row.ConversationID, row.Seqs)
+			if len(seqs) > 0 { filtered.Conversations = append(filtered.Conversations, &msg.ConversationSeqs{ConversationID: row.ConversationID, Seqs: seqs}) }
+		}
+		if len(filtered.Conversations) == 0 { return nil }
+		return c.sendReqWaitResp(ctx, filtered, identifier, response)
+	case *msg.GetLastMessageReq:
+		// This fallback can return any older valid message, with no sequence bound.
+		filtered := &msg.GetLastMessageReq{UserID: req.UserID}
+		for _, id := range req.ConversationIDs {
+			if len(snapshot[id]) == 0 { filtered.ConversationIDs = append(filtered.ConversationIDs, id) }
+		}
+		if len(filtered.ConversationIDs) == 0 { return nil }
+		return c.sendReqWaitResp(ctx, filtered, identifier, response)
+	default:
+		return c.sendReqWaitResp(ctx, request, identifier, response)
+	}
+}
+
+// OpenIM's range RPC returns one entry per conversation. Send disjoint spans
+// in separate rounds so a second span cannot overwrite the first response.
+func pullUndelivered(ctx context.Context, snapshot delivery.Snapshot, req *sdkws.PullMessageBySeqsReq, identifier int, response *sdkws.PullMessageBySeqsResp, send func(context.Context, proto.Message, int, proto.Message) error) error {
+	responses := make(map[string][]*sdkws.SeqRange)
+	for _, row := range req.SeqRanges {
+		if len(snapshot[row.ConversationID]) == 0 || row.Begin > row.End || row.Num <= 0 {
+			responses[row.ConversationID] = append(responses[row.ConversationID], row)
+			continue
+		}
+		spans := snapshot.Missing(row.ConversationID, max(1, row.Begin), row.End)
+		var selected []*sdkws.SeqRange
+		// The range endpoint selects the newest Num messages in a large range.
+		remaining := row.Num
+		for i := len(spans)-1; i >= 0 && remaining > 0; i-- {
+			span := spans[i]
+			num := min(remaining, span.Last-span.First+1)
+			remaining -= num
+			selected = append(selected, &sdkws.SeqRange{ConversationID: row.ConversationID, Begin: span.Last-num+1, End: span.Last, Num: num})
+		}
+		for i := len(selected)-1; i >= 0; i-- { responses[row.ConversationID] = append(responses[row.ConversationID], selected[i]) }
+	}
+	for len(responses) > 0 {
+		batch := &sdkws.PullMessageBySeqsReq{UserID: req.UserID, Order: req.Order}
+		for id, spans := range responses {
+			batch.SeqRanges = append(batch.SeqRanges, spans[0])
+			if len(spans) == 1 { delete(responses, id) } else { responses[id] = spans[1:] }
+		}
+		part := &sdkws.PullMessageBySeqsResp{}
+		if err := send(ctx, batch, identifier, part); err != nil { return err }
+		mergeMobilePull(&response.Msgs, part.Msgs)
+		mergeMobilePull(&response.NotificationMsgs, part.NotificationMsgs)
+	}
+	return nil
+}
+
+func mergeMobilePull(dst *map[string]*sdkws.PullMsgs, src map[string]*sdkws.PullMsgs) {
+	if len(src) == 0 { return }
+	if *dst == nil { *dst = make(map[string]*sdkws.PullMsgs) }
+	for id, block := range src {
+		if previous := (*dst)[id]; previous != nil {
+			previous.Msgs = append(previous.Msgs, block.Msgs...)
+			previous.IsEnd = previous.IsEnd || block.IsEnd
+		} else { (*dst)[id] = block }
+	}
+}

@@ -106,6 +106,9 @@ func buildOpenAPI(routes gin.RoutesInfo) map[string]any {
 			"403": map[string]any{"description": "无权限"},
 			"500": map[string]any{"description": "服务异常"},
 		}
+		if rt.Path == "/api/admin/v1/official-announcements/withdraw" {
+			op["responses"].(map[string]any)["404"] = map[string]any{"description": "公告不存在"}
+		}
 		if paths[opath] == nil {
 			paths[opath] = map[string]any{}
 		}
@@ -198,6 +201,9 @@ type queryParamSpec struct {
 
 // queryParamSpecs 各接口的精确 query 参数（key = 方法 + OpenAPI 路径；仅列有 query 参数的接口）
 var queryParamSpecs = map[string][]queryParamSpec{
+	"GET /api/admin/v1/official-announcements": {
+		{"beforeId", "integer", false, "上一页返回的 nextBeforeId，首次请求省略或传 0"},
+	},
 	"GET /api/admin/v1/users": {
 		{"page", "integer", false, "页码（默认1）"},
 		{"size", "integer", false, "每页条数（默认20，最大100）"},
@@ -522,14 +528,15 @@ var arrayBodyItems = map[string]string{
 	"POST /api/admin/v1/roles permissions":                   "string",
 	"PUT /api/admin/v1/roles/{id} permissions":               "string",
 	// 模型响应 array 字段（key = "模型名 字段名"；值 "ref:模型名" 表示引用模型）
-	"AdminAccount roleNames": "string",
-	"AdminAccount roleIds":   "string",
-	"AdminRole permissions":  "string",
-	"MeResult permissions":   "string",
-	"AppUserDetail groupIds": "string",
-	"ReportDetail files":     "ref:ReportFile",
-	"ReportDetail notes":     "ref:ReportNote",
-	"SmsStatistics byDate":   "ref:SmsStatPoint",
+	"AdminAccount roleNames":         "string",
+	"AdminAccount roleIds":           "string",
+	"AdminRole permissions":          "string",
+	"MeResult permissions":           "string",
+	"AppUserDetail groupIds":         "string",
+	"ReportDetail files":             "ref:ReportFile",
+	"ReportDetail notes":             "ref:ReportNote",
+	"SmsStatistics byDate":           "ref:SmsStatPoint",
+	"OfficialAnnouncementPage items": "ref:OfficialAnnouncement",
 }
 
 func bodyFromFields(key string, fields []fieldSpec) any {
@@ -563,6 +570,9 @@ func propSchema(prefix string, f fieldSpec) map[string]any {
 	if f.Desc != "" {
 		p["description"] = f.Desc
 	}
+	for key, value := range announcementFieldConstraints[prefix+" "+f.Name] {
+		p[key] = value
+	}
 	if enums, ok := fieldEnums[prefix+" "+f.Name]; ok {
 		p["enum"] = enums
 		if descs, ok2 := fieldEnumDescs[prefix+" "+f.Name]; ok2 && len(descs) == len(enums) {
@@ -592,8 +602,32 @@ func propSchema(prefix string, f fieldSpec) map[string]any {
 	return p
 }
 
+var announcementFieldConstraints = map[string]map[string]any{
+	"POST /api/admin/v1/official-announcements/publish title":          {"minLength": 1, "maxLength": 80},
+	"POST /api/admin/v1/official-announcements/publish body":           {"minLength": 1, "maxLength": 4000},
+	"POST /api/admin/v1/official-announcements/publish reason":         {"minLength": 1, "maxLength": 200},
+	"POST /api/admin/v1/official-announcements/publish idempotencyKey": {"format": "uuid"},
+	"POST /api/admin/v1/official-announcements/publish id":             {"format": "int64", "minimum": 1},
+	"POST /api/admin/v1/official-announcements/withdraw id":            {"format": "int64", "minimum": 1},
+	"POST /api/admin/v1/official-announcements/withdraw reason":        {"minLength": 1, "maxLength": 200},
+	"OfficialAnnouncement id":                                          {"format": "int64", "minimum": 1},
+	"OfficialAnnouncement publishedAt":                                 {"format": "date-time"},
+	"OfficialAnnouncement withdrawnAt":                                 {"format": "date-time", "nullable": true},
+	"OfficialAnnouncementPage nextBeforeId":                            {"format": "int64", "minimum": 0},
+}
+
 // writeBodyFields 各写操作请求体字段（key = 方法 + OpenAPI 路径）
 var writeBodyFields = map[string][]fieldSpec{
+	"POST /api/admin/v1/official-announcements/publish": {
+		{"title", "string", true, "公告标题，1–80 字"},
+		{"body", "string", true, "公告正文，1–4000 字"},
+		{"reason", "string", true, "发布原因，1–200 字"},
+		{"idempotencyKey", "string", true, "同一次发布重试复用 UUID v4"},
+	},
+	"POST /api/admin/v1/official-announcements/withdraw": {
+		{"id", "integer", true, "公告编号"},
+		{"reason", "string", true, "撤回原因，1–200 字"},
+	},
 	"POST /api/admin/v1/auth/login": {
 		{"username", "string", true, "管理员账号"},
 		{"password", "string", true, "登录密码"},
@@ -876,7 +910,7 @@ func tagFor(p string) string {
 	case strings.Contains(p, "/countries"), strings.Contains(p, "/sms"):
 		return "国家短信"
 	case strings.Contains(p, "/app-versions"), strings.Contains(p, "/legal-documents"),
-		strings.Contains(p, "/report-reasons"), strings.Contains(p, "/system-limits"):
+		strings.Contains(p, "/report-reasons"), strings.Contains(p, "/system-limits"), strings.Contains(p, "/official-announcements"):
 		return "APP配置"
 	case strings.Contains(p, "/sensitive-words"), strings.Contains(p, "/moderation"):
 		return "敏感词审核"
@@ -905,6 +939,9 @@ func buildTags() []map[string]any {
 
 // apiDescriptions 接口中文描述（key = 方法 + OpenAPI 路径）
 var apiDescriptions = map[string]string{
+	"GET /api/admin/v1/official-announcements":                   "查询官方公告及撤回状态，按公告编号倒序每页 25 条，需查看公告权限",
+	"POST /api/admin/v1/official-announcements/publish":          "向全体用户发布官方公告，需发布及撤回权限",
+	"POST /api/admin/v1/official-announcements/withdraw":         "撤回官方公告，需发布及撤回权限",
 	"GET /api/admin/v1/health":                                   "后台存活检查",
 	"GET /api/admin/v1/meta":                                     "后台版本、commit、构建时间与功能开关",
 	"POST /api/admin/v1/auth/login":                              "管理员密码登录（启用 MFA 时返回挑战凭证）",
@@ -1027,6 +1064,8 @@ type dataKind struct {
 // responseData 各接口响应 data 结构（key = 方法 + OpenAPI 路径）
 // 未声明的 GET 视为无结构；未声明的写操作默认 {ok}
 var responseData = map[string]dataKind{
+	"GET /api/admin/v1/official-announcements":          {Kind: "ref", Model: "OfficialAnnouncementPage"},
+	"POST /api/admin/v1/official-announcements/publish": {Kind: "props", Props: []fieldSpec{{"id", "integer", true, "新公告编号"}}},
 	// ---- 分页 {items,total,page,pageSize} ----
 	"GET /api/admin/v1/users":                      {Kind: "page", Model: "AppUser"},
 	"GET /api/admin/v1/users/phone-search":         {Kind: "page", Model: "AppUser"},
@@ -1196,6 +1235,17 @@ func okData() map[string]any {
 
 // modelSchemas 业务模型字段定义（key = schema 名），用于 components/schemas
 var modelSchemas = map[string][]fieldSpec{
+	"OfficialAnnouncement": {
+		{"id", "integer", true, "公告编号"},
+		{"title", "string", true, "公告标题"},
+		{"body", "string", true, "公告正文"},
+		{"publishedAt", "string", true, "发布时间"},
+		{"withdrawnAt", "string", true, "撤回时间，未撤回为 null"},
+	},
+	"OfficialAnnouncementPage": {
+		{"items", "array", true, "公告列表"},
+		{"nextBeforeId", "integer", true, "下一页游标，0 表示无更多"},
+	},
 	// ---- 模块 01 管理员与 RBAC ----
 	"AdminAccount": {
 		{"id", "string", false, "管理员 ID"},

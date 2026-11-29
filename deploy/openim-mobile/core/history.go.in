@@ -1,0 +1,124 @@
+package conversation_msg
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/constant"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/db/model_struct"
+	"github.com/openimsdk/openim-sdk-core/v3/pkg/delivery"
+	sdk "github.com/openimsdk/openim-sdk-core/v3/pkg/sdk_params_callback"
+)
+
+// A transferred history page can contain very large intentional gaps. Scan the
+// remaining intervals separately from the visible message cursor, so a page
+// cannot return an older client message ID past an unprocessed gap.
+func (c *Conversation) fillMobileHistory(ctx context.Context, id string, count int, startTime, startSeq int64,
+	isReverse bool, list *[]*model_struct.LocalChatLog, callback *sdk.GetAdvancedHistoryMessageListCallback) (bool, error) {
+	if count <= 0 || !c.LongConnMgr.MobileDeliveryEnabled() || !c.LongConnMgr.IsConnected() {
+		return false, nil
+	}
+	snapshot, err := c.LongConnMgr.MobileDeliverySnapshot(ctx)
+	if err != nil {
+		return true, err
+	}
+	if len(snapshot[id]) == 0 {
+		return false, nil
+	}
+
+	first, last := c.getConversationMinSeq(ctx, id), c.getConversationMaxSeq(ctx, id)
+	if startTime != 0 && startSeq == 0 {
+		anchor, err := c.db.GetLatestValidServerMessage(ctx, id, startTime, isReverse)
+		if err != nil {
+			return true, err
+		}
+		if anchor != nil {
+			startSeq = anchor.Seq
+		}
+	}
+	if startSeq > 0 {
+		if isReverse {
+			first = max(first, startSeq+1)
+		} else {
+			last = min(last, startSeq-1)
+		}
+	}
+	if first > last {
+		callback.IsEnd = len(*list) < count
+		return true, nil
+	}
+	if err := completeMobileHistoryPage(ctx, snapshot.Missing(id, first, last), count, isReverse, list, func(seqs []int64) error {
+		c.fetchAndMergeMissingMessages(ctx, id, seqs, isReverse, count, startTime, list, callback)
+		if callback.ErrCode != 0 {
+			return errors.New(callback.ErrMsg)
+		}
+		return nil
+	}); err != nil {
+		return true, err
+	}
+	callback.IsEnd = len(*list) < count
+	return true, nil
+}
+
+func completeMobileHistoryPage(ctx context.Context, spans []delivery.Range, count int, isReverse bool,
+	list *[]*model_struct.LocalChatLog, fetch func([]int64) error) error {
+	have := make(map[int64]bool, len(*list))
+	for _, row := range *list {
+		have[row.Seq] = true
+	}
+	for len(spans) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var edge int64
+		if len(*list) >= count {
+			for _, row := range *list {
+				if row.Seq > 0 && (edge == 0 || (isReverse && row.Seq > edge) || (!isReverse && row.Seq < edge)) {
+					edge = row.Seq
+				}
+			}
+			if edge == 0 {
+				return nil
+			}
+		}
+		limit := min(count, constant.PullMsgNumForReadDiffusion)
+		batch := make([]int64, 0, limit)
+		for len(spans) > 0 && len(batch) < limit {
+			var seq int64
+			if isReverse {
+				seq = spans[0].First
+				if edge != 0 && seq >= edge {
+					break
+				}
+				spans[0].First++
+				if spans[0].First > spans[0].Last {
+					spans = spans[1:]
+				}
+			} else {
+				i := len(spans) - 1
+				seq = spans[i].Last
+				if edge != 0 && seq <= edge {
+					break
+				}
+				spans[i].Last--
+				if spans[i].Last < spans[i].First {
+					spans = spans[:i]
+				}
+			}
+			if !have[seq] {
+				batch = append(batch, seq)
+			}
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		if !isReverse {
+			slices.Reverse(batch)
+		}
+		if err := fetch(batch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
