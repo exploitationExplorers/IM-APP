@@ -98,12 +98,12 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
     }
 
     private func configureLayout() {
-        view.backgroundColor = .white
+        view.backgroundColor = NativeUITheme.surface
         let titleLabel = NativeUITheme.label("转发给", size: 17, color: .black)
         titleLabel.font = .systemFont(ofSize: 17, weight: .medium)
         titleLabel.accessibilityTraits.insert(.header)
         backButton.setImage(UIImage(systemName: "chevron.left"), for: .normal)
-        backButton.tintColor = .black
+        backButton.tintColor = NativeUITheme.body
         backButton.accessibilityLabel = "返回"
         backButton.addTarget(self, action: #selector(goBack), for: .touchUpInside)
         sendButton.setTitle("传送", for: .normal)
@@ -133,8 +133,8 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
         search.attributedPlaceholder = NSAttributedString(string: "搜索", attributes: [.foregroundColor: hint])
         search.accessibilityLabel = "搜索"
         search.font = .systemFont(ofSize: 16)
-        search.textColor = .black
-        search.backgroundColor = UIColor(hex: 0xf1f3f7)
+        search.textColor = NativeUITheme.body
+        search.backgroundColor = NativeUITheme.field
         search.layer.cornerRadius = 7
         search.clearButtonMode = .whileEditing
         search.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
@@ -174,7 +174,7 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
 
         draftButton.setTitle("上次转发尚未确认，点击重试", for: .normal)
         draftButton.addTarget(self, action: #selector(send), for: .touchUpInside)
-        table.backgroundColor = .white
+        table.backgroundColor = NativeUITheme.surface
         table.separatorStyle = .none
         table.keyboardDismissMode = .onDrag
         table.dataSource = self
@@ -581,10 +581,10 @@ private final class NativeForwardTargetCell: UITableViewCell {
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .white
+        backgroundColor = NativeUITheme.surface
         selectionStyle = .none
         name.font = .systemFont(ofSize: 15)
-        name.textColor = .black
+        name.textColor = NativeUITheme.body
         name.lineBreakMode = .byTruncatingTail
         avatar.contentMode = .scaleAspectFill
         avatar.layer.cornerRadius = 21
@@ -593,7 +593,7 @@ private final class NativeForwardTargetCell: UITableViewCell {
         tagIcon.font = .systemFont(ofSize: 22)
         tagIcon.textColor = NativeUITheme.mineBubble
         tagIcon.textAlignment = .center
-        tagIcon.backgroundColor = UIColor(hex: 0xeaf0ff)
+        tagIcon.backgroundColor = NativeUITheme.field
         tagIcon.layer.cornerRadius = 21
         tagIcon.clipsToBounds = true
         let icon = UIView()

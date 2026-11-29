@@ -418,6 +418,30 @@ class ChatFeaturesTest {
         h.gateway.searchDone(Result.success(ChatSearchPage(listOf(hidden,hidden.copy(id="boundary",seq=10)),1,false)))
         assertEquals(listOf("boundary"),found!!.messages.map { it.id });assertFalse(found!!.end)
     }
+    @Test fun searchReadsServerHistoryAfterTheLocalIndexEnds() {
+        val h=Harness(true)
+        var found:ChatSearchPage?=null
+        h.controller.searchPeerMessages("group",true,"开会",emptyList(),1,40) { found=it.getOrThrow() }
+        h.gateway.searchDone(Result.success(ChatSearchPage(emptyList(),1,true)))
+        val server=ChatMessage("server","明天开会",false,100,seq=20,sender="群主")
+        val noise=ChatMessage("noise","无关内容",false,90,seq=19)
+        val hidden=ChatMessage("hidden","开会",false,50,seq=5)
+        val revoked=ChatMessage("gone","开会",false,80,status=4,seq=18)
+        h.gateway.historyDone(Result.success(HistoryPage(listOf(server,noise,hidden,revoked),true)))
+        assertEquals(listOf("server"),found!!.messages.map { it.id })
+        assertTrue(found!!.end)
+    }
+    @Test fun fullLocalPageIsReturnedBeforeServerHistory() {
+        val h=Harness(true)
+        var first:ChatSearchPage?=null
+        h.controller.searchPeerMessages("group",true,"开会",emptyList(),1,1) { first=it.getOrThrow() }
+        h.gateway.searchDone(Result.success(ChatSearchPage(listOf(ChatMessage("local","开会",false,200,seq=30)),1,true)))
+        assertEquals(listOf("local"),first!!.messages.map { it.id });assertFalse(first!!.end)
+        var second:ChatSearchPage?=null
+        h.controller.searchPeerMessages("group",true,"开会",emptyList(),2,1) { second=it.getOrThrow() }
+        h.gateway.historyDone(Result.success(HistoryPage(listOf(ChatMessage("older","昨天开会",false,100,seq=20)),true)))
+        assertEquals(listOf("older"),second!!.messages.map { it.id });assertTrue(second!!.end)
+    }
     @Test fun reconnectNeverRequestsAnotherLoginAndDoesNotPretendConnected() {
         val h=Harness();var result:Result<Unit>?=null
         h.controller.reconnect { result=it }

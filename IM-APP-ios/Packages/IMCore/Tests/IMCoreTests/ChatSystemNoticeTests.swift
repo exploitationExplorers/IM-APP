@@ -2,6 +2,38 @@ import XCTest
 @testable import IMCore
 
 final class ChatSystemNoticeTests: XCTestCase {
+    func testGroupAnnouncementNoticeSupportsSDKPayloadsAndMissingActor() {
+        let camelCase = #"{"notificationElem":{"detail":"{\"opUser\":{\"nickname\":\"群管理员\"}}"}}"#
+        let pascalCase = #"{"NotificationElem":{"Detail":{"OpUser":{"Nickname":"群主"}}}}"#
+        XCTAssertEqual(ChatSystemNotice.text(for: 1519, serialized: camelCase), "群管理员 修改了群公告")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1519, serialized: pascalCase), "群主 修改了群公告")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1519), "群公告已更新")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1510), "有新成员加入群聊")
+        XCTAssertNil(ChatSystemNotice.text(for: 1502))
+    }
+
+    func testQuitAndKickNoticesNameThePeopleInThePayload() {
+        let quit = #"{"notificationElem":{"detail":"{\"quitUser\":{\"nickname\":\"小明\"}}"}}"#
+        let kick = #"{"NotificationElem":{"Detail":{"OpUser":{"Nickname":"小王","RoleLevel":60},"KickedUserList":[{"Nickname":"小明"},{"Nickname":"小林"}]}}}"#
+        let owner = #"{"content":{"opUser":{"nickname":"小王","userID":"owner"},"group":{"ownerUserID":"owner"},"kickedUserList":[{"nickname":"小明"}]}}"#
+        let system = #"{"content":{"opUser":{"nickname":"系统管理员","userID":"imAdmin"},"kickedUserList":[{"nickname":"小明"}]}}"#
+        XCTAssertEqual(ChatSystemNotice.text(for: 1504, serialized: quit), "小明退出了群聊")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1508, serialized: kick), "管理员小王将小明、小林移出群聊")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1508, serialized: owner), "群主小王将小明移出群聊")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1508, serialized: system), "小明被移出群聊")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1504), "有成员退出了群聊")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1508), "有成员被移出群聊")
+    }
+
+    func testInviteNoticeNamesTheInvitedMembers() {
+        let sdk = #"{"notificationElem":{"detail":"{\"opUser\":{\"nickname\":\"小王\"},\"invitedUserList\":[{\"nickname\":\"小明\"},{\"nickname\":\"小林\"}]}"}}"#
+        let system = #"{"NotificationElem":{"Detail":{"OpUser":{"UserID":"imAdmin","Nickname":"系统管理员"},"InvitedUserList":[{"Nickname":"小明"}]}}}"#
+        let missingNames = #"{"content":{"invitedUserList":[{"userID":"member"}]}}"#
+        XCTAssertEqual(ChatSystemNotice.text(for: 1509, serialized: sdk), "小王邀请小明、小林加入群聊")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1509, serialized: system), "小明受邀加入群聊")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1509, serialized: missingNames), "有新成员受邀加入群聊")
+    }
+
     func testCollapsesOnlyConsecutiveNoticesWithSameMeaning() {
         let first = notice("one", name: "新群名")
         let retry = notice("retry", name: "新群名", pascalCase: true)

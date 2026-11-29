@@ -9,11 +9,30 @@ target 'IMNative' do
   # 内存修复版 core（yike memfix，ee4469a）：:podspec 覆盖下载源指向自维护产物。
   # 回滚：删掉 :podspec => 参数即回到官方 3.8.3-hotfix.15 产物。
   # 外部 podspec 不再重复传版本参数；版本由 podspec 和包装层依赖固定。
-  pod 'OpenIMSDKCore', :podspec => 'podspecs/OpenIMSDKCore.podspec'
+  if ENV['IM_APP_MOBILE_CORE_POD_DIR']
+    pod 'OpenIMSDKCore', :path => ENV.fetch('IM_APP_MOBILE_CORE_POD_DIR')
+  else
+    pod 'OpenIMSDKCore', :podspec => 'podspecs/OpenIMSDKCore.podspec'
+  end
 end
 
 # Match the app deployment floor; recent Xcode rejects older Pod targets.
 post_install do |installer|
+  if ENV['IM_APP_MOBILE_CORE_POD_DIR']
+    installer.aggregate_targets.each do |aggregate|
+      aggregate.user_targets.each do |target|
+        next unless target.name == 'IMNative'
+        target.build_configurations.each do |configuration|
+          # Use the validated local Core for Debug. Other configurations retain their existing gates.
+          next unless configuration.name == 'Debug'
+          settings = configuration.build_settings
+          definitions = Array(settings['GCC_PREPROCESSOR_DEFINITIONS'] || '$(inherited)')
+          settings['GCC_PREPROCESSOR_DEFINITIONS'] = (definitions + ['IM_APP_MOBILE_CORE=1']).uniq
+        end
+      end
+      aggregate.user_project.save
+    end
+  end
   installer.pods_project.targets.each do |target|
     target.build_configurations.each do |configuration|
       deployment_target = configuration.build_settings['IPHONEOS_DEPLOYMENT_TARGET']

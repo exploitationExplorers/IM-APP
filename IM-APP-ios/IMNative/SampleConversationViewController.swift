@@ -59,7 +59,8 @@ final class NativeMessageCell: UICollectionViewCell {
         [avatar, bubble, receipt, sender, selectionCircle].forEach { contentView.addSubview($0) }
         selectionCircle.contentMode = .scaleAspectFit
         selectionCircle.isHidden = true
-        receipt.textColor = NativeChatColor.secondary; sender.textColor = NativeChatColor.secondary
+        receipt.textColor = NativeChatColor.secondary
+        sender.textColor = UIColor { traits in traits.userInterfaceStyle == .dark ? NativeChatColor.secondary.resolvedColor(with: traits) : .black }
         sender.lineBreakMode = .byTruncatingTail
         bubble.addSubview(label)
         bubble.addSubview(mediaView); mediaView.contentMode = .scaleAspectFill; mediaView.clipsToBounds = true
@@ -88,9 +89,11 @@ final class NativeMessageCell: UICollectionViewCell {
 
     @objc private func avatarTapped() { onAvatarTap?() }
     @objc private func quoteTapped() { onQuoteTap?() }
+#if DEBUG
     func configure(_ message: SampleMessage) {
         configure(text: message.text, isMine: message.isMine)
     }
+#endif
 
     func configure(text: String, isMine: Bool, status: String = "", resetResources: Bool = true) {
         cachedDimensions = nil; receiptTime = ""
@@ -150,13 +153,18 @@ final class NativeMessageCell: UICollectionViewCell {
         hasMedia = true; mediaView.isHidden = false
         bubble.backgroundColor = .clear
         if media.kind == 104 { let metadata = VideoMessageMetadata(serialized: message.serialized, duration: media.duration); videoMetadata = metadata; videoPlay.isHidden = false; videoDuration.isHidden = false; videoDuration.text = metadata.durationLabel; mediaView.contentMode = .scaleAspectFit; mediaView.backgroundColor = UIColor(hex: 0x151515) }
-        else { imageMetadata = ImageMessageMetadata(serialized: message.serialized); mediaView.contentMode = .scaleAspectFit; mediaView.backgroundColor = .clear }
+        else { imageMetadata = ImageMessageMetadata(serialized: message.serialized); mediaView.contentMode = .scaleAspectFit; mediaView.backgroundColor = NativeChatColor.field; mediaView.tintColor = NativeChatColor.secondary }
         if preparing || service.mediaIsSending(message) { statusText = ""; mediaSpinner.startAnimating() }
-        let raw = media.thumbnail.isEmpty ? (videoMetadata?.thumbnail ?? media.url) : media.thumbnail
+        let thumbnail = media.thumbnail.isEmpty ? (videoMetadata?.thumbnail ?? media.url) : media.thumbnail
+        let candidates = imageMetadata?.remoteCandidates(media: media, preferThumbnail: true) ?? [thumbnail]
         let local = videoMetadata.flatMap { mine ? service.ownedMediaURL($0.localThumbnail) : nil } ?? service.ownedImageURL(for: message)
         if loadResources {
-            if let url = local { mediaView.loadOwnedLocal(url, remote: [raw] + (media.kind == 102 ? [media.url] : []), policy: service.business.media) }
-            else { mediaView.load(raw, policy: service.business.media, variant: .list, placeholder: "", fallbacks: media.kind == 102 ? [media.url] : []) }
+            if let url = local {
+                mediaView.loadOwnedLocal(url, remote: candidates, policy: service.business.media)
+            } else {
+                mediaView.load(candidates.first ?? "", policy: service.business.media, variant: .list,
+                               placeholder: "", fallbacks: Array(candidates.dropFirst()))
+            }
         }
         messageText = ""
         setNeedsLayout()
@@ -294,6 +302,7 @@ final class NativeMessageCell: UICollectionViewCell {
     }
 }
 
+#if DEBUG
 @MainActor
 final class SampleConversationViewController: UIViewController {
     private let sample: LocalSampleConversation
@@ -494,3 +503,4 @@ final class SampleConversationViewController: UIViewController {
         present(menu, animated: true)
     }
 }
+#endif

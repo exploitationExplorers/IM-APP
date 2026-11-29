@@ -42,17 +42,17 @@ final class NativeAtMentionPanel: UIView, UITableViewDataSource, UITableViewDele
     init(context: NativeBusinessContext, onSelect: @escaping (NativeGroupMember) -> Void, onSelectAll: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.context = context; self.onSelect = onSelect; self.onSelectAll = onSelectAll; self.onClose = onClose
         super.init(frame: .zero)
-        backgroundColor = .white
-        let topLine = UIView(); topLine.backgroundColor = UIColor(hex: 0xe8e8e8); addSubview(topLine); topLine.translatesAutoresizingMaskIntoConstraints = false
-        header.backgroundColor = UIColor(hex: 0xf3f4f7); addSubview(header)
+        backgroundColor = NativeUITheme.surface
+        let topLine = UIView(); topLine.backgroundColor = NativeUITheme.line; addSubview(topLine); topLine.translatesAutoresizingMaskIntoConstraints = false
+        header.backgroundColor = NativeUITheme.field; addSubview(header)
         allButton.setTitle("  所有人", for: .normal); allButton.setTitleColor(UIColor(hex: 0x212121), for: .normal)
         allButton.contentHorizontalAlignment = .left; allButton.addAction(UIAction { [weak self] _ in self?.onSelectAll() }, for: .touchUpInside)
-        closeButton.setTitle("×", for: .normal); closeButton.setTitleColor(UIColor(hex: 0x8a8f9c), for: .normal)
+        closeButton.setTitle("×", for: .normal); closeButton.setTitleColor(NativeUITheme.secondary, for: .normal)
         closeButton.addAction(UIAction { [weak self] _ in self?.onClose() }, for: .touchUpInside)
         [allButton, closeButton].forEach { header.addSubview($0) }
         table.dataSource = self; table.delegate = self; table.separatorInset = UIEdgeInsets(top: 0, left: 76, bottom: 0, right: 0)
         table.register(UITableViewCell.self, forCellReuseIdentifier: "at-member"); table.rowHeight = 56; addSubview(table)
-        emptyLabel.textAlignment = .center; emptyLabel.textColor = UIColor(hex: 0x8a8f9c); emptyLabel.font = .systemFont(ofSize: 13); addSubview(emptyLabel)
+        emptyLabel.textAlignment = .center; emptyLabel.textColor = NativeUITheme.secondary; emptyLabel.font = .systemFont(ofSize: 13); addSubview(emptyLabel)
         NSLayoutConstraint.activate([topLine.topAnchor.constraint(equalTo: topAnchor), topLine.leadingAnchor.constraint(equalTo: leadingAnchor), topLine.trailingAnchor.constraint(equalTo: trailingAnchor), topLine.heightAnchor.constraint(equalToConstant: 1)])
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
@@ -169,12 +169,12 @@ final class NativeAtActionSheet: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = UIColor.black.withAlphaComponent(0.45)
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(close)))
-        let card = UIView(); card.backgroundColor = .white; card.layer.cornerRadius = 12; card.clipsToBounds = true; view.addSubview(card)
+        let card = UIView(); card.backgroundColor = NativeUITheme.surface; card.layer.cornerRadius = 12; card.clipsToBounds = true; view.addSubview(card)
         let mention = UIButton(type: .system); mention.setTitle("@TA", for: .normal); mention.setTitleColor(UIColor(hex: 0x0a2fc2), for: .normal)
         mention.titleLabel?.font = .systemFont(ofSize: 16); mention.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) { self?.onMention() } }, for: .touchUpInside)
         let cancel = UIButton(type: .system); cancel.setTitle("取消", for: .normal); cancel.setTitleColor(UIColor(hex: 0x0a2fc2), for: .normal)
         cancel.titleLabel?.font = .systemFont(ofSize: 16); cancel.addTarget(self, action: #selector(close), for: .touchUpInside)
-        let line = UIView(); line.backgroundColor = UIColor(hex: 0xf0f1f4)
+        let line = UIView(); line.backgroundColor = NativeUITheme.line
         [mention, line, cancel].forEach { card.addSubview($0) }
         card.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -227,7 +227,7 @@ final class NativeMergedMessagesController: NativeBusinessListController {
         if item.contentType == 107 { push(NativeMergedMessagesController(service: service, source: item, depth: depth + 1)); return }
         if item.contentType == 108, let data = item.serialized.data(using: .utf8), let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let card = root["cardElem"] as? [String: Any] ?? root["CardElem"] as? [String: Any], let id = (card["userID"] ?? card["UserID"]) as? String { push(NativeContactController(service: service, userID: GroupVisibility.businessUserID(id), isFriend: false)); return }
         guard let media = item.media else { UIPasteboard.general.string = item.text; return }
-        if media.kind == 102 { push(NativeImagePreviewController(url: media.url, policy: context.media, allImages: loaded.compactMap { $0.media?.kind == 102 ? $0.media?.url : nil })) }
+        if media.kind == 102 { push(NativeImagePreviewController(message: item, policy: context.media, gallery: loaded)) }
         else if let page = NativeAttachmentPreview.make(media: media, policy: context.media) { push(page) }
     }
 }
@@ -243,10 +243,10 @@ final class NativeEmojiPanel: UIView, UICollectionViewDataSource, UICollectionVi
     init(context: NativeBusinessContext, onEmoji: @escaping (String) -> Void, onSticker: @escaping (NativeSticker) -> Void, onAdd: @escaping () -> Void, onDelete: @escaping (NativeSticker) -> Void, onClose: @escaping () -> Void) {
         self.context = context; self.onEmoji = onEmoji; self.onSticker = onSticker; self.onAdd = onAdd; self.onDelete = onDelete
         let layout = UICollectionViewFlowLayout(); layout.minimumLineSpacing = 4; layout.minimumInteritemSpacing = 4; collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        super.init(frame: .zero); backgroundColor = .white; layer.cornerRadius = 10; clipsToBounds = true
+        super.init(frame: .zero); backgroundColor = NativeUITheme.surface; layer.cornerRadius = 10; clipsToBounds = true
         [emoji, favorite, close, collection, errorLabel].forEach { addSubview($0) }; emoji.setTitle("☺", for: .normal); favorite.setTitle("❤", for: .normal); close.setTitle("×", for: .normal)
         emoji.addAction(UIAction { [weak self] _ in self?.select(0) }, for: .touchUpInside); favorite.addAction(UIAction { [weak self] _ in self?.select(1) }, for: .touchUpInside); close.addAction(UIAction { _ in onClose() }, for: .touchUpInside)
-        collection.backgroundColor = .white; collection.dataSource = self; collection.delegate = self; collection.register(NativeEmojiCell.self, forCellWithReuseIdentifier: "emoji-panel-cell")
+        collection.backgroundColor = NativeUITheme.surface; collection.dataSource = self; collection.delegate = self; collection.register(NativeEmojiCell.self, forCellWithReuseIdentifier: "emoji-panel-cell")
         errorLabel.numberOfLines = 2; errorLabel.textAlignment = .center; errorLabel.font = .systemFont(ofSize: 12); errorLabel.textColor = .systemRed; select(0)
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
@@ -260,7 +260,7 @@ final class NativeEmojiPanel: UIView, UICollectionViewDataSource, UICollectionVi
         task?.cancel(); let id = UUID(); operation = id
         task = Task { [weak self] in guard let self = self else { return }; defer { if operation == id { task = nil } }; do { let values: [NativeSticker] = try await context.request("stickers", query: [URLQueryItem(name: "page", value: "1"), URLQueryItem(name: "size", value: "100")]); try Task.checkCancellation(); guard operation == id else { return }; stickers = values; errorLabel.text = nil; collection.reloadData() } catch { if !Task.isCancelled, operation == id { errorLabel.text = "表情加载失败，请重新切换标签重试。" } } }
     }
-    private func select(_ index: Int) { tab = index; emoji.backgroundColor = index == 0 ? UIColor(hex: 0xf3f4f7) : .clear; favorite.backgroundColor = index == 1 ? UIColor(hex: 0xf3f4f7) : .clear; errorLabel.text = nil; collection.reloadData(); collection.collectionViewLayout.invalidateLayout(); if index == 1, !isHidden { reloadStickers() } }
+    private func select(_ index: Int) { tab = index; emoji.backgroundColor = index == 0 ? NativeUITheme.field : .clear; favorite.backgroundColor = index == 1 ? NativeUITheme.field : .clear; errorLabel.text = nil; collection.reloadData(); collection.collectionViewLayout.invalidateLayout(); if index == 1, !isHidden { reloadStickers() } }
     override func layoutSubviews() { super.layoutSubviews(); let r = bounds.width / 750; emoji.frame = CGRect(x: 20 * r, y: 18 * r, width: 52 * r, height: 52 * r); favorite.frame = CGRect(x: 88 * r, y: 18 * r, width: 52 * r, height: 52 * r); close.frame = CGRect(x: bounds.width - 62 * r, y: 23 * r, width: 42 * r, height: 42 * r); for button in [emoji, favorite, close] { button.titleLabel?.font = .systemFont(ofSize: 34 * r); button.setTitleColor(UIColor(hex: 0x666666), for: .normal); button.layer.cornerRadius = 14 * r }; collection.frame = CGRect(x: 12 * r, y: 94 * r, width: bounds.width - 24 * r, height: bounds.height - 106 * r); errorLabel.frame = CGRect(x: 20, y: bounds.height - 36, width: bounds.width - 40, height: 32) }
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { tab == 0 ? emojis.count : stickers.count + 1 }
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize { let edge = tab == 0 ? (collection.bounds.width - 28) / 8 : (collection.bounds.width - 36) / 4; return CGSize(width: edge, height: edge) }
@@ -278,7 +278,7 @@ private final class NativeEmojiCell: UICollectionViewCell {
     private let label = UILabel(); private let image = NativeRemoteImageView(); private let remove = UIButton(type: .system); private var onDelete: (() -> Void)?
     override init(frame: CGRect) { super.init(frame: frame); [image, label, remove].forEach { contentView.addSubview($0) }; label.textAlignment = .center; image.contentMode = .scaleAspectFit; remove.setTitle("×", for: .normal); remove.setTitleColor(.white, for: .normal); remove.backgroundColor = UIColor.black.withAlphaComponent(0.5); remove.addTarget(self, action: #selector(deleteTapped), for: .touchUpInside); contentView.clipsToBounds = true }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    func configure(text: String, sticker: NativeSticker?, policy: MediaURLPolicy, onDelete: (() -> Void)?) { label.text = text; label.isHidden = sticker != nil; image.isHidden = sticker == nil; self.onDelete = onDelete; remove.isHidden = onDelete == nil; if let sticker = sticker { image.load(sticker.url, policy: policy, variant: .list, placeholder: "") } else { image.cancel() }; contentView.backgroundColor = sticker == nil ? .clear : UIColor(hex: 0xf5f6f8) }
+    func configure(text: String, sticker: NativeSticker?, policy: MediaURLPolicy, onDelete: (() -> Void)?) { label.text = text; label.isHidden = sticker != nil; image.isHidden = sticker == nil; self.onDelete = onDelete; remove.isHidden = onDelete == nil; if let sticker = sticker { image.load(sticker.url, policy: policy, variant: .list, placeholder: "") } else { image.cancel() }; contentView.backgroundColor = sticker == nil ? .clear : NativeUITheme.page }
     override func layoutSubviews() { super.layoutSubviews(); label.frame = contentView.bounds; label.font = .systemFont(ofSize: min(28, bounds.width * 0.58)); image.frame = contentView.bounds.insetBy(dx: 4, dy: 4); remove.frame = CGRect(x: bounds.width - 24, y: 2, width: 22, height: 22); remove.layer.cornerRadius = 11; contentView.layer.cornerRadius = 6 }
     @objc private func deleteTapped() { onDelete?() }
     override func prepareForReuse() { super.prepareForReuse(); image.cancel(); onDelete = nil }

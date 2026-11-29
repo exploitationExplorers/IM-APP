@@ -28,7 +28,16 @@ struct NativeContact: Decodable {
     let id: String; let publicId: String?; let nickname: String; let avatar: String
     let commonGroups: [NativeGroup]?
     let remark: String?; let isBlocked: Bool?; let tags: [NativeTag]?; let friendSince: String?; let lastSeenAt: String?; let bio: String?
+    let friendSource: String?
     var displayName: String { (remark?.isEmpty == false ? remark : nil) ?? nickname }
+    var friendSourceLabel: String {
+        switch friendSource {
+        case "public_id": return "通过搜索聊天号添加"
+        case "user_qrcode": return "通过扫描二维码添加"
+        case "group": return "通过群聊添加"
+        default: return "暂无来源记录"
+        }
+    }
 }
 struct NativeFriendRequest: Decodable { let id: String; let fromUser: NativeContact; let message: String; let status: String; let createdAt: String }
 struct NativeFriendRequests: Decodable {
@@ -192,7 +201,8 @@ final class NativeBusinessContext {
             // before asking for an IM token so a network outage is distinct from a server rejection.
             try await refreshSession()
         }
-        let body: [String: JSONValue] = ["platformId": .number(1)]
+        var body: [String: JSONValue] = ["platformId": .number(1)]
+        if NativeOpenIMBridge.supportsMobileDelivery() { body["mobileDelivery"] = .bool(true) }
         func requestToken() async throws -> IMToken {
             try await request("im/token", method: "POST", body: body)
         }

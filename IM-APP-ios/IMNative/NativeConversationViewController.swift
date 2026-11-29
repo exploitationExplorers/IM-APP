@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import AVKit
 import AudioToolbox
 import ImageIO
+import CryptoKit
 
 private final class NativeComposerActionButton: UIButton {
     private let iconBox = UIView()
@@ -14,7 +15,7 @@ private final class NativeComposerActionButton: UIButton {
         super.init(frame: .zero)
         accessibilityLabel = title; isAccessibilityElement = true
         iconBox.backgroundColor = NativeChatColor.surface; iconBox.isUserInteractionEnabled = false
-        iconView.image = NativeUITheme.image(icon); iconView.contentMode = .scaleAspectFit
+        iconView.image = NativeUITheme.templateImage(icon); iconView.tintColor = NativeChatColor.body; iconView.contentMode = .scaleAspectFit
         caption.text = title; caption.textColor = NativeChatColor.secondary; caption.textAlignment = .center
         addSubview(iconBox); iconBox.addSubview(iconView); addSubview(caption)
     }
@@ -40,6 +41,15 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     private let heading = UILabel()
     private let more = UIButton(type: .system)
     private let notice = UILabel()
+    private let announcementBar = UIView()
+    private let announcementTopLine = UIView()
+    private let announcementSeparator = UIView()
+    private let announcementIcon = UIImageView()
+    private let announcementButton = UIButton(type: .custom)
+    private let dismissAnnouncement = UIButton(type: .custom)
+    private var groupDetails: NativeGroup?
+    private var lastAnnouncementNotice: (id: String, timestamp: Int64)?
+    private var announcementRevision: Data?
     private let pinTitle = UILabel()
     private let pinLine = UIView()
     private let dismissPin = UIButton(type: .system)
@@ -112,6 +122,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     private var mentionPanel: NativeAtMentionPanel!; private var mentionVisible = false
     private var atMentionStart = -1; private var mentionKeyword = ""; private var mentionGroup: NativeGroup?
     private var readTask: Task<Void, Never>?
+    private let focusUsesLocalBoundary: Bool
     private let focusID: String?; private var focusPending: Bool; private var focusedInitially = false
     private var mentionDraft: [NativeGroupMember] = []; private var mentionAll = false
     private var multiSelecting = false; private var selectedIDs = Set<String>()
@@ -124,7 +135,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
             else { actionProgress.show(in: self) }
         }
     }
-    private var roleTask: Task<Void, Never>?
+    private var groupDetailsTask: Task<Void, Never>?
     private let actionProgress = NativeActionProgress()
     private let detailsProgress = NativeActionProgress()
     private var detailsTask: Task<Void, Never>?
@@ -138,8 +149,8 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     private var attachmentPreviews: [UUID: ChatTextItem] = [:]
     private var pendingAttachments: [PendingAttachment] = []; private var pendingMediaIDs = Set<UUID>(); private let pendingMediaButton = UIButton(type: .system)
 
-    init(service: NativeIMService, conversation: NativeConversation, focusID: String? = nil) {
-        self.service = service; self.conversation = conversation; self.focusID = focusID; focusPending = focusID != nil
+    init(service: NativeIMService, conversation: NativeConversation, focusID: String? = nil, focusUsesLocalBoundary: Bool = false) {
+        self.service = service; self.conversation = conversation; self.focusID = focusID; self.focusUsesLocalBoundary = focusUsesLocalBoundary; focusPending = focusID != nil
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
@@ -153,7 +164,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         if pinRemovalTask != nil { pinRemovalProgress.show(in: self, text: "取消置顶中…") }
         service.beginHistoryPresentation(conversation, allowsPreview: focusID == nil)
         render()
-        if conversation.type == 3, !service.isRoomDismissed(conversation) { roleTask?.cancel(); roleTask = Task { [weak self] in guard let self = self else { return }; do { let id = try await self.service.businessPeerID(self.conversation); let group: NativeGroup = try await self.service.business.request("groups/detail", query: [URLQueryItem(name: "groupId", value: id)]); try Task.checkCancellation(); self.canManageGroup = group.canManage || group.ownerId == self.service.business.userID } catch { if !Task.isCancelled { self.canManageGroup = false } } } }
+        if groupDetailsTask == nil { refreshGroupDetails() }
         if let focusID = focusID, !focusedInitially {
             focusedInitially = true; cursor = focusID
             startFocusedHistoryRead(focusID)
@@ -166,11 +177,67 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         service.endHistoryPresentation(conversation)
         if let observer = observer { service.removeObserver(observer) }
         observer = nil; mediaPrefetch.stop(); loadOperation = nil; loading = false; refresh.endRefreshing()
-        emojiPanel?.setVisible(false); historyTask?.cancel(); historyTask = nil; roleTask?.cancel(); actionTask?.cancel()
+        emojiPanel?.setVisible(false); historyTask?.cancel(); historyTask = nil; groupDetailsTask?.cancel(); groupDetailsTask = nil; actionTask?.cancel()
         stopVoiceAudio(); readTask?.cancel(); readTask = nil
         actionProgress.hide(); detailsProgress.hide(); pinRemovalProgress.hide()
         detailsTask?.cancel()
         detailsTask = nil
+    }
+
+    private func refreshGroupDetails() {
+        guard conversation.type == 3, service.isActive, !service.isRoomDismissed(conversation) else { return }
+        groupDetailsTask?.cancel()
+        groupDetailsTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { groupDetailsTask = nil } }
+            do {
+                let id = try await service.businessPeerID(conversation)
+                let group: NativeGroup = try await service.business.request("groups/detail", query: [URLQueryItem(name: "groupId", value: id)])
+                try Task.checkCancellation()
+                guard service.isActive else { return }
+                canManageGroup = group.canManage || group.ownerId == service.business.userID
+                groupDetails = group
+                let content = announcementContent
+                announcementRevision = content.isEmpty ? nil : (try? JSONEncoder().encode(content)).map { Data(SHA256.hash(data: $0)) }
+                updateAnnouncementBanner()
+            } catch {
+                if !Task.isCancelled { canManageGroup = false }
+            }
+        }
+    }
+
+    private var announcementDismissalKey: String {
+        "native.groupAnnouncement.dismissed.\(service.imUserID).\(conversation.id)"
+    }
+
+    private var announcementContent: [String] {
+        guard let groupDetails else { return [] }
+        let text = (groupDetails.announcement ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let images = (groupDetails.announcementImages ?? []).filter { !$0.isEmpty }
+        return text.isEmpty && images.isEmpty ? [] : [text] + images
+    }
+
+    private func updateAnnouncementBanner() {
+        let content = announcementContent
+        let hidden = announcementRevision == nil || service.isRoomDismissed(conversation)
+            || UserDefaults.standard.data(forKey: announcementDismissalKey) == announcementRevision
+        [announcementBar, announcementTopLine, announcementIcon, announcementButton, dismissAnnouncement, announcementSeparator].forEach { $0.isHidden = hidden }
+        if !hidden {
+            let text = content[0].isEmpty ? "[图片]" : content[0]
+            announcementButton.setTitle(text, for: .normal)
+            announcementButton.accessibilityLabel = "群公告，\(text)"
+        }
+        view.setNeedsLayout()
+    }
+
+    @objc private func openAnnouncementList() {
+        guard service.isActive, let groupDetails else { return }
+        navigationController?.pushViewController(NativeAnnouncementsController(service: service, group: groupDetails), animated: true)
+    }
+
+    @objc private func hideAnnouncementBanner() {
+        UserDefaults.standard.set(announcementRevision, forKey: announcementDismissalKey)
+        updateAnnouncementBanner()
     }
 
     @objc private func pauseMediaPrefetch() { mediaPrefetch.stop() }
@@ -208,7 +275,35 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         installHistoryStatus()
         latest.setTitle("↓ 最新", for: .normal); latest.backgroundColor = NativeChatColor.surface; latest.setTitleColor(NativeChatColor.accent, for: .normal); latest.layer.cornerRadius = 18; latest.layer.shadowOpacity = 0.1; latest.layer.shadowRadius = 6; latest.isHidden = true; latest.addTarget(self, action: #selector(returnLatest), for: .touchUpInside); view.addSubview(latest)
         header.backgroundColor = NativeChatColor.surface
-        [back, heading, more, notice, pinTitle, pinLine, dismissPin].forEach { header.addSubview($0) }
+        [back, heading, more, notice, pinTitle, pinLine, dismissPin, announcementBar, announcementTopLine, announcementIcon, announcementButton, dismissAnnouncement, announcementSeparator].forEach { header.addSubview($0) }
+        announcementBar.backgroundColor = NativeChatColor.surface
+        let announcementLine = UIColor { traits in UIColor(hex: traits.userInterfaceStyle == .dark ? 0x2e3240 : 0xececec) }
+        announcementTopLine.backgroundColor = announcementLine
+        announcementSeparator.backgroundColor = announcementLine
+        announcementTopLine.isUserInteractionEnabled = false
+        announcementSeparator.isUserInteractionEnabled = false
+        announcementIcon.image = NativeUITheme.image("uni_icon_megaphone")
+            ?? UIImage(systemName: "megaphone.fill")?.withTintColor(UIColor(hex: 0x2979FF), renderingMode: .alwaysOriginal)
+        announcementIcon.contentMode = .scaleAspectFit
+        announcementIcon.isUserInteractionEnabled = false
+        announcementButton.setTitleColor(NativeChatColor.body, for: .normal)
+        announcementButton.setTitleColor(NativeChatColor.body, for: .highlighted)
+        announcementButton.tintColor = NativeChatColor.body
+        announcementButton.contentHorizontalAlignment = .leading
+        announcementButton.backgroundColor = .clear
+        announcementButton.contentEdgeInsets = .zero
+        announcementButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        announcementButton.titleLabel?.numberOfLines = 1
+        announcementButton.addTarget(self, action: #selector(openAnnouncementList), for: .touchUpInside)
+        dismissAnnouncement.backgroundColor = .clear
+        dismissAnnouncement.tintColor = NativeChatColor.accent
+        dismissAnnouncement.contentEdgeInsets = .zero
+        dismissAnnouncement.setTitle("不再提示", for: .normal)
+        dismissAnnouncement.setTitleColor(NativeChatColor.accent, for: .normal)
+        dismissAnnouncement.setTitleColor(NativeChatColor.accent, for: .highlighted)
+        dismissAnnouncement.accessibilityLabel = "不再提示"
+        dismissAnnouncement.addTarget(self, action: #selector(hideAnnouncementBanner), for: .touchUpInside)
+        [announcementBar, announcementTopLine, announcementIcon, announcementButton, dismissAnnouncement, announcementSeparator].forEach { $0.isHidden = true }
         pinTitle.textColor = NativeChatColor.accent; pinLine.backgroundColor = NativeChatColor.accent
         dismissPin.setTitle("×", for: .normal)
         dismissPin.setTitleColor(NativeChatColor.secondary, for: .normal)
@@ -295,19 +390,36 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let attachmentRows = (attachmentButtons.count + 3) / 4
         let attachmentHeight = CGFloat(24 + attachmentRows * 144 + max(0, attachmentRows - 1) * 28 + 32)
         let panelHeight: CGFloat = hasVoice ? 180 : mentionVisible ? 108 : emojiVisible ? 650 : attachmentsVisible ? 108 + attachmentHeight : 108
-        headerHeight.constant = top + r(110) + (notice.isHidden ? 0 : r(showingPin ? 100 : 72)); composerHeight.constant = composer.isHidden ? 0 : r(panelHeight) + quoteOffset + draftOffset + mentionOffset
+        let announcementHeight: CGFloat = announcementButton.isHidden ? 0 : r(72)
+        let noticeTop = top + announcementHeight
+        headerHeight.constant = noticeTop + r(110) + (notice.isHidden ? 0 : r(showingPin ? 100 : 72)); composerHeight.constant = composer.isHidden ? 0 : r(panelHeight) + quoteOffset + draftOffset + mentionOffset
         // keyboardLayoutGuide 停在安全区上缘，底部延续输入面板颜色。
         view.backgroundColor = attachmentsVisible && !hasVoice ? attachmentPanel.backgroundColor : composer.backgroundColor
         back.frame = CGRect(x: r(26), y: top + r(29), width: r(52), height: r(52)); back.titleLabel?.font = .systemFont(ofSize: r(52))
         heading.frame = CGRect(x: r(78), y: top + r(28), width: width - r(156), height: r(54)); heading.font = .systemFont(ofSize: r(34), weight: .bold)
         more.frame = CGRect(x: width - r(78), y: top + r(29), width: r(52), height: r(52)); more.titleLabel?.font = .systemFont(ofSize: r(42))
+        let barY = top + r(110)
+        let hairline = 1 / max(view.traitCollection.displayScale, 1)
+        announcementBar.frame = CGRect(x: 0, y: barY, width: width, height: announcementHeight)
+        announcementTopLine.frame = CGRect(x: 0, y: barY, width: width, height: hairline)
+        announcementSeparator.frame = CGRect(x: 0, y: barY + max(0, announcementHeight - hairline), width: width, height: hairline)
+        let iconSide = r(36)
+        announcementIcon.frame = CGRect(x: r(24), y: barY + max(0, (announcementHeight - iconSide) / 2), width: iconSide, height: iconSide)
+        let dismissFont = UIFont.systemFont(ofSize: r(26))
+        dismissAnnouncement.titleLabel?.font = dismissFont
+        let dismissWidth = announcementHeight == 0 ? 0 : ceil(("不再提示" as NSString).size(withAttributes: [.font: dismissFont]).width)
+        dismissAnnouncement.frame = CGRect(x: width - r(24) - dismissWidth, y: barY, width: dismissWidth, height: announcementHeight)
+        let textX = r(24) + iconSide + r(16)
+        announcementButton.frame = CGRect(x: textX, y: barY, width: max(0, dismissAnnouncement.frame.minX - r(16) - textX), height: announcementHeight)
+        announcementButton.titleLabel?.font = .systemFont(ofSize: r(26))
+        announcementButton.titleLabel?.lineBreakMode = .byTruncatingTail
         if showingPin {
-            pinLine.frame = CGRect(x: r(32), y: top + r(128), width: r(6), height: r(64))
-            pinTitle.frame = CGRect(x: r(58), y: top + r(120), width: width - r(142), height: r(34)); pinTitle.font = .systemFont(ofSize: r(24))
-            notice.frame = CGRect(x: r(58), y: top + r(154), width: width - r(142), height: r(40)); notice.font = .systemFont(ofSize: r(26)); notice.textAlignment = .left; notice.numberOfLines = 1; notice.backgroundColor = NativeChatColor.surface
-            dismissPin.frame = CGRect(x: width - r(84), y: top + r(116), width: r(72), height: r(88)); dismissPin.titleLabel?.font = .systemFont(ofSize: r(36))
+            pinLine.frame = CGRect(x: r(32), y: noticeTop + r(128), width: r(6), height: r(64))
+            pinTitle.frame = CGRect(x: r(58), y: noticeTop + r(120), width: width - r(142), height: r(34)); pinTitle.font = .systemFont(ofSize: r(24))
+            notice.frame = CGRect(x: r(58), y: noticeTop + r(154), width: width - r(142), height: r(40)); notice.font = .systemFont(ofSize: r(26)); notice.textAlignment = .left; notice.numberOfLines = 1; notice.backgroundColor = NativeChatColor.surface
+            dismissPin.frame = CGRect(x: width - r(84), y: noticeTop + r(116), width: r(72), height: r(88)); dismissPin.titleLabel?.font = .systemFont(ofSize: r(36))
         } else {
-            notice.frame = CGRect(x: r(12), y: top + r(110), width: width - r(24), height: r(72)); notice.font = .systemFont(ofSize: r(24)); notice.textAlignment = .center; notice.numberOfLines = 2; notice.backgroundColor = NativeChatColor.field
+            notice.frame = CGRect(x: r(12), y: noticeTop + r(110), width: width - r(24), height: r(72)); notice.font = .systemFont(ofSize: r(24)); notice.textAlignment = .center; notice.numberOfLines = 2; notice.backgroundColor = NativeChatColor.field
         }
         let inputY = quoteOffset + draftOffset + mentionOffset
         mic.frame = CGRect(x: r(20), y: inputY + r(22), width: r(64), height: r(64)); mic.imageEdgeInsets = UIEdgeInsets(top: r(10), left: r(10), bottom: r(10), right: r(10))
@@ -358,6 +470,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let dismissed = service.isRoomDismissed(conversation)
         if dismissed && !composer.isHidden { input.resignFirstResponder() }
         composer.isHidden = dismissed
+        if dismissed && !announcementButton.isHidden { updateAnnouncementBanner() }
         let pin = service.pinnedMessage(in: conversation)
         let isRemovingPin = pendingPinRemoval.map { pin?.isSamePin(as: $0) == true } ?? false
         showingPin = restriction == nil && pin != nil && !isRemovingPin
@@ -369,6 +482,12 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         if multiSelecting { heading.text = "已选 \(selectedIDs.count) 条"; more.setTitle("转发", for: .normal) } else { heading.text = service.roomTitle(conversation); more.setTitle("⋯", for: .normal) }
         input.isEnabled = !submitting && service.canSend(to: conversation); send.isEnabled = !submitting && service.canSend(to: conversation)
         let stored = service.visibleMessages(conversation.id)
+        if let newest = stored.last(where: { $0.contentType == ChatSystemNotice.groupAnnouncementType && $0.status != 4 }),
+           lastAnnouncementNotice.map({ newest.id != $0.id && newest.timestamp >= $0.timestamp }) ?? true {
+            let firstNotice = lastAnnouncementNotice == nil
+            lastAnnouncementNotice = (newest.id, newest.timestamp)
+            if !firstNotice || groupDetailsTask == nil { refreshGroupDetails() }
+        }
         if observer != nil { mediaPrefetch.update(items: stored, service: service, scope: conversation.type == 3 ? .group : .direct) }
         let storedMedia = Set(stored.filter { $0.senderID == service.imUserID }.compactMap { $0.media?.localPath }.filter { !$0.isEmpty })
         let previews = attachmentPreviews.values.filter { $0.media?.localPath.isEmpty != false || !storedMedia.contains($0.media?.localPath ?? "") }
@@ -560,7 +679,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
             guard let self else { return }
             defer { if historyReadID == request { historyTask = nil } }
             if let id {
-                do { try await service.focusMessage(id, in: conversation) }
+                do { try await service.focusMessage(id, in: conversation, useLocalBoundary: focusUsesLocalBoundary) }
                 catch {
                     guard !Task.isCancelled, historyReadID == request else { return }
                     initialHistoryError = true
@@ -814,14 +933,8 @@ final class NativeConversationViewController: UIViewController, UICollectionView
             if messages.contains(where: { MessageMenuCapabilities(contentType: $0.contentType, status: $0.status).canRecall(isMine: $0.senderID == service.imUserID, canManageSender: canManageGroup) }) { actions.append(NativeMenuItem(title: "撤回", destructive: true, action: { [weak self] in self?.recallMessages(messages) })) }
             showAnchoredNativeMenu(anchor: more, items: actions); return
         }
-        let current = service.conversations.first { $0.id == conversation.id } ?? conversation
-        showAnchoredNativeMenu(anchor: more, items: [
-            NativeMenuItem(title: "聊天资料", action: { [weak self] in self?.openDetails() })
-            ,NativeMenuItem(title: "查找聊天记录", action: { [weak self] in guard let self = self else { return }; self.navigationController?.pushViewController(NativeSearchController(service: self.service, conversation: self.conversation), animated: true) })
-            ,NativeMenuItem(title: current.pinned ? "取消置顶" : "置顶聊天", action: { [weak self] in guard let self = self else { return }; self.runAction { try await self.service.setPinned(!current.pinned, conversation: current) } })
-            ,NativeMenuItem(title: current.muted ? "取消免打扰" : "消息免打扰", action: { [weak self] in guard let self = self else { return }; self.runAction { try await self.service.setMuted(!current.muted, conversation: current) } })
-            ,NativeMenuItem(title: "清空聊天记录", destructive: true, action: { [weak self] in self?.confirmClear() })
-        ])
+        // 与 uni-app 手机端一致：右上角直接进入聊天资料，置顶和查找记录在资料页里。
+        openDetails()
     }
     private struct MessageMenuAuthority {
         let groupID: String
@@ -1318,8 +1431,11 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         }
         guard let media = item.media else { return }
         if media.kind == 102 {
-            if let local = service.ownedImageURL(for: item) { navigationController?.pushViewController(NativeImagePreviewController(ownedLocal: local, policy: service.business.media, remote: media.url), animated: true) }
-            else { navigationController?.pushViewController(NativeImagePreviewController(url: media.url, policy: service.business.media, allImages: service.visibleMessages(conversation.id).compactMap { $0.media?.kind == 102 && $0.status != 4 ? $0.media?.url : nil }.filter { !$0.isEmpty }), animated: true) }; return
+            let page = NativeImagePreviewController(message: item, policy: service.business.media,
+                                                    gallery: service.visibleMessages(conversation.id),
+                                                    ownedLocal: service.ownedImageURL(for: item))
+            navigationController?.pushViewController(page, animated: true)
+            return
         }
         guard let page = NativeAttachmentPreview.make(media: media, policy: service.business.media,
                                                       ownedLocal: service.ownedMediaURL(for: item),
@@ -1345,6 +1461,10 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     }
     @objc private func openDetails() {
         guard !multiSelecting, detailsTask == nil, actionTask == nil else { return }
+        if service.networkUnavailable {
+            openLocalDetails()
+            return
+        }
         detailsProgress.show(in: self, text: "正在读取聊天详情…")
         detailsTask = Task { [weak self] in
             guard let self = self else { return }
@@ -1359,13 +1479,23 @@ final class NativeConversationViewController: UIViewController, UICollectionView
                                                  opensDissolved: self.service.isRoomDismissed(self.conversation),
                                                  conversation: self.conversation)
                 } else {
-                    page = NativeContactController(service: self.service, userID: id, isFriend: true)
+                    page = NativeContactController(service: self.service, userID: id, isFriend: true, conversation: self.conversation)
                 }
                 self.navigationController?.pushViewController(page, animated: true)
+            } catch let error as APIError where error == .transport || error == .timedOut {
+                if !Task.isCancelled { self.openLocalDetails() }
             } catch {
                 if !Task.isCancelled { self.showNativeNotice(error.localizedDescription) }
             }
         }
+    }
+    private func openLocalDetails() {
+        guard service.isActive, navigationController?.topViewController === self else { return }
+        let page = NativeBusinessListController(title: "聊天资料", context: service.business)
+        page.setRows([[NativeBusinessRow(title: "搜索聊天记录", action: { [weak page, service, conversation] in
+            page?.push(NativeSearchController(service: service, conversation: conversation))
+        })]])
+        navigationController?.pushViewController(page, animated: true)
     }
     private func confirmClear() { let alert = UIAlertController(title: "清除聊天记录", message: "聊天记录将从你的所有设备中删除，不影响其他人。", preferredStyle: .alert); alert.addAction(UIAlertAction(title: "取消", style: .cancel)); alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in guard let self = self else { return }; Task { do { try await self.service.clearHistory(self.conversation); self.cursor = ""; self.isEnd = true; self.render() } catch { self.showNativeNotice(error.localizedDescription) } } }); present(alert, animated: true) }
 }

@@ -70,18 +70,18 @@ class BusinessController(
         generation++;job?.cancel();mutable.value=BusinessState(stack=listOf(BusinessRoute(page)));refresh()
     }
     fun open(page:String,id:String="",context:String="",seed:JsonObject=JsonObject()) {
-        generation++;job?.cancel();mutable.value=BusinessState(stack=mutable.value.stack+BusinessRoute(page,id,context),detail=seed.deepCopy(),keyword=if(page=="groups")"owner" else "");refresh()
+        generation++;job?.cancel();mutable.value=BusinessState(stack=mutable.value.stack+BusinessRoute(page,id,context),detail=seed.deepCopy(),keyword="");refresh()
     }
     fun back():Boolean {
         if(!mutable.value.subpage) return false
         if(mutable.value.route.page=="reset-password")verifiedOldPassword=null
         val stack=mutable.value.stack.dropLast(1)
-        generation++;job?.cancel();mutable.value=BusinessState(stack=stack,keyword=if(stack.last().page=="groups")"owner" else "");refresh();return true
+        generation++;job?.cancel();mutable.value=BusinessState(stack=stack);refresh();return true
     }
     fun returnTo(page:String) {
         val index=mutable.value.stack.indexOfLast{it.page==page}
         if(index<0){open(page);return}
-        generation++;job?.cancel();mutable.value=BusinessState(stack=mutable.value.stack.take(index+1),keyword=if(page=="groups")"owner" else "");refresh()
+        generation++;job?.cancel();mutable.value=BusinessState(stack=mutable.value.stack.take(index+1));refresh()
     }
     fun clearNotice() { mutable.value=mutable.value.copy(notice=null) }
     fun reportError(message:String) {mutable.value=mutable.value.copy(error=message)}
@@ -94,7 +94,7 @@ class BusinessController(
         launch {
             val result=when(route.page) {
                 "contacts","create-group","invite","tag-add-members" -> call("GET","/contacts",query=mapOf("limit" to "50","keyword" to s.keyword,"sort" to if(s.sort=="name")"name" else "recent","cursor" to cursor))
-                "groups" -> call("GET","/groups",query=mapOf("limit" to "100","cursor" to cursor,"role" to s.keyword))
+                "groups" -> call("GET","/groups",query=buildMap { put("limit","100");put("cursor",cursor);if(s.keyword.isNotBlank())put("role",s.keyword) })
                 "friend","friend-remark" -> call("GET","/contacts/${encoded(route.id)}")
                 "user" -> call("GET","/users/${encoded(route.id)}",query=if(route.context.isBlank())emptyMap() else mapOf("groupId" to route.context))
                 "requests" -> call("POST","/friend-requests/sync",obj("direction" to "received"))

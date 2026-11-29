@@ -35,7 +35,7 @@ struct NativeConversation: Equatable {
         let latestType = (data["latestContentType"] as? NSNumber)?.intValue ?? 0
         latestStatus = (data["latestStatus"] as? NSNumber)?.intValue ?? 0
         latestSenderName = data["latestSenderName"] as? String ?? ""
-        preview = latestStatus == 4 ? "[撤回]" : (ChatSystemNotice.text(for: latestType) ?? (data["preview"] as? String ?? "暂无消息"))
+        preview = latestStatus == 4 ? "[撤回]" : (ChatSystemNotice.text(for: latestType, serialized: data["latestNotice"] as? String ?? "") ?? (data["preview"] as? String ?? "暂无消息"))
         unread = (data["unread"] as? NSNumber)?.intValue ?? 0
         timestamp = (data["timestamp"] as? NSNumber)?.int64Value ?? 0; pinned = data["pinned"] as? Bool ?? false
         avatar = data["avatar"] as? String ?? ""; muted = data["muted"] as? Bool ?? false
@@ -67,7 +67,11 @@ struct NativeHistoryPage {
     }
 }
 struct NativeSearchHit { let conversationID: String; let title: String; let message: ChatTextItem }
-struct NativeSearchPage { let items: [NativeSearchHit]; let hasMore: Bool }
+struct NativeSearchPage {
+    let items: [NativeSearchHit]
+    let nextPage: Int?
+    var hasMore: Bool { nextPage != nil }
+}
 
 private enum NativeChatError: LocalizedError {
     case inactive, unavailable, timedOut, invalidMessage, noCursor, persistence, groupDismissed
@@ -228,6 +232,7 @@ final class NativeIMService {
 
     var isActive: Bool { !stopped && Self.current === self }
     var readyForPresentation: Bool { isActive && initialized && loggedIn }
+    var networkUnavailable: Bool { monitor.currentPath.status == .unsatisfied }
     var canSend: Bool { isActive && loggedIn && sdkConnected && localReadable && !needsAuthentication && UIApplication.shared.isProtectedDataAvailable }
     private func isGroupDismissed(_ conversation: NativeConversation) -> Bool {
         conversation.type == 3 && (conversation.groupDismissed || groupTargets[conversation.id]?.denyReason == "group_inactive")
@@ -370,6 +375,7 @@ final class NativeIMService {
             }
             guard initialized else { throw NativeChatError.unavailable }
             installLifecycle()
+            try configureMobileDelivery(token)
             _ = try await call { bridge.login(userID: token.userId, token: token.token, completion: $0) }
             try require(current)
             await resumeAfterSDKLogin()
@@ -417,10 +423,16 @@ final class NativeIMService {
         }
     }
 
+    private func configureMobileDelivery(_ token: IMToken) throws {
+        guard bridge.configureMobileDelivery(token.mobileDeliveryToken ?? "", baseURL: configuration.baseURL.absoluteString) else {
+            throw NativeChatError.unavailable
+        }
+    }
+
     private func resumeAfterSDKLogin() async {
         guard !needsAuthentication, stopTask == nil else { return }
         loggedIn = true
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        NativePushCoordinator.shared.attach(business)
         if retentionTask == nil {
             retentionTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -467,6 +479,7 @@ final class NativeIMService {
             guard !bridge.loginPending() else { lastError = "聊天 SDK 正在完成上一次登录，请稍后再试。"; return }
             loggedIn = false
             do {
+                try configureMobileDelivery(token)
                 _ = try await call { bridge.login(userID: token.userId, token: token.token, completion: $0) }
                 try require(current)
                 await resumeAfterSDKLogin()
@@ -564,6 +577,7 @@ final class NativeIMService {
                 self.bootstrapToken = token; self.loggedIn = false
                 self.recoveryLoginRejected = false; self.recoveryLoginInProgress = true
                 self.credentialRecoveryStage = "loggingIn"
+                try self.configureMobileDelivery(token)
                 _ = try await self.call { self.bridge.login(userID: token.userId, token: token.token, completion: $0) }
                 try self.require(current)
                 guard !self.credentialRecoveryBudget.kicked, !self.recoveryLoginRejected else { throw APIError.invalidCredentials }
@@ -640,9 +654,9 @@ final class NativeIMService {
 
     private func performStop() async {
         guard !stopped else { return }
+        do { try await NativePushCoordinator.shared.detach(business) }
+        catch { business.logoutWarning = "推送解绑未确认：" + error.localizedDescription }
         stopped = true; generation = UUID(); loggedIn = false
-        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
         restoreProfileTask?.cancel(); restoreProfileTask = nil
         pinPatchTail?.task.cancel(); pinPatchTail = nil
         await NativeRecentMediaCache.shared.invalidate()
@@ -723,6 +737,8 @@ final class NativeIMService {
         // stop与logout共用一个task；新owner.start必须等完整旧logout/unInit结束。
         let task = Task { @MainActor in
             self.needsAuthentication = true; self.loggedIn = false
+            do { try await NativePushCoordinator.shared.detach(self.business) }
+            catch { self.business.logoutWarning = "推送解绑未确认：" + error.localizedDescription }
             let refresh = self.business.refreshToken
             var warnings: [String] = self.business.logoutWarning.map { [$0] } ?? []
             do { try await NativeSessionVault.shared.clear(expectedUserID: self.account.profile.id, expectedRefreshToken: refresh) }
@@ -808,7 +824,7 @@ final class NativeIMService {
             if let ticket = ticket { _ = await coordinator.updateLocalStore(.readable, for: ticket) }
             await advanceSyncIfReadable()
             scheduleRetentionRefresh()
-            if !needsAuthentication {
+            if !needsAuthentication, bootstrapToken?.mobileDeliveryToken == nil {
                 recentHistory.onUpdate = { [weak self] in self?.publish() }
                 recentHistory.warmUp(conversations, context: business)
             }
@@ -911,7 +927,7 @@ final class NativeIMService {
     func beginHistoryPresentation(_ conversation: NativeConversation, allowsPreview: Bool) {
         if activeHistoryRoom != conversation.id { activeHistoryFailureCursor = nil }
         activeHistoryRoom = conversation.id
-        guard allowsPreview, loggedIn, !needsAuthentication, !isRoomDismissed(conversation),
+        guard allowsPreview, bootstrapToken?.mobileDeliveryToken == nil, loggedIn, !needsAuthentication, !isRoomDismissed(conversation),
               (messages[conversation.id] ?? []).isEmpty else { return }
         let latest = conversations.first(where: { $0.id == conversation.id }) ?? conversation
         recentHistory.open(latest, context: business)
@@ -925,7 +941,7 @@ final class NativeIMService {
     }
 
     func recentHistoryPreview(in conversation: NativeConversation) -> [ChatTextItem] {
-        guard activeHistoryRoom == conversation.id, checkedRecentGroup == conversation.id,
+        guard bootstrapToken?.mobileDeliveryToken == nil, activeHistoryRoom == conversation.id, checkedRecentGroup == conversation.id,
               !needsAuthentication, activeHistoryFailureCursor != "",
               visibility.hasConfirmedBoundary(conversation.id), (messages[conversation.id] ?? []).isEmpty else { return [] }
         if let page = completedHistoryPages[conversation.id]?[""], !syncing || !page.isEnd { return [] }
@@ -1033,7 +1049,8 @@ final class NativeIMService {
     private static func item(_ data: [String: Any]) -> ChatTextItem? {
         guard let id = data["id"] as? String, !id.isEmpty else { return nil }
         let type = (data["contentType"] as? NSNumber)?.intValue ?? 101
-        let sequence = (data["seq"] as? NSNumber)?.intValue ?? 0, rawStatus = (data["status"] as? NSNumber)?.intValue ?? 0
+        let rawSequence = (data["seq"] as? NSNumber)?.int64Value ?? 0
+        let sequence = rawSequence > 0 && rawSequence <= Int64(Int.max) ? Int(rawSequence) : 0, rawStatus = (data["status"] as? NSNumber)?.intValue ?? 0
         // 正服务序号证明已受理；迟到的本地失败不能覆盖它，撤回仍按撤回显示。
         let status = sequence > 0 && rawStatus != 4 ? 2 : rawStatus
         let media = [102, 103, 104, 105].contains(type) ? ChatMedia(
@@ -1041,10 +1058,11 @@ final class NativeIMService {
             localPath: data["localPath"] as? String ?? "", filename: data["filename"] as? String ?? "",
             duration: (data["duration"] as? NSNumber)?.intValue ?? 0, byteCount: (data["mediaBytes"] as? NSNumber)?.int64Value,
             videoFormat: (data["videoType"] as? String).flatMap(ChatVideoFormat.init(openIMType:))) : nil
-        return ChatTextItem(id: id, senderID: data["senderID"] as? String ?? "", text: (status == 4 ? nil : ChatSystemNotice.text(for: type)) ?? (data["text"] as? String ?? "[消息]"),
+        let serialized = data["serialized"] as? String ?? ""
+        return ChatTextItem(id: id, senderID: data["senderID"] as? String ?? "", text: (status == 4 ? nil : ChatSystemNotice.text(for: type, serialized: serialized)) ?? (data["text"] as? String ?? "[消息]"),
             timestamp: (data["timestamp"] as? NSNumber)?.int64Value ?? 0, status: status,
             seq: sequence, avatar: data["avatar"] as? String ?? "", senderName: data["senderName"] as? String ?? "", contentType: type,
-            isRead: data["isRead"] as? Bool ?? false, serialized: data["serialized"] as? String ?? "", media: media)
+            isRead: data["isRead"] as? Bool ?? false, serialized: serialized, media: media)
     }
 
     func send(_ text: String, to conversation: NativeConversation, onPersisted: (() -> Void)? = nil) async throws {
@@ -1482,7 +1500,9 @@ final class NativeIMService {
         }
         let peer = try await businessPeerID(conversation)
         try require(current)
-        var body: [String: JSONValue] = ["peerType": .string(conversation.type == 3 ? "group" : "c2c"), "peerId": .string(peer), "clientMsgId": .string(item.id), "seq": .number(Double(item.seq))]
+        let seq = await recallSequence(item, in: conversation)
+        try require(current)
+        var body: [String: JSONValue] = ["peerType": .string(conversation.type == 3 ? "group" : "c2c"), "peerId": .string(peer), "clientMsgId": .string(item.id), "seq": .number(Double(seq))]
         if let reason = reason, !reason.isEmpty { body["reason"] = .string(reason) }
         struct RecallResult: Decodable { let alreadyRecalled: Bool? }
         let result: RecallResult = try await business.request("im/messages/recall", method: "POST", body: body)
@@ -1493,6 +1513,21 @@ final class NativeIMService {
             revokers[item.id] = (imUserID, business.profile.nickname)
         }
         mergeMessages([], conversationID: conversation.id)
+    }
+    /// 发送成功回调经常还没有 seq。先用消息自己的序号，没有再向本地库和最近历史要。
+    private func recallSequence(_ item: ChatTextItem, in conversation: NativeConversation) async -> Int {
+        let known = MessageRecallSeq.resolve(itemSeq: item.seq, serialized: item.serialized)
+        if known > 0 { return known }
+        if let found = try? await call({ bridge.find(conversation: conversation.id, clientMsgIDs: [item.id], completion: $0) }),
+           let match = (found["items"] as? [[String: Any]])?.compactMap(Self.item).first(where: { $0.id == item.id }) {
+            let seq = MessageRecallSeq.resolve(itemSeq: match.seq, serialized: match.serialized)
+            if seq > 0 { return seq }
+        }
+        if let history = try? await call({ bridge.history(conversation: conversation.id, cursor: "", count: 80, completion: $0) }),
+           let match = (history["items"] as? [[String: Any]])?.compactMap(Self.item).first(where: { $0.id == item.id }) {
+            return MessageRecallSeq.resolve(itemSeq: match.seq, serialized: match.serialized)
+        }
+        return 0
     }
     func delete(_ item: ChatTextItem, in conversation: NativeConversation) async throws {
         let current = generation
@@ -1552,35 +1587,102 @@ final class NativeIMService {
     func search(_ keyword: String, conversation: NativeConversation?, types: [Int] = [], page: Int = 1) async throws -> [NativeSearchHit] {
         try await searchPage(keyword, conversation: conversation, types: types, page: page).items
     }
-    func searchPage(_ keyword: String, conversation: NativeConversation?, types: [Int] = [], page: Int = 1) async throws -> NativeSearchPage {
+    func searchPage(_ keyword: String, conversation: NativeConversation?, types: [Int] = [],
+                    page: Int = 1, localPosition: Int? = nil) async throws -> NativeSearchPage {
         let current = generation
-        guard loggedIn, localReadable else { throw NativeChatError.unavailable }
-        if let conversation = conversation, conversation.type == 3 { try await refreshGroupVisibility(conversation) }
-        else { try await refreshRetentionBatch() }
         try require(current)
-        let result = try await call { bridge.search(keyword, conversation: conversation?.id ?? "", types: types.map { NSNumber(value: $0) }, page: page, completion: $0) }
+        guard loggedIn, localReadable, !needsAuthentication else { throw NativeChatError.unavailable }
+        if let conversation, conversation.type == 3, !visibility.hasConfirmedBoundary(conversation.id) {
+            guard !networkUnavailable else {
+                throw APIError.business(code: -1, message: "群聊天记录尚未完成同步，请联网后重试。")
+            }
+            try await refreshGroupVisibility(conversation)
+            try require(current)
+        }
+        let query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let conversation, let localPosition, !query.isEmpty, types.isEmpty {
+            return try await searchLocalHistory(query, in: conversation, page: page,
+                                                position: localPosition, generation: current)
+        }
+        let result = try await call {
+            bridge.search(query, conversation: conversation?.id ?? "", types: types.map { NSNumber(value: $0) }, page: page, completion: $0)
+        }
+        try require(current)
         let raw = result["items"] as? [[String: Any]] ?? []
         let items: [NativeSearchHit] = raw.compactMap { data in
-            guard let item = Self.item(data), let id = data["conversationID"] as? String, visibility.permits(item, conversationID: id), NativeMessagePin.control(item) == nil, !deletedIDs.contains(item.id), !revokedIDs.contains(item.id) else { return nil }
+            guard let item = Self.item(data), let id = data["conversationID"] as? String,
+                  conversation == nil || conversation?.id == id,
+                  canShowLocalSearchHit(item, conversationID: id, group: (data["sessionType"] as? NSNumber)?.intValue == 3) else { return nil }
             return NativeSearchHit(conversationID: id, title: pendingGroupNames[id]?.name ?? data["conversationTitle"] as? String ?? "", message: item)
         }
-        return NativeSearchPage(items: items, hasMore: conversation != nil && raw.count == 40)
+        let scanned = (result["pageCount"] as? NSNumber)?.intValue ?? raw.count
+        return NativeSearchPage(items: items, nextPage: conversation != nil && scanned >= 40 ? page + 1 : nil)
     }
+
+    private func searchLocalHistory(_ query: String, in conversation: NativeConversation, page: Int,
+                                    position: Int, generation current: UUID) async throws -> NativeSearchPage {
+        // The SDK sender filter is unused in the pinned version. Walk its local history in bounded batches.
+        let batchSize = 40
+        var next = page
+        var items: [NativeSearchHit] = []
+        for _ in 0..<8 {
+            let pageToRead = next
+            let result = try await call {
+                bridge.localHistory(conversation: conversation.id, position: position, page: pageToRead, count: batchSize, completion: $0)
+            }
+            try require(current)
+            let raw = result["items"] as? [[String: Any]] ?? []
+            items += raw.compactMap { data in
+                guard let item = Self.item(data), canShowLocalSearchHit(item, conversationID: conversation.id, group: conversation.type == 3),
+                      ChatSearchHit.matches(sender: item.senderName, text: item.text, keyword: query) else { return nil }
+                return NativeSearchHit(conversationID: conversation.id, title: roomTitle(conversation), message: item)
+            }
+            if result["localExhausted"] as? Bool == true { return NativeSearchPage(items: items, nextPage: nil) }
+            next += 1
+            if items.count >= batchSize { break }
+        }
+        return NativeSearchPage(items: items, nextPage: next)
+    }
+
+    private func canShowLocalSearchHit(_ item: ChatTextItem, conversationID: String, group: Bool) -> Bool {
+        if (group || conversationID.hasPrefix("sg_")), !visibility.hasConfirmedBoundary(conversationID) { return false }
+        return item.status != 4 && !deletedIDs.contains(item.id) &&
+            !revokedIDs.contains(item.id) && !pendingRecalls.contains(item.id) &&
+            visibility.permits(item, conversationID: conversationID) && NativeMessagePin.control(item) == nil
+    }
+
     func conversationForSearch(_ hit: NativeSearchHit) async throws -> NativeConversation {
+        let current = generation
+        try require(current)
         if let conversation = conversations.first(where: { $0.id == hit.conversationID }) { return conversation }
         guard let data = hit.message.serialized.data(using: .utf8), let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw NativeChatError.invalidMessage }
-        let type = (message["sessionType"] as? NSNumber)?.intValue ?? 0
-        let target = type == 3 ? message["groupID"] as? String : (hit.message.senderID == imUserID ? message["recvID"] as? String : hit.message.senderID)
-        guard let target = target, !target.isEmpty else { throw NativeChatError.invalidMessage }
-        let conversation = try await openConversation(target: target, type: type)
-        guard conversation.id == hit.conversationID else { throw NativeChatError.invalidMessage }; return conversation
+        let type = ((message["sessionType"] ?? message["SessionType"]) as? NSNumber)?.intValue ?? 0
+        let target = type == 3 ? (message["groupID"] ?? message["GroupID"]) as? String : (hit.message.senderID == imUserID ? (message["recvID"] ?? message["RecvID"]) as? String : hit.message.senderID)
+        guard let target, !target.isEmpty else { throw NativeChatError.invalidMessage }
+        let result = try await call { bridge.localConversation(target: target, type: type, completion: $0) }
+        try require(current)
+        guard let conversation = NativeConversation(result), conversation.id == hit.conversationID, conversation.canOpen else { throw NativeChatError.invalidMessage }
+        return conversation
     }
-    func focusMessage(_ id: String, in conversation: NativeConversation) async throws {
+
+    func focusMessage(_ id: String, in conversation: NativeConversation, useLocalBoundary: Bool = false) async throws {
         let current = generation
-        if conversation.type == 3 { try await refreshGroupVisibility(conversation) }; try require(current)
-        let result = try await call { bridge.find(conversation: conversation.id, clientMsgIDs: [id], completion: $0) }; try require(current)
-        guard let item = (result["items"] as? [[String: Any]] ?? []).compactMap(Self.item).first(where: { $0.id == id }), item.status != 4, !deletedIDs.contains(id), !revokedIDs.contains(id), visibility.permits(item, conversationID: conversation.id) else { throw APIError.business(code: -1, message: "该消息已不可见，无法定位。") }
-        mergeMessages([item], conversationID: conversation.id); publish()
+        try require(current)
+        if conversation.type == 3, !useLocalBoundary {
+            try await refreshGroupVisibility(conversation)
+            try require(current)
+        }
+        let result = try await call { bridge.find(conversation: conversation.id, clientMsgIDs: [id], completion: $0) }
+        try require(current)
+        let rows = (result["items"] as? [[String: Any]] ?? []).filter { !useLocalBoundary || ($0["isPrivateChat"] as? Bool) != true }
+        guard let item = rows.compactMap(Self.item).first(where: { $0.id == id }),
+              item.status != 4, !deletedIDs.contains(id), !revokedIDs.contains(id),
+              visibility.permits(item, conversationID: conversation.id),
+              !useLocalBoundary || canShowLocalSearchHit(item, conversationID: conversation.id, group: conversation.type == 3) else {
+            throw APIError.business(code: -1, message: "该消息已不可见，无法定位。")
+        }
+        mergeMessages([item], conversationID: conversation.id)
+        publish()
     }
     func sourceForFavorite(_ favorite: NativeFavorites) async throws -> (NativeConversation, ChatTextItem) {
         let current = generation

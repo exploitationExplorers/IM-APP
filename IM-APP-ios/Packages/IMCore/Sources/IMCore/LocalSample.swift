@@ -1,3 +1,4 @@
+#if DEBUG || os(macOS)
 import Foundation
 
 public struct SampleMessage: Identifiable, Equatable, Sendable {
@@ -26,3 +27,4 @@ public actor LocalSampleConversation {
 
     public func clear() { messages.removeAll() }
 }
+#endif

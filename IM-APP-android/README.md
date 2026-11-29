@@ -30,7 +30,7 @@ D:/Android/SDK/platform-tools/adb.exe install -r IM-APP-android/app/build/output
 
 Core 含四个 ABI；正式 AAB 分拆、体积与 16 KB 页兼容需专门验证。仓库服务声明 `v3.8.3-patch.16`，仍需核对线上实际版本、定制消息和互通，不能因为同为 3.8.3 就宣布兼容。
 
-普通密码登录默认使用现有 `https://www.xn--jprz53bj9s.com/api/v1`，无需配置。区号、手机号、密码和协议按原版操作。Logo 长按中的 HTTPS 覆盖与离线样例保留给开发验证；样例持续标注“不联网、不送达”，不能证明真实 SDK 互通。
+普通密码登录默认使用现有 `https://api.xn--jprz53bj9s.com/api/v1`，无需配置。区号、手机号、密码和协议按原版操作。Logo 长按中的 HTTPS 覆盖与离线样例保留给开发验证；样例持续标注“不联网、不送达”，不能证明真实 SDK 互通。
 
 业务登录 `/auth/login` → Bearer `/me`，身份校验后独立申请平台 2 的 `/im/token` 并登录 SDK。AndroidKeyStore AES-GCM 加密/原子保存业务凭据，重启尝试恢复；不存密码。401 最多一次刷新并先保存旋转结果，资料身份不符拒绝接收。普通断线交 SDK 重连，不循环签发 Token，不自动删库。
 

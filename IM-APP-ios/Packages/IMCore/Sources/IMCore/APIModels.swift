@@ -73,6 +73,14 @@ public struct IMToken: Codable, Equatable, Sendable {
     public let expireSec: Int
     public let apiAddr: String
     public let wsAddr: String
+    public let mobileDeliveryToken: String?
+
+    public init(userId: String, token: String, platform: Int, expireSec: Int, apiAddr: String, wsAddr: String,
+                mobileDeliveryToken: String? = nil) {
+        self.userId = userId; self.token = token; self.platform = platform
+        self.expireSec = expireSec; self.apiAddr = apiAddr; self.wsAddr = wsAddr
+        self.mobileDeliveryToken = mobileDeliveryToken
+    }
 }
 
 public struct PasswordLoginRequest: Encodable, Sendable {

@@ -31,7 +31,7 @@ class NativeBusinessListController: UITableViewController {
     init(title: String, context: NativeBusinessContext, style: UITableView.Style = .grouped) { self.context = context; super.init(style: style); self.title = title }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); tableView.backgroundColor = UIColor(hex: 0xf5f6f8)
+        super.viewDidLoad(); tableView.backgroundColor = NativeUITheme.page
         tableView.rowHeight = UITableView.automaticDimension; tableView.estimatedRowHeight = 52
         tableView.separatorStyle = .none
         tableView.sectionHeaderTopPadding = 0
@@ -98,7 +98,7 @@ class NativeBusinessListController: UITableViewController {
     override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         let title = section < sectionTitles.count ? sectionTitles[section] : ""
         guard !title.isEmpty else { return nil }
-        let holder = UIView(); holder.backgroundColor = UIColor(hex: 0xf5f6f8)
+        let holder = UIView(); holder.backgroundColor = NativeUITheme.page
         let label = NativeUITheme.label(title, size: NativeUITheme.rpx(26, width: view.bounds.width), color: NativeUITheme.secondary)
         label.translatesAutoresizingMaskIntoConstraints = false; holder.addSubview(label)
         NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: NativeUITheme.rpx(32, width: view.bounds.width)), label.trailingAnchor.constraint(lessThanOrEqualTo: holder.trailingAnchor, constant: -16), label.centerYAnchor.constraint(equalTo: holder.centerYAnchor)])
@@ -148,9 +148,9 @@ private final class NativeBusinessCell: UITableViewCell {
         [name, valueLabel, icon, avatarBackground, avatar, arrow, check, control, line, badge].forEach { contentView.addSubview($0) }
         icon.contentMode = .scaleAspectFit; avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true
         avatarBackground.backgroundColor = UIColor(hex: 0xe9f2ff)
-        arrow.contentMode = .scaleAspectFit; check.text = "✓"; check.textAlignment = .center; check.textColor = NativeUITheme.primary
+        arrow.contentMode = .scaleAspectFit; check.text = "✓"; check.textAlignment = .center; check.textColor = NativeUITheme.accent
         name.lineBreakMode = .byTruncatingTail; valueLabel.lineBreakMode = .byTruncatingTail; valueLabel.textColor = NativeUITheme.secondary
-        line.backgroundColor = UIColor(hex: 0xf0f1f4); backgroundColor = .white
+        line.backgroundColor = NativeUITheme.line; backgroundColor = NativeUITheme.surface; contentView.backgroundColor = NativeUITheme.surface
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func prepareForReuse() { super.prepareForReuse(); avatar.cancel(); control.change = nil; represented = nil }
@@ -159,7 +159,7 @@ private final class NativeBusinessCell: UITableViewCell {
         badge.setCount(row.badgeCount ?? 0)
         badge.accessibilityLabel = "待审核入群申请"
         badge.accessibilityValue = row.badgeCount.map(String.init)
-        name.textColor = row.destructive ? UIColor(hex: 0xdc2828) : UIColor(hex: 0x212121)
+        name.textColor = row.destructive ? UIColor(hex: 0xdc2828) : NativeUITheme.body
         icon.image = row.icon.flatMap(NativeUITheme.image); icon.isHidden = row.icon == nil
         avatar.isHidden = row.avatar == nil
         avatarBackground.isHidden = row.avatar == nil || row.avatarStyle != .groupSetting
@@ -257,16 +257,16 @@ final class NativeFieldEditorController: UIViewController {
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = UIColor(hex: 0xf3f4f7)
-        field.backgroundColor = .white; field.text = initial; field.placeholder = placeholder ?? rules?.placeholder
+        super.viewDidLoad(); view.backgroundColor = NativeUITheme.page
+        field.backgroundColor = NativeUITheme.surface; field.text = initial; field.placeholder = placeholder ?? rules?.placeholder
         field.textColor = NativeUITheme.body; field.isSecureTextEntry = secure
         field.autocapitalizationType = .none; field.autocorrectionType = .no
         field.addTarget(self, action: #selector(changed), for: .editingChanged)
         if let rules = rules {
-            view.addSubview(scroll); scroll.addSubview(form); form.backgroundColor = .white; scroll.keyboardDismissMode = .interactive; scroll.contentInsetAdjustmentBehavior = .never
+            view.addSubview(scroll); scroll.addSubview(form); form.backgroundColor = NativeUITheme.surface; scroll.keyboardDismissMode = .interactive; scroll.contentInsetAdjustmentBehavior = .never
             [field, line, hint, counter, tips, clear].forEach { form.addSubview($0) }; view.addSubview(confirm)
-            line.backgroundColor = UIColor(hex: 0xe1e3ea); hint.text = rules.hint; hint.numberOfLines = 0; counter.textAlignment = .right
-            [hint, counter, tips].forEach { $0.textColor = UIColor(hex: 0x636e86) }; tips.text = rules.tips; tips.numberOfLines = 0
+            line.backgroundColor = NativeUITheme.line; hint.text = rules.hint; hint.numberOfLines = 0; counter.textAlignment = .right
+            [hint, counter, tips].forEach { $0.textColor = NativeUITheme.secondary }; tips.text = rules.tips; tips.numberOfLines = 0
             clear.setTitle("×", for: .normal); clear.setTitleColor(.white, for: .normal); clear.backgroundColor = UIColor(hex: 0xc8ccd6); clear.accessibilityLabel = "清除输入"; clear.addTarget(self, action: #selector(clearInput), for: .touchUpInside)
             confirm.setTitle("確認", for: .normal); confirm.setTitleColor(.white, for: .normal); confirm.addTarget(self, action: #selector(save), for: .touchUpInside)
             changed()
@@ -340,14 +340,14 @@ final class NativeTextEditorController: UIViewController, UITextViewDelegate {
     init(title: String, value: String = "", save: @escaping (String) async throws -> Void) { initial = value; onSave = save; bio = ["个人简介", "修改个性签名", "个性签名"].contains(title); super.init(nibName: nil, bundle: nil); self.title = bio ? "修改个性签名" : title }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = UIColor(hex: 0xf3f4f7); textView.backgroundColor = .white; textView.text = initial; textView.delegate = self
+        super.viewDidLoad(); view.backgroundColor = NativeUITheme.page; textView.backgroundColor = NativeUITheme.surface; textView.text = initial; textView.delegate = self
         textView.textColor = NativeUITheme.body
         if bio {
-            view.addSubview(scroll); scroll.addSubview(form); scroll.contentInsetAdjustmentBehavior = .never; scroll.keyboardDismissMode = .interactive; form.backgroundColor = .white
+            view.addSubview(scroll); scroll.addSubview(form); scroll.contentInsetAdjustmentBehavior = .never; scroll.keyboardDismissMode = .interactive; form.backgroundColor = NativeUITheme.surface
             [textView, hint, counter, line, clear, placeholderLabel].forEach { form.addSubview($0) }; view.addSubview(confirm)
             placeholderLabel.text = "请输入个性签名"; placeholderLabel.textColor = UIColor(hex: 0x636e86); placeholderLabel.isUserInteractionEnabled = false
             textView.textContainerInset = .zero; textView.textContainer.lineFragmentPadding = 0; textView.isScrollEnabled = false
-            hint.text = "个性签名最多 50 个字"; counter.textAlignment = .right; line.backgroundColor = UIColor(hex: 0xe1e3ea)
+            hint.text = "个性签名最多 50 个字"; counter.textAlignment = .right; line.backgroundColor = NativeUITheme.line
             [hint, counter].forEach { $0.textColor = UIColor(hex: 0x636e86) }
             clear.setTitle("×", for: .normal); clear.setTitleColor(.white, for: .normal); clear.backgroundColor = UIColor(hex: 0xc8ccd6); clear.accessibilityLabel = "清除签名"; clear.addTarget(self, action: #selector(clearText), for: .touchUpInside)
             confirm.setTitle("確認", for: .normal); confirm.setTitleColor(.white, for: .normal); confirm.addTarget(self, action: #selector(save), for: .touchUpInside); textViewDidChange(textView)

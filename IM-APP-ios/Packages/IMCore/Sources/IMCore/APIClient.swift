@@ -187,7 +187,7 @@ public struct APIClient: Sendable {
         let api = try IMEndpointPolicy.resolve(result.apiAddr, webSocket: false, businessBaseURL: configuration.baseURL)
         let ws = try IMEndpointPolicy.resolve(result.wsAddr, webSocket: true, businessBaseURL: configuration.baseURL)
         return IMToken(userId: result.userId, token: result.token, platform: result.platform,
-                       expireSec: result.expireSec, apiAddr: api, wsAddr: ws)
+                       expireSec: result.expireSec, apiAddr: api, wsAddr: ws, mobileDeliveryToken: result.mobileDeliveryToken)
     }
 
     private func validate(_ result: AuthResult) throws {

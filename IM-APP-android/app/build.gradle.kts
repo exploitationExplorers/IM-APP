@@ -86,7 +86,14 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     // 官方 v3.8.3.5 标签声明的固定 core 配对，Maven POM 无传递依赖。
     implementation("io.openim:android-sdk:3.8.3.5@aar")
-    implementation("io.openim:core-sdk:3.8.3-patch10@aar")
+    val mobileCore = providers.environmentVariable("IM_APP_MOBILE_CORE_AAR").orNull
+    if (mobileCore == null) {
+        implementation("io.openim:core-sdk:3.8.3-patch10@aar")
+    } else {
+        val artifact = file(mobileCore)
+        require(artifact.isFile && artifact.extension == "aar") { "Invalid IM_APP_MOBILE_CORE_AAR" }
+        implementation(files(artifact))
+    }
     implementation("androidx.lifecycle:lifecycle-process:2.8.3")
     implementation("com.google.code.gson:gson:2.10")
     implementation("com.google.zxing:core:3.5.3")

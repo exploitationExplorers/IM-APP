@@ -7,6 +7,8 @@ typedef void (^NativeIMEvent)(NSString *name, NSDictionary<NSString *, id> *payl
 /// 薄桥仅解决官方 ObjC SDK 的 Swift 导入名称；没有 SDK 替身或内存聊天实现。
 @interface NativeOpenIMBridge : NSObject
 - (BOOL)initializeAPI:(NSString *)api ws:(NSString *)ws directory:(NSString *)directory events:(NativeIMEvent)events NS_SWIFT_NAME(initialize(api:ws:directory:events:));
++ (BOOL)supportsMobileDelivery;
+- (BOOL)configureMobileDelivery:(NSString *)token baseURL:(NSString *)baseURL NS_SWIFT_NAME(configureMobileDelivery(_:baseURL:));
 - (void)loginUserID:(NSString *)userID token:(NSString *)token completion:(NativeIMResult)completion NS_SWIFT_NAME(login(userID:token:completion:));
 - (NSInteger)loginStatus NS_SWIFT_NAME(loginStatus());
 - (BOOL)loginPending NS_SWIFT_NAME(loginPending());

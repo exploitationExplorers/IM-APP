@@ -4,7 +4,7 @@ import PhotosUI
 
 @MainActor
 final class NativeGroupsController: NativeBusinessListController {
-    private let service: NativeIMService; private var groups: [NativeGroup] = []; private var cursor: String?; private var role = "owner"; private let tabs = UIView(); private var tabButtons: [UIButton] = []; private let fab = UIButton(type: .system)
+    private let service: NativeIMService; private var groups: [NativeGroup] = []; private var cursor: String?; private var role = ""; private let groupTabRoles = ["", "owner", "member"]; private let tabs = UIView(); private var tabButtons: [UIButton] = []; private let fab = UIButton(type: .system)
     private let onGroupCreated: () -> Void
 
     init(service: NativeIMService, onGroupCreated: @escaping () -> Void) {
@@ -13,12 +13,12 @@ final class NativeGroupsController: NativeBusinessListController {
         super.init(title: "群聊", context: service.business)
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    override func viewDidLoad() { super.viewDidLoad(); tableView.backgroundColor = .white
-        for (index, title) in ["我建立的", "我加入的"].enumerated() { let button = UIButton(type: .system); button.setTitle(title, for: .normal); button.addAction(UIAction { [weak self] _ in guard let self = self else { return }; let next = index == 0 ? "owner" : "member"; guard next != self.role else { return }; self.role = next; self.buildTabs(); self.reloadContent() }, for: .touchUpInside); tabs.addSubview(button); tabButtons.append(button) }; buildTabs()
+    override func viewDidLoad() { super.viewDidLoad(); tableView.backgroundColor = NativeUITheme.surface
+        for (index, title) in ["全部", "我建立的", "我加入的"].enumerated() { let button = UIButton(type: .system); button.setTitle(title, for: .normal); button.addAction(UIAction { [weak self] _ in guard let self = self else { return }; let next = self.groupTabRoles[index]; guard next != self.role else { return }; self.role = next; self.buildTabs(); self.reloadContent() }, for: .touchUpInside); tabs.addSubview(button); tabButtons.append(button) }; buildTabs()
         fab.setTitle("＋", for: .normal); fab.backgroundColor = NativeUITheme.primary; fab.setTitleColor(.white, for: .normal); fab.layer.shadowOpacity = 0.15; fab.layer.shadowRadius = 8; fab.addTarget(self, action: #selector(createFromFAB), for: .touchUpInside); tableView.addSubview(fab)
     }
     @objc private func createFromFAB() { createGroup() }
-    private func buildTabs() { let w = view.bounds.width, r = w / 750; tabs.frame = CGRect(x: 0, y: 0, width: w, height: 100 * r); for (index, button) in tabButtons.enumerated() { button.frame = CGRect(x: CGFloat(index) * w / 2, y: 0, width: w / 2, height: 96 * r); button.titleLabel?.font = .systemFont(ofSize: 30 * r, weight: (role == "owner") == (index == 0) ? .semibold : .regular); button.setTitleColor((role == "owner") == (index == 0) ? NativeUITheme.primary : NativeUITheme.body, for: .normal); button.layer.sublayers?.filter { $0.name == "tab-line" }.forEach { $0.removeFromSuperlayer() }; if (role == "owner") == (index == 0) { let line = CALayer(); line.name = "tab-line"; line.backgroundColor = NativeUITheme.primary.cgColor; line.frame = CGRect(x: (button.bounds.width - 110 * r) / 2, y: 92 * r, width: 110 * r, height: 4 * r); button.layer.addSublayer(line) } }; tableView.tableHeaderView = tabs }
+    private func buildTabs() { let w = view.bounds.width, r = w / 750, count = CGFloat(max(tabButtons.count, 1)); tabs.frame = CGRect(x: 0, y: 0, width: w, height: 100 * r); for (index, button) in tabButtons.enumerated() { let selected = groupTabRoles[index] == role; button.frame = CGRect(x: CGFloat(index) * w / count, y: 0, width: w / count, height: 96 * r); button.titleLabel?.font = .systemFont(ofSize: 30 * r, weight: selected ? .semibold : .regular); button.setTitleColor(selected ? NativeUITheme.primary : NativeUITheme.body, for: .normal); button.layer.sublayers?.filter { $0.name == "tab-line" }.forEach { $0.removeFromSuperlayer() }; if selected { let line = CALayer(); line.name = "tab-line"; line.backgroundColor = NativeUITheme.primary.cgColor; line.frame = CGRect(x: (button.bounds.width - 110 * r) / 2, y: 92 * r, width: 110 * r, height: 4 * r); button.layer.addSublayer(line) } }; tableView.tableHeaderView = tabs }
     private func layoutFAB() { let r = view.bounds.width / 750; fab.frame = CGRect(x: view.bounds.width - 144 * r, y: tableView.contentOffset.y + tableView.bounds.height - tableView.adjustedContentInset.bottom - 154 * r, width: 104 * r, height: 104 * r); fab.layer.cornerRadius = 52 * r; fab.titleLabel?.font = .systemFont(ofSize: 60 * r); tableView.bringSubviewToFront(fab) }
     override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); if abs(tabs.bounds.width - view.bounds.width) > 0.5 { buildTabs() }; layoutFAB() }
     override func scrollViewDidScroll(_ scrollView: UIScrollView) { layoutFAB() }
@@ -26,7 +26,7 @@ final class NativeGroupsController: NativeBusinessListController {
     private func load(reset: Bool) {
         perform { [self] in
             let requestedRole = role
-            var query = [URLQueryItem(name: "limit", value: "100"), URLQueryItem(name: "role", value: requestedRole)]; if !reset, let cursor = cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+            var query = [URLQueryItem(name: "limit", value: "100")]; if !requestedRole.isEmpty { query.append(URLQueryItem(name: "role", value: requestedRole)) }; if !reset, let cursor = cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
             let result: NativePage<NativeGroup> = try await context.request("groups", query: query)
             try Task.checkCancellation(); guard requestedRole == role else { scheduleReload(); return }
             if reset { groups = [] }; groups += result.items.filter { $0.status != "dismissed" }; cursor = result.nextCursor
@@ -82,13 +82,18 @@ final class NativeContactPickerController: NativeBusinessListController, UISearc
         let invitedCount: Int
         let pendingCount: Int
 
+        let cardFailedCount: Int?
+        let alreadyPendingCount: Int?
+
         var notice: String {
-            switch (invitedCount, pendingCount) {
-            case (0, 0): return "所选好友无需重复邀请，请刷新后重新选择。"
-            case (0, let pending): return "已邀请 \(pending) 位好友，等待对方确认。"
-            case (let invited, 0): return "已添加 \(invited) 位群成员。"
-            case (let invited, let pending): return "已添加 \(invited) 位群成员，另有 \(pending) 位好友待确认。"
-            }
+            var parts: [String] = []
+            if invitedCount > 0 { parts.append("已添加 \(invitedCount) 位群成员") }
+            let alreadyPending = min(pendingCount, max(0, alreadyPendingCount ?? 0))
+            let queued = pendingCount - alreadyPending
+            if queued > 0 { parts.append("\(queued) 位好友待确认，邀请卡片由系统发送至私聊") }
+            if alreadyPending > 0 { parts.append("\(alreadyPending) 位好友已有待确认的邀请") }
+            if let cardFailedCount, cardFailedCount > 0 { parts.append("\(cardFailedCount) 张邀请卡片发送失败，请重试") }
+            return parts.isEmpty ? "所选好友无需重复邀请，请刷新后重新选择。" : parts.joined(separator: "。") + "。"
         }
     }
 
@@ -306,6 +311,7 @@ final class NativeGroupController: NativeBusinessListController, PHPickerViewCon
     init(service: NativeIMService, groupID: String, opensDissolved: Bool = false, conversation: NativeConversation? = nil) {
         self.service = service; self.groupID = groupID; self.opensDissolved = opensDissolved
         self.dissolvedConversation = conversation
+        self.conversation = conversation
         super.init(title: "群组详情", context: service.business)
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
@@ -316,7 +322,7 @@ final class NativeGroupController: NativeBusinessListController, PHPickerViewCon
             do { g = try await context.request("groups/detail", query: [URLQueryItem(name: "groupId", value: groupID)]) }
             catch let error as APIError where error.isNotFound { try await loadDissolved(); return }
             if g.status == "dismissed" { try await loadDissolved(); return }
-            group = g; previewMembers = []; memberError = nil; conversation = nil
+            group = g; previewMembers = []; memberError = nil
             do { let result: NativePage<NativeGroupMember> = try await context.request("group-members", query: [URLQueryItem(name: "groupId", value: groupID), URLQueryItem(name: "limit", value: "40")]); previewMembers = Array(result.items.prefix(4)) }
             catch { if Task.isCancelled { throw error }; memberError = error.localizedDescription }
             var conversationError: String?
@@ -379,14 +385,21 @@ final class NativeGroupController: NativeBusinessListController, PHPickerViewCon
     private func openMembers() { guard let group = group else { return }; push(NativeGroupMembersController(service: service, group: group)) }
     private func buildMembers(_ g: NativeGroup) {
         let w = view.bounds.width, r: (CGFloat) -> CGFloat = { $0 * w / 750 }
-        let header = UIView(frame: CGRect(x: 0, y: 0, width: w, height: r(memberError == nil ? 182 : 230))); header.backgroundColor = .white
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: w, height: r(memberError == nil ? 182 : 230))); header.backgroundColor = NativeUITheme.surface
         for index in 0..<5 {
             let button = UIButton(type: .custom); button.frame = CGRect(x: r(24) + CGFloat(index) * r(140), y: r(24), width: r(128), height: r(138)); button.addAction(UIAction { [weak self] _ in
                 if index == min(self?.previewMembers.count ?? 0, 4), g.canManage { self?.inviteMembers() }
                 else { self?.openMembers() }
             }, for: .touchUpInside)
             if index < previewMembers.count { let member = previewMembers[index]; let avatar = NativeRemoteImageView(frame: CGRect(x: r(16), y: 0, width: r(96), height: r(96))); avatar.layer.cornerRadius = r(48); avatar.clipsToBounds = true; avatar.contentMode = .scaleAspectFill; avatar.load(member.avatar, policy: context.media); button.addSubview(avatar); let name = NativeUITheme.label(member.name, size: r(22)); name.textAlignment = .center; name.frame = CGRect(x: 0, y: r(108), width: r(128), height: r(30)); button.addSubview(name); button.accessibilityLabel = member.name }
-            else if index == min(previewMembers.count, 4) { let add = UIImageView(image: NativeUITheme.image("uni_icon_add_member")); add.frame = CGRect(x: r(16), y: 0, width: r(96), height: r(96)); add.contentMode = .scaleAspectFit; button.addSubview(add); button.accessibilityLabel = g.canManage ? "邀请好友" : "查看群成员" }
+            else if index == min(previewMembers.count, 4) {
+                let add = UIImageView(image: NativeUITheme.templateImage("uni_icon_add_member"))
+                add.tintColor = NativeUITheme.secondary
+                add.frame = CGRect(x: r(16), y: 0, width: r(96), height: r(96))
+                add.contentMode = .scaleAspectFit
+                button.addSubview(add)
+                button.accessibilityLabel = g.canManage ? "邀请好友" : "查看群成员"
+            }
             else { continue }; header.addSubview(button)
         }
         if let error = memberError { let label = NativeUITheme.label("成员预览加载失败：" + error, size: r(22), color: .systemRed); label.frame = CGRect(x: r(24), y: r(184), width: w - r(48), height: r(40)); header.addSubview(label) }; tableView.tableHeaderView = header

@@ -20,10 +20,15 @@ final class NativeSettingsController: NativeBusinessListController {
     override func viewDidLoad() {
         super.viewDidLoad()
         if [.notifications, .chat, .general].contains(kind) {
-            view.backgroundColor = .white; tableView.backgroundColor = .white
+            view.backgroundColor = NativeUITheme.surface; tableView.backgroundColor = NativeUITheme.surface
             tableView.register(NativeNotificationSettingCell.self, forCellReuseIdentifier: "notification-setting")
         }
+        if kind == .notifications {
+            NotificationCenter.default.addObserver(self, selector: #selector(pushStatusChanged),
+                name: NativePushCoordinator.statusDidChange, object: NativePushCoordinator.shared)
+        }
     }
+    @objc private func pushStatusChanged() { reloadContent() }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard kind == .notifications || kind == .chat else { return super.tableView(tableView, cellForRowAt: indexPath) }
         let cell = tableView.dequeueReusableCell(withIdentifier: "notification-setting", for: indexPath) as! NativeNotificationSettingCell
@@ -36,17 +41,17 @@ final class NativeSettingsController: NativeBusinessListController {
     override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         guard kind == .notifications else { return super.tableView(tableView, viewForHeaderInSection: section) }
         guard section > 0 else { return nil }
-        let r = view.bounds.width / 750, holder = UIView(); holder.backgroundColor = .white
-        let line = UIView(); line.backgroundColor = UIColor(hex: 0xe5e7eb); line.frame = CGRect(x: 40 * r, y: 30 * r, width: view.bounds.width - 80 * r, height: max(0.5, r)); holder.addSubview(line)
+        let r = view.bounds.width / 750, holder = UIView(); holder.backgroundColor = NativeUITheme.surface
+        let line = UIView(); line.backgroundColor = NativeUITheme.line; line.frame = CGRect(x: 40 * r, y: 30 * r, width: view.bounds.width - 80 * r, height: max(0.5, r)); holder.addSubview(line)
         let title = section < sectionTitles.count ? sectionTitles[section] : ""
-        let label = NativeUITheme.label(title, size: 26 * r, weight: .bold, color: UIColor(hex: 0x111111)); label.frame = CGRect(x: 40 * r, y: 60 * r, width: view.bounds.width - 80 * r, height: 44 * r); holder.addSubview(label); return holder
+        let label = NativeUITheme.label(title, size: 26 * r, weight: .bold, color: NativeUITheme.body); label.frame = CGRect(x: 40 * r, y: 60 * r, width: view.bounds.width - 80 * r, height: 44 * r); holder.addSubview(label); return holder
     }
     private func localSwitch(_ title: String, key: String, defaultValue: Bool = false) -> NativeBusinessRow {
         let full = prefix + key, value = defaults.object(forKey: full) == nil ? defaultValue : defaults.bool(forKey: full)
         return NativeBusinessRow(title: title, checked: value, toggle: { [weak self] value in
             self?.defaults.set(value, forKey: full)
-            if key == "message", value {
-                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+            if key == "message" || key == "noDisturb" {
+                NativePushCoordinator.shared.refresh(requestPermission: key == "message" && value)
             }
             self?.reloadContent()
         })
@@ -82,12 +87,25 @@ final class NativeSettingsController: NativeBusinessListController {
                 }) }])
             }
         case .notifications:
+            let push = NativePushCoordinator.shared
             var groups = [[localSwitch("消息免打扰", key: "noDisturb")]]
             var titles = [""]
             if !defaults.bool(forKey: prefix + "noDisturb") {
-                groups.append([localSwitch("新消息通知", key: "message", defaultValue: true),
-                               localSwitch("声音", key: "sound", defaultValue: true)])
+                let message = localSwitch("新消息通知", key: "message", defaultValue: true)
+                let sound = localSwitch("声音", key: "sound", defaultValue: true)
+                if push.supportsRemotePush {
+                    groups.append([message, localSwitch("语音邀请", key: "voice", defaultValue: true)])
+                    titles.append("应用未打开时")
+                    groups.append([sound])
+                } else {
+                    groups.append([message, sound])
+                }
                 titles.append("应用打开时")
+            }
+            if push.supportsRemotePush, let status = push.status {
+                groups.append([NativeBusinessRow(title: status, action: {
+                    push.refresh(requestPermission: true)
+                })])
             }
             setRows(groups, titles: titles)
         case .chat:
@@ -168,7 +186,7 @@ final class NativeSettingsController: NativeBusinessListController {
 @MainActor
 private final class NativeNotificationSettingCell: UITableViewCell {
     private let label = UILabel(); private let control = NativeParityToggle(); private let arrow = UIImageView(image: NativeUITheme.image("uni_mine_icon_chevron")); private var inset: CGFloat = 40
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) { super.init(style: .default, reuseIdentifier: reuseIdentifier); contentView.addSubview(label); contentView.addSubview(control); contentView.addSubview(arrow); arrow.contentMode = .scaleAspectFit; backgroundColor = .white; selectionStyle = .none; label.textColor = UIColor(hex: 0x111111) }
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) { super.init(style: .default, reuseIdentifier: reuseIdentifier); contentView.addSubview(label); contentView.addSubview(control); contentView.addSubview(arrow); arrow.contentMode = .scaleAspectFit; backgroundColor = NativeUITheme.surface; selectionStyle = .none; label.textColor = NativeUITheme.body }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     func configure(_ row: NativeBusinessRow, inset: CGFloat, showsArrow: Bool) { self.inset = inset; label.text = row.title; label.numberOfLines = row.checked == nil ? 2 : 1; control.value = row.checked ?? false; control.isHidden = row.toggle == nil; arrow.isHidden = row.toggle != nil || row.action == nil || !showsArrow; control.accessibilityLabel = row.title; control.change = { [weak self] value in self?.control.value = row.checked ?? false; row.toggle?(value) }; selectionStyle = row.action == nil ? .none : .default; setNeedsLayout() }
     override func layoutSubviews() { super.layoutSubviews(); let r = bounds.width / 750; label.font = .systemFont(ofSize: 30 * r); label.frame = CGRect(x: inset * r, y: 0, width: bounds.width - (inset + 128) * r, height: contentView.bounds.height); control.frame = CGRect(x: bounds.width - (inset + 72) * r, y: 0, width: 88 * r, height: contentView.bounds.height); arrow.frame = CGRect(x: bounds.width - (inset + 40) * r, y: (bounds.height - 40 * r) / 2, width: 40 * r, height: 40 * r) }
@@ -184,10 +202,10 @@ final class NativeSecurityController: UIViewController {
     init(context: NativeBusinessContext) { self.context = context; step = context.profile.hasPassword ? 0 : 1; super.init(nibName: nil, bundle: nil); title = step == 0 ? "安全" : "重置密码" }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = .white; scroll.keyboardDismissMode = .interactive; view.addSubview(scroll)
-        phoneLabel.text = "手机号码"; phoneValue.text = context.profile.countryCode.replacingOccurrences(of: "+", with: "") + " " + context.profile.phoneMasked; phoneValue.textColor = NativeUITheme.secondary; divider.backgroundColor = UIColor(hex: 0xe1e3ea); heading.text = "修改密码"; oldLabel.text = "旧密码"
+        super.viewDidLoad(); view.backgroundColor = NativeUITheme.surface; scroll.keyboardDismissMode = .interactive; view.addSubview(scroll)
+        phoneLabel.text = "手机号码"; phoneValue.text = context.profile.countryCode.replacingOccurrences(of: "+", with: "") + " " + context.profile.phoneMasked; phoneValue.textColor = NativeUITheme.secondary; divider.backgroundColor = NativeUITheme.line; heading.text = "修改密码"; oldLabel.text = "旧密码"
         [phoneLabel, phoneValue, divider, heading, oldLabel, first, second].forEach { scroll.addSubview($0) }; view.addSubview(button)
-        for field in [first, second] { field.isSecureTextEntry = true; field.autocapitalizationType = .none; field.autocorrectionType = .no; field.layer.borderColor = UIColor(hex: 0xe1e3ea).cgColor; field.layer.borderWidth = 0.5; field.leftViewMode = .always; field.rightViewMode = .always; let eye = NativeUITheme.imageButton("uni_auth_eye_off", accessibility: "显示密码"); eye.frame = CGRect(x: 0, y: 0, width: 44, height: 44); eye.addAction(UIAction { [weak field, weak eye] _ in guard let field = field else { return }; field.isSecureTextEntry.toggle(); eye?.setImage(NativeUITheme.image(field.isSecureTextEntry ? "uni_auth_eye_off" : "uni_auth_eye"), for: .normal) }, for: .touchUpInside); field.rightView = eye; field.addTarget(self, action: #selector(changed), for: .editingChanged) }
+        for field in [first, second] { field.isSecureTextEntry = true; field.autocapitalizationType = .none; field.autocorrectionType = .no; field.backgroundColor = NativeUITheme.field; field.leftViewMode = .always; field.rightViewMode = .always; let eye = NativeUITheme.imageButton("uni_auth_eye_off", accessibility: "显示密码"); eye.setImage(NativeUITheme.templateImage("uni_auth_eye_off"), for: .normal); eye.tintColor = NativeUITheme.secondary; eye.frame = CGRect(x: 0, y: 0, width: 44, height: 44); eye.addAction(UIAction { [weak field, weak eye] _ in guard let field = field else { return }; field.isSecureTextEntry.toggle(); eye?.setImage(NativeUITheme.templateImage(field.isSecureTextEntry ? "uni_auth_eye_off" : "uni_auth_eye"), for: .normal) }, for: .touchUpInside); field.rightView = eye; field.addTarget(self, action: #selector(changed), for: .editingChanged) }
         button.setTitleColor(.white, for: .normal); button.addTarget(self, action: #selector(save), for: .touchUpInside)
         navigationItem.leftBarButtonItem = UIBarButtonItem(image: NativeUITheme.image("uni_icon_back"), style: .plain, target: self, action: #selector(back)); configure()
     }
@@ -205,7 +223,7 @@ final class NativeSecurityController: UIViewController {
         title = step == 0 ? "安全" : "重置密码"; [phoneLabel, phoneValue, divider, heading, oldLabel].forEach { $0.isHidden = step != 0 }; second.isHidden = step == 0
         first.placeholder = step == 0 ? "请输入旧密码" : "请输入新密码"; second.placeholder = "请再次输入新密码"; first.textContentType = step == 0 ? .password : .newPassword; second.textContentType = .newPassword; button.setTitle(step == 0 ? "下一步" : "確認", for: .normal); changed(); view.setNeedsLayout()
     }
-    @objc private func changed() { let text = first.text ?? ""; let valid = step == 0 ? !text.isEmpty : text.count >= 6 && text == second.text; button.isEnabled = valid && task == nil; button.backgroundColor = UIColor(hex: valid ? 0x0a2fc2 : 0xe1e4ea) }
+    @objc private func changed() { let text = first.text ?? ""; let valid = step == 0 ? !text.isEmpty : text.count >= 6 && text == second.text; button.isEnabled = valid && task == nil; button.backgroundColor = valid ? NativeUITheme.primary : NativeUITheme.field }
     @objc private func back() { guard task == nil else { return }; if step == 1, context.profile.hasPassword { oldPassword = nil; step = 0; first.text = ""; second.text = ""; configure() } else { navigationController?.popViewController(animated: true) } }
     @objc private func save() {
         guard task == nil, button.isEnabled else { return }; let value = first.text ?? ""; button.isEnabled = false
@@ -219,13 +237,16 @@ final class NativeSecurityController: UIViewController {
 
 @MainActor
 final class NativeAboutController: UIViewController {
-    private struct Distribution: Decodable { let schemaVersion: Int; let ios: NativeDistributionLinks? }
-    private let context: NativeBusinessContext; private let logo = UIImageView(image: NativeUITheme.image("uni_logo")); private let name = UILabel(); private let version = UILabel(); private let check = UIButton(type: .system); private let agreement = UIButton(type: .system); private let privacy = UIButton(type: .system); private var task: Task<Void, Never>?
+    private let context: NativeBusinessContext; private let logo = UIImageView(image: NativeUITheme.image("uni_logo")); private let name = UILabel(); private let version = UILabel(); private let check = UIButton(type: .system); private let agreement = UIButton(type: .system); private let privacy = UIButton(type: .system)
     init(context: NativeBusinessContext) { self.context = context; super.init(nibName: nil, bundle: nil); title = "关于我们" }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = .white; name.text = "易可聊"; version.text = "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""); version.textColor = UIColor(hex: 0x3a4558); check.setTitle("检查更新", for: .normal); check.setTitleColor(.white, for: .normal); check.backgroundColor = UIColor(hex: 0x0a2fc2); check.addTarget(self, action: #selector(checkUpdate), for: .touchUpInside); agreement.setTitle("用户协议", for: .normal); privacy.setTitle("隐私政策", for: .normal); agreement.addAction(UIAction { [weak self] _ in self?.navigationController?.pushViewController(LegalViewController(document: "agreement"), animated: true) }, for: .touchUpInside); privacy.addAction(UIAction { [weak self] _ in self?.navigationController?.pushViewController(LegalViewController(document: "privacy"), animated: true) }, for: .touchUpInside); [logo, name, version, check, agreement, privacy].forEach { view.addSubview($0) }; name.textAlignment = .center; version.textAlignment = .center; logo.clipsToBounds = true; logo.contentMode = .scaleAspectFit }
-    override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); let r = view.bounds.width / 750, center = view.bounds.midX, top = view.safeAreaInsets.top + 160 * r; logo.frame = CGRect(x: center - 80 * r, y: top, width: 160 * r, height: 160 * r); logo.layer.cornerRadius = 28 * r; name.frame = CGRect(x: 20, y: logo.frame.maxY + 32 * r, width: view.bounds.width - 40, height: 52 * r); name.font = .boldSystemFont(ofSize: 36 * r); version.frame = CGRect(x: 20, y: name.frame.maxY + 12 * r, width: view.bounds.width - 40, height: 40 * r); version.font = .systemFont(ofSize: 26 * r); check.frame = CGRect(x: center - 120 * r, y: version.frame.maxY + 48 * r, width: 240 * r, height: 80 * r); check.layer.cornerRadius = 12 * r; check.titleLabel?.font = .systemFont(ofSize: 28 * r, weight: .semibold); agreement.frame = CGRect(x: center - 180 * r, y: check.frame.maxY + 40 * r, width: 164 * r, height: 44 * r); privacy.frame = CGRect(x: center + 16 * r, y: agreement.frame.minY, width: 164 * r, height: 44 * r); [agreement, privacy].forEach { $0.titleLabel?.font = .systemFont(ofSize: 28 * r); $0.setTitleColor(UIColor(hex: 0x0a2fc2), for: .normal) } }
+    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = NativeUITheme.surface; name.text = "易可聊"; version.text = "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""); version.textColor = NativeUITheme.secondary; check.setTitle("检查更新", for: .normal); check.setTitleColor(.white, for: .normal); check.backgroundColor = UIColor(hex: 0x0a2fc2); check.addTarget(self, action: #selector(checkUpdate), for: .touchUpInside); agreement.setTitle("用户协议", for: .normal); privacy.setTitle("隐私政策", for: .normal); agreement.addAction(UIAction { [weak self] _ in self?.navigationController?.pushViewController(LegalViewController(document: "agreement"), animated: true) }, for: .touchUpInside); privacy.addAction(UIAction { [weak self] _ in self?.navigationController?.pushViewController(LegalViewController(document: "privacy"), animated: true) }, for: .touchUpInside); [logo, name, version, check, agreement, privacy].forEach { view.addSubview($0) }; name.textAlignment = .center; version.textAlignment = .center; logo.clipsToBounds = true; logo.contentMode = .scaleAspectFit }
+    override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); let r = view.bounds.width / 750, center = view.bounds.midX, top = view.safeAreaInsets.top + 160 * r; logo.frame = CGRect(x: center - 80 * r, y: top, width: 160 * r, height: 160 * r); logo.layer.cornerRadius = 28 * r; name.frame = CGRect(x: 20, y: logo.frame.maxY + 32 * r, width: view.bounds.width - 40, height: 52 * r); name.font = .boldSystemFont(ofSize: 36 * r); version.frame = CGRect(x: 20, y: name.frame.maxY + 12 * r, width: view.bounds.width - 40, height: 40 * r); version.font = .systemFont(ofSize: 26 * r); check.frame = CGRect(x: center - 120 * r, y: version.frame.maxY + 48 * r, width: 240 * r, height: 80 * r); check.layer.cornerRadius = 12 * r; check.titleLabel?.font = .systemFont(ofSize: 28 * r, weight: .semibold); agreement.frame = CGRect(x: center - 180 * r, y: check.frame.maxY + 40 * r, width: 164 * r, height: 44 * r); privacy.frame = CGRect(x: center + 16 * r, y: agreement.frame.minY, width: 164 * r, height: 44 * r); [agreement, privacy].forEach { $0.titleLabel?.font = .systemFont(ofSize: 28 * r); $0.setTitleColor(NativeUITheme.accent, for: .normal) } }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated) }
+#if DEBUG || NATIVE_TESTFLIGHT
+    private struct Distribution: Decodable { let schemaVersion: Int; let ios: NativeDistributionLinks? }
+    private var task: Task<Void, Never>?
+
     @objc private func checkUpdate() {
         guard task == nil else { return }; check.isEnabled = false; check.setTitle("检查中...", for: .normal)
         task = Task { defer { task = nil; check.isEnabled = true; check.setTitle("检查更新", for: .normal) }; do {
@@ -260,6 +281,12 @@ final class NativeAboutController: UIViewController {
         } catch { if !Task.isCancelled, navigationController?.topViewController === self, presentedViewController == nil { showNativeNotice(error.localizedDescription) } } }
     }
     override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); if isMovingFromParent { task?.cancel() } }
+#else
+    @objc private func checkUpdate() {
+        guard let url = URL(string: "https://apps.apple.com/app/id6826850037") else { return }
+        UIApplication.shared.open(url)
+    }
+#endif
 }
 
 @MainActor
@@ -273,7 +300,7 @@ final class NativeFavoritesController: NativeBusinessListController {
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
         super.viewDidLoad()
-        tableView.backgroundColor = .white
+        tableView.backgroundColor = NativeUITheme.surface
         tableView.register(NativeFavoriteCardCell.self, forCellReuseIdentifier: "favorite-card")
         emptyLabel.textAlignment = .center
         filter.selectedSegmentIndex = 0
@@ -352,7 +379,7 @@ final class NativeFavoritesController: NativeBusinessListController {
 @MainActor
 private final class NativeFavoriteCardCell: UITableViewCell {
     private let card = UIView(); private let preview = NativeRemoteImageView(); private let text = UILabel(); private let more = UIButton(type: .system); private var item: NativeFavorites?; private var action: (() -> Void)?
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) { super.init(style: .default, reuseIdentifier: reuseIdentifier); backgroundColor = .white; contentView.addSubview(card); [preview, text, more].forEach { card.addSubview($0) }; card.backgroundColor = UIColor(hex: 0xf3f4f7); preview.clipsToBounds = true; preview.contentMode = .scaleAspectFit; text.numberOfLines = 4; text.textColor = NativeUITheme.body; more.setTitle("⋮", for: .normal); more.setTitleColor(NativeUITheme.secondary, for: .normal); more.addTarget(self, action: #selector(menu), for: .touchUpInside); selectionStyle = .none }
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) { super.init(style: .default, reuseIdentifier: reuseIdentifier); backgroundColor = NativeUITheme.surface; contentView.addSubview(card); [preview, text, more].forEach { card.addSubview($0) }; card.backgroundColor = NativeUITheme.field; preview.clipsToBounds = true; preview.contentMode = .scaleAspectFit; text.numberOfLines = 4; text.textColor = NativeUITheme.body; more.setTitle("⋮", for: .normal); more.setTitleColor(NativeUITheme.secondary, for: .normal); more.addTarget(self, action: #selector(menu), for: .touchUpInside); selectionStyle = .none }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     func configure(_ item: NativeFavorites, policy: MediaURLPolicy, action: @escaping () -> Void) { self.item = item; self.action = action; let parsed = FavoriteContent(type: item.type, content: item.content); preview.isHidden = !["image", "video"].contains(item.type); text.isHidden = !preview.isHidden; if !preview.isHidden { preview.load(item.type == "video" ? parsed.thumbnail : parsed.url, policy: policy, variant: .list) } else { preview.cancel() }; text.text = item.type == "voice" ? "语音 \(parsed.duration / 60):\(String(format: "%02d", parsed.duration % 60))" : item.type == "file" ? (parsed.filename.isEmpty ? "文件" : parsed.filename) : item.content; setNeedsLayout() }
     override func layoutSubviews() { super.layoutSubviews(); let r = bounds.width / 750; card.frame = CGRect(x: 32 * r, y: 4 * r, width: bounds.width - 64 * r, height: bounds.height - 28 * r); card.layer.cornerRadius = 16 * r; more.frame = CGRect(x: card.bounds.width - 64 * r, y: 12 * r, width: 56 * r, height: 64 * r); more.titleLabel?.font = .systemFont(ofSize: 36 * r); preview.frame = CGRect(x: 28 * r, y: 20 * r, width: card.bounds.width - 112 * r, height: card.bounds.height - 40 * r); text.frame = CGRect(x: 28 * r, y: 20 * r, width: card.bounds.width - 112 * r, height: card.bounds.height - 40 * r); text.font = .systemFont(ofSize: 30 * r) }

@@ -7,16 +7,18 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
     enum Mode { case register, resetPassword, smsLogin }
     private let configuration: APIConfiguration; private let deviceID: String; private let mode: Mode
     private let onAuthenticated: ((BusinessAccountSession) -> Void)?
-    private let scroll = UIScrollView(); private let country = UIButton(type: .system)
+    private let scroll = NativeAuthFormScrollView(); private let country = UIButton(type: .system)
     private let phone = UITextField(); private let code = UITextField(); private let password = UITextField(); private let confirmation = UITextField()
-    private let sendCode = UIButton(type: .system); private let submit = UIButton(type: .system); private let consent = UIButton(type: .system)
-    private let gradient = CAGradientLayer(); private let heading = UILabel(); private let legal = UITextView()
+    private let sendCode = UIButton(type: .system); private let submit = UIButton(type: .system)
+    private lazy var consent = NativeAuthConsentView(delegate: self)
+    private let feedback = UILabel()
+    private let gradient = CAGradientLayer(); private let heading = UILabel()
     private let logo = UIImageView(image: NativeUITheme.image("uni_logo"))
-    private let eye = NativeUITheme.imageButton("uni_auth_eye_off", accessibility: "显示密码")
-    private let confirmationEye = NativeUITheme.imageButton("uni_auth_eye_off", accessibility: "显示确认密码")
+    private lazy var passwordRow = NativeAuthPasswordRow(field: password)
+    private lazy var confirmationRow = NativeAuthPasswordRow(field: confirmation, fieldName: "确认密码")
     private var resetStep = 1
     private let countries = [("中国", "+86"), ("中国香港", "+852"), ("美国", "+1"), ("新加坡", "+65"), ("马来西亚", "+60")]
-    private var selected = 0; private var agreed = false; private var busy = false; private var deadline: Date?; private var timer: Timer?
+    private var selected = 0; private var busy = false; private var deadline: Date?; private var timer: Timer?
     private var operation = UUID()
     private var operationTask: Task<Void, Never>?
     init(configuration: APIConfiguration, deviceID: String, mode: Mode, onAuthenticated: ((BusinessAccountSession) -> Void)? = nil) {
@@ -35,40 +37,53 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel)); sheet.popoverPresentationController?.sourceView = country; present(sheet, animated: true)
     }
     override func viewDidLoad() {
-        super.viewDidLoad(); gradient.colors = [UIColor(hex: 0x2f9de2).cgColor, UIColor(hex: 0x1c41c7).cgColor, UIColor(hex: 0x0c1b54).cgColor]; gradient.startPoint = CGPoint(x: 0.78, y: 0.915); gradient.endPoint = CGPoint(x: 0.22, y: 0.085); view.layer.addSublayer(gradient)
-        if mode == .resetPassword { navigationItem.leftBarButtonItem = UIBarButtonItem(image: NativeUITheme.image("uni_icon_back"), style: .plain, target: self, action: #selector(resetBack)) }
-        view.addSubview(scroll); scroll.keyboardDismissMode = .interactive
+        super.viewDidLoad()
+        gradient.colors = [UIColor(hex: 0x2f9de2).cgColor, UIColor(hex: 0x1c41c7).cgColor, UIColor(hex: 0x0c1b54).cgColor]; gradient.startPoint = CGPoint(x: 0.78, y: 0.915); gradient.endPoint = CGPoint(x: 0.22, y: 0.085); view.layer.addSublayer(gradient)
+        if mode == .resetPassword { navigationItem.leftBarButtonItem = UIBarButtonItem(image: NativeUITheme.templateImage("uni_icon_back"), style: .plain, target: self, action: #selector(resetBack)) }
+        scroll.install(in: view, fields: [phone, code, password, confirmation])
+        phone.accessibilityIdentifier = "authPhone"
+        code.accessibilityIdentifier = "authCode"
+        password.accessibilityIdentifier = "authPassword"
+        confirmation.accessibilityIdentifier = "authConfirmation"
         heading.text = title; heading.font = .boldSystemFont(ofSize: 26); heading.textColor = .white; heading.textAlignment = .center
-        [logo, heading, country, phone, code, sendCode, password, confirmation, consent, legal, submit].forEach { scroll.addSubview($0) }
+        [logo, heading, country, phone, code, sendCode, passwordRow, confirmationRow, consent, submit, feedback].forEach { scroll.addSubview($0) }
+        submit.accessibilityIdentifier = "authSubmit"
+        feedback.accessibilityIdentifier = "authFeedback"
+        feedback.textColor = .white
+        feedback.font = .systemFont(ofSize: 14)
+        feedback.textAlignment = .center
+        feedback.numberOfLines = 0
         logo.contentMode = .scaleAspectFit; logo.layer.cornerRadius = 12; logo.clipsToBounds = true
-        country.setTitle("中国 +86 ▾", for: .normal); country.setTitleColor(NativeUITheme.body, for: .normal); country.backgroundColor = .white; country.layer.cornerRadius = 12; country.addTarget(self, action: #selector(selectCountry), for: .touchUpInside)
+        country.setTitle("中国 +86 ▾", for: .normal); country.setTitleColor(NativeUITheme.body, for: .normal); country.backgroundColor = NativeUITheme.surface; country.layer.cornerRadius = 12; country.addTarget(self, action: #selector(selectCountry), for: .touchUpInside)
         for (field, placeholder) in [(phone, "请输入手机号码"), (code, "请输入验证码"), (password, "请设置密码"), (confirmation, "请再次输入密码")] {
-            field.placeholder = placeholder; field.font = .systemFont(ofSize: 15); field.backgroundColor = UIColor(hex: 0xf8fafc); field.layer.cornerRadius = 12
-            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1)); field.leftViewMode = .always; field.autocapitalizationType = .none; field.autocorrectionType = .no
+            field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: NativeUITheme.secondary])
+            field.font = .systemFont(ofSize: 15)
+            field.textColor = NativeUITheme.body
+            field.tintColor = NativeUITheme.accent
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+        }
+        for field in [phone, code] {
+            field.backgroundColor = NativeUITheme.authField
+            field.layer.cornerRadius = 12
+            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1))
+            field.leftViewMode = .always
         }
         phone.keyboardType = .numberPad; phone.textContentType = .telephoneNumber; code.keyboardType = .numberPad; code.textContentType = .oneTimeCode
         password.isSecureTextEntry = true; confirmation.isSecureTextEntry = true; password.textContentType = .newPassword; confirmation.textContentType = .newPassword
-        eye.frame = CGRect(x: 0, y: 0, width: 44, height: 50); eye.imageEdgeInsets = UIEdgeInsets(top: 14, left: 11, bottom: 14, right: 11); password.rightView = eye; password.rightViewMode = .always
-        eye.addAction(UIAction { [weak self] _ in guard let self = self else { return }; self.password.isSecureTextEntry.toggle(); self.eye.setImage(NativeUITheme.image(self.password.isSecureTextEntry ? "uni_auth_eye_off" : "uni_auth_eye"), for: .normal) }, for: .touchUpInside)
-        confirmationEye.frame = eye.frame; confirmationEye.imageEdgeInsets = eye.imageEdgeInsets; confirmation.rightView = confirmationEye; confirmation.rightViewMode = .always
-        confirmationEye.addAction(UIAction { [weak self] _ in guard let self = self else { return }; self.confirmation.isSecureTextEntry.toggle(); self.confirmationEye.setImage(NativeUITheme.image(self.confirmation.isSecureTextEntry ? "uni_auth_eye_off" : "uni_auth_eye"), for: .normal) }, for: .touchUpInside)
-        password.isHidden = mode == .smsLogin; confirmation.isHidden = mode == .smsLogin
-        sendCode.setTitle("获取验证码", for: .normal); sendCode.setTitleColor(UIColor(hex: 0x245bd6), for: .normal); sendCode.backgroundColor = UIColor(hex: 0xf8fafc); sendCode.layer.cornerRadius = 12; sendCode.titleLabel?.font = .systemFont(ofSize: 13); sendCode.addTarget(self, action: #selector(requestCode), for: .touchUpInside)
-        consent.setTitle("□ 我已阅读并同意", for: .normal); consent.setTitleColor(.white, for: .normal); consent.titleLabel?.font = .systemFont(ofSize: 12); consent.addTarget(self, action: #selector(toggleConsent), for: .touchUpInside)
-        legal.backgroundColor = .clear; legal.isEditable = false; legal.isScrollEnabled = false; legal.textContainerInset = .zero; legal.textContainer.lineFragmentPadding = 0; legal.delegate = self
-        let legalText = NSMutableAttributedString(string: "用户协议和隐私政策", attributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.white])
-        for (title, name) in [("用户协议", "agreement"), ("隐私政策", "privacy")] { legalText.addAttribute(.link, value: "imlegal://\(name)", range: (legalText.string as NSString).range(of: title)) }
-        legal.attributedText = legalText; legal.linkTextAttributes = [.foregroundColor: UIColor.white, .underlineStyle: NSUnderlineStyle.single.rawValue]
-        consent.isHidden = mode == .resetPassword; legal.isHidden = mode == .resetPassword
-        submit.backgroundColor = .white; submit.layer.cornerRadius = 12; submit.setTitle(title, for: .normal); submit.setTitleColor(NativeUITheme.primary, for: .normal); submit.addTarget(self, action: #selector(submitForm), for: .touchUpInside)
+        passwordRow.isHidden = mode == .smsLogin
+        confirmationRow.isHidden = mode == .smsLogin
+        sendCode.setTitle("获取验证码", for: .normal); sendCode.setTitleColor(NativeUITheme.accent, for: .normal); sendCode.backgroundColor = NativeUITheme.authField; sendCode.layer.cornerRadius = 12; sendCode.titleLabel?.font = .systemFont(ofSize: 13); sendCode.addTarget(self, action: #selector(requestCode), for: .touchUpInside)
+        consent.isHidden = mode == .resetPassword
+        submit.backgroundColor = NativeUITheme.surface; submit.layer.cornerRadius = 12; submit.setTitle(title, for: .normal); submit.setTitleColor(NativeUITheme.accent, for: .normal); submit.addTarget(self, action: #selector(submitForm), for: .touchUpInside)
     }
     @objc private func resetBack() {
         guard !busy else { return }
-        if resetStep == 2 { resetStep = 1; password.text = ""; view.setNeedsLayout() }
+        if resetStep == 2 { resetStep = 1; password.text = ""; showFormFeedback(nil) }
         else { navigationController?.popViewController(animated: true) }
     }
     override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews(); gradient.frame = view.bounds; scroll.frame = view.bounds
+        super.viewDidLayoutSubviews(); gradient.frame = view.bounds
         let width = min(400, view.bounds.width - 48), x = (view.bounds.width - width) / 2, y = view.safeAreaInsets.top + 24
         logo.frame = CGRect(x: (view.bounds.width - 44) / 2, y: y, width: 44, height: 44)
         heading.frame = CGRect(x: x, y: logo.frame.maxY + 24, width: width, height: 36)
@@ -77,16 +92,23 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
         phone.frame = CGRect(x: x + 112, y: form, width: width - 112, height: 52)
         code.frame = CGRect(x: x, y: form + 68, width: width, height: 52); code.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 112, height: 50)); code.rightViewMode = .always
         sendCode.frame = CGRect(x: code.frame.maxX - 114, y: code.frame.minY + 1, width: 110, height: 50)
-        password.frame = CGRect(x: x, y: form + 136, width: width, height: 52); confirmation.frame = CGRect(x: x, y: form + 204, width: width, height: 52)
+        passwordRow.frame = CGRect(x: x, y: form + 136, width: width, height: 52)
+        confirmationRow.frame = CGRect(x: x, y: form + 204, width: width, height: 52)
         if mode == .resetPassword {
             country.isHidden = resetStep == 2; phone.isHidden = resetStep == 2; code.isHidden = resetStep == 2; sendCode.isHidden = resetStep == 2
-            password.isHidden = resetStep == 1; confirmation.isHidden = true
-            if resetStep == 2 { password.frame.origin.y = form }
+            passwordRow.isHidden = resetStep == 1
+            confirmationRow.isHidden = true
+            if resetStep == 2 { passwordRow.frame.origin.y = form }
             heading.text = resetStep == 1 ? "忘记密码" : "设置新密码"; submit.setTitle(resetStep == 1 ? "下一步" : "确认", for: .normal)
         }
-        let bottom = mode == .smsLogin ? code.frame.maxY : mode == .resetPassword ? (resetStep == 1 ? code.frame.maxY : password.frame.maxY) : confirmation.frame.maxY
-        consent.frame = CGRect(x: x, y: bottom + 14, width: width / 2, height: 34); legal.frame = CGRect(x: x + width / 2, y: bottom + 14, width: width / 2, height: 34)
-        submit.frame = CGRect(x: x, y: bottom + 66, width: width, height: 48); scroll.contentSize = CGSize(width: view.bounds.width, height: submit.frame.maxY + 40)
+        let bottom = mode == .smsLogin ? code.frame.maxY : mode == .resetPassword ? (resetStep == 1 ? code.frame.maxY : passwordRow.frame.maxY) : confirmationRow.frame.maxY
+        let legalHeight = consent.height(forWidth: width)
+        consent.frame = CGRect(x: x, y: bottom + 24, width: width, height: legalHeight)
+        let submitY = consent.isHidden ? bottom + 66 : consent.frame.maxY + 20
+        submit.frame = CGRect(x: x, y: submitY, width: width, height: 48)
+        let feedbackHeight = feedback.text?.isEmpty == false ? feedback.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height : 0
+        feedback.frame = CGRect(x: x, y: submit.frame.maxY + 12, width: width, height: feedbackHeight)
+        scroll.contentSize = CGSize(width: view.bounds.width, height: feedback.frame.maxY + 28)
     }
     private func validatedPhone() throws -> String {
         let number = (phone.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -96,7 +118,11 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
     private func setBusy(_ value: Bool) { busy = value; submit.isEnabled = !value; country.isEnabled = !value; phone.isEnabled = !value; code.isEnabled = !value; password.isEnabled = !value; confirmation.isEnabled = !value; updateCountdown() }
     @objc private func requestCode() {
         guard !busy, deadline == nil || deadline! <= Date() else { return }
-        guard mode == .resetPassword || agreed else { showNativeNotice("请先阅读并同意用户协议与隐私政策。"); return }
+        view.endEditing(true)
+        guard mode == .resetPassword || consent.isAgreed else {
+            consent.confirmAgreement(in: self) { [weak self] in self?.requestCode() }
+            return
+        }
         do {
             let number = try validatedPhone(), countryCode = countries[selected].1, id = UUID(); operation = id; setBusy(true)
             operationTask = Task { defer { if operation == id { setBusy(false); operationTask = nil } }; do {
@@ -106,14 +132,28 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
         } catch { showNativeNotice(error.localizedDescription) }
     }
     private func updateCountdown() { let remaining = max(0, Int(ceil(deadline?.timeIntervalSinceNow ?? 0))); sendCode.isEnabled = !busy && remaining == 0; sendCode.setTitle(remaining > 0 ? "\(remaining) 秒后重发" : "获取验证码", for: .normal); if remaining == 0 { timer?.invalidate(); timer = nil } }
-    @objc private func toggleConsent() { agreed.toggle(); consent.setTitle(agreed ? "☑ 我已阅读并同意" : "□ 我已阅读并同意", for: .normal) }
     func textView(_ textView: UITextView, shouldInteractWith URL: URL, in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
         guard URL.scheme == "imlegal", let document = URL.host, ["agreement", "privacy"].contains(document) else { return false }
         navigationController?.pushViewController(LegalViewController(document: document), animated: true)
         return false
     }
+    private func showFormFeedback(_ message: String?) {
+        feedback.text = message
+        view.setNeedsLayout()
+        guard let message else { return }
+        view.layoutIfNeeded()
+        scroll.scrollRectToVisible(feedback.frame.insetBy(dx: 0, dy: -12), animated: true)
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
+
     @objc private func submitForm() {
-        guard !busy else { return }; guard mode == .resetPassword || agreed else { showNativeNotice("请先阅读并同意用户协议与隐私政策。"); return }
+        guard !busy else { return }
+        view.endEditing(true)
+        showFormFeedback(nil)
+        guard mode == .resetPassword || consent.isAgreed else {
+            consent.confirmAgreement(in: self) { [weak self] in self?.submitForm() }
+            return
+        }
         do {
             let number = try validatedPhone(), code = self.code.text ?? "", secret = password.text ?? "", countryCode = countries[selected].1
             guard !code.isEmpty else { throw APIError.business(code: -1, message: "请输入验证码。") }
@@ -136,8 +176,8 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
                         guard let self = self else { return }; self.onAuthenticated?(account)
                     }; navigationController?.pushViewController(onboarding, animated: true)
                 } else { onAuthenticated?(account) }
-            } catch { if operation == id && !Task.isCancelled { showNativeNotice(error.localizedDescription) } } }
-        } catch { showNativeNotice(error.localizedDescription) }
+            } catch { if operation == id && !Task.isCancelled { showFormFeedback(error.localizedDescription) } } }
+        } catch { showFormFeedback(error.localizedDescription) }
     }
     deinit { timer?.invalidate() }
 }
@@ -150,13 +190,14 @@ final class NativeOnboardingController: UIViewController, PHPickerViewController
     init(account: BusinessAccountSession, configuration: APIConfiguration, completed: @escaping (BusinessAccountSession) -> Void) { self.account = account; self.configuration = configuration; self.completed = completed; super.init(nibName: nil, bundle: nil); title = "完善资料" }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); gradient.colors = [UIColor(hex: 0x2f9de2).cgColor, UIColor(hex: 0x1c41c7).cgColor, UIColor(hex: 0x0c1b54).cgColor]; gradient.startPoint = CGPoint(x: 0.78, y: 0.915); gradient.endPoint = CGPoint(x: 0.22, y: 0.085); view.layer.addSublayer(gradient)
+        super.viewDidLoad()
+        gradient.colors = [UIColor(hex: 0x2f9de2).cgColor, UIColor(hex: 0x1c41c7).cgColor, UIColor(hex: 0x0c1b54).cgColor]; gradient.startPoint = CGPoint(x: 0.78, y: 0.915); gradient.endPoint = CGPoint(x: 0.22, y: 0.085); view.layer.addSublayer(gradient)
         heading.text = "还差一步！"; heading.textColor = .white; heading.font = .boldSystemFont(ofSize: 28)
         subtitle.text = "请输入你的个人资料，以完成注册流程"; subtitle.textColor = .white; subtitle.font = .systemFont(ofSize: 14)
         avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true; avatar.load(account.profile.avatar, policy: MediaURLPolicy(businessBaseURL: configuration.baseURL, accountScope: account.profile.id)); avatar.isUserInteractionEnabled = true; avatar.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(pick)))
-        name.backgroundColor = .white; name.layer.cornerRadius = 10; name.placeholder = "用户昵称"; name.text = account.profile.nickname; name.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1)); name.leftViewMode = .always; name.addTarget(self, action: #selector(nameChanged), for: .editingChanged)
+        name.backgroundColor = NativeUITheme.authField; name.textColor = NativeUITheme.body; name.tintColor = NativeUITheme.accent; name.layer.cornerRadius = 10; name.attributedPlaceholder = NSAttributedString(string: "用户昵称", attributes: [.foregroundColor: NativeUITheme.secondary]); name.text = account.profile.nickname; name.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1)); name.leftViewMode = .always; name.addTarget(self, action: #selector(nameChanged), for: .editingChanged)
         count.textColor = .white; count.font = .systemFont(ofSize: 12)
-        join.setTitle("立即加入", for: .normal); join.backgroundColor = .white; join.layer.cornerRadius = 12; join.setTitleColor(NativeUITheme.primary, for: .normal); join.addTarget(self, action: #selector(save), for: .touchUpInside)
+        join.setTitle("立即加入", for: .normal); join.backgroundColor = NativeUITheme.surface; join.layer.cornerRadius = 12; join.setTitleColor(NativeUITheme.accent, for: .normal); join.addTarget(self, action: #selector(save), for: .touchUpInside)
         skip.setTitle("可稍后在个人页面设定头像和昵称", for: .normal); skip.setTitleColor(.white, for: .normal); skip.titleLabel?.font = .systemFont(ofSize: 12); skip.addTarget(self, action: #selector(skipNow), for: .touchUpInside)
         [heading, subtitle, avatar, name, count, join, skip].forEach { view.addSubview($0) }; nameChanged()
     }

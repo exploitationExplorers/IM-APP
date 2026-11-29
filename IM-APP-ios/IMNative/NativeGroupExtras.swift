@@ -43,9 +43,9 @@ final class NativeGroupAdministratorsController: NativeBusinessListController, U
         super.viewDidLoad(); search.searchResultsUpdater = self; search.obscuresBackgroundDuringPresentation = false; search.searchBar.placeholder = "搜索"; navigationItem.searchController = search
         if !adding, group.isOwner { navigationItem.rightBarButtonItem = UIBarButtonItem(title: "新增", style: .plain, target: self, action: #selector(right)) }
         if adding {
-            view.backgroundColor = .white; tableView.backgroundColor = .white
+            view.backgroundColor = NativeUITheme.surface; tableView.backgroundColor = NativeUITheme.surface
             tableView.register(NativeAdministratorCandidateCell.self, forCellReuseIdentifier: "admin-candidate")
-            footer.backgroundColor = .white; footer.addSubview(confirmButton); tableView.addSubview(footer)
+            footer.backgroundColor = NativeUITheme.surface; footer.addSubview(confirmButton); tableView.addSubview(footer)
             confirmButton.setTitle("确认", for: .normal); confirmButton.setTitleColor(.white, for: .normal)
             confirmButton.backgroundColor = NativeUITheme.primary; confirmButton.addTarget(self, action: #selector(right), for: .touchUpInside)
             confirmButton.isEnabled = false; confirmButton.alpha = 0.45
@@ -112,7 +112,7 @@ private final class NativeAdministratorCandidateCell: UITableViewCell {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         [avatar, name, selection].forEach { contentView.addSubview($0) }; selectionStyle = .none
         avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true; name.lineBreakMode = .byTruncatingTail
-        name.textColor = UIColor(hex: 0x1d1d1d); selection.layer.borderWidth = 1; backgroundColor = .white
+        name.textColor = NativeUITheme.body; selection.layer.borderWidth = 1; backgroundColor = NativeUITheme.surface
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func prepareForReuse() { super.prepareForReuse(); avatar.cancel(); name.text = nil }
@@ -139,12 +139,12 @@ final class NativeAnnouncementEditor: UIViewController, PHPickerViewControllerDe
     init(context: NativeBusinessContext, groupID: String, item: NativeAnnouncement? = nil) { self.context = context; self.groupID = groupID; self.item = item; kept = item?.images ?? []; super.init(nibName: nil, bundle: nil); title = item == nil ? "发布群公告" : "编辑群公告"; text.text = item?.content ?? "" }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = UIColor(hex: 0xf5f6f8)
+        super.viewDidLoad(); view.backgroundColor = NativeUITheme.page
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "发布", style: .done, target: self, action: #selector(save))
         let scroll = UIScrollView(); scroll.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(scroll)
         let stack = UIStackView(); stack.axis = .vertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = false; scroll.addSubview(stack)
         NSLayoutConstraint.activate([scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor), scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor), stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 20), stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20), stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20), stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -12), stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)])
-        text.font = .systemFont(ofSize: 16); text.backgroundColor = .white; text.heightAnchor.constraint(equalToConstant: 210).isActive = true; stack.addArrangedSubview(text)
+        text.font = .systemFont(ofSize: 16); text.backgroundColor = NativeUITheme.surface; text.textColor = NativeUITheme.body; text.tintColor = NativeUITheme.accent; text.heightAnchor.constraint(equalToConstant: 210).isActive = true; stack.addArrangedSubview(text)
         imageStack.axis = .vertical; imageStack.spacing = 8; stack.addArrangedSubview(imageStack)
         let add = UIButton(type: .system); add.setTitle("＋ 添加公告图片", for: .normal); add.addTarget(self, action: #selector(images), for: .touchUpInside); stack.addArrangedSubview(add); render()
     }

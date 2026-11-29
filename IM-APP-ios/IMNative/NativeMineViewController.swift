@@ -22,7 +22,7 @@ final class NativeMineViewController: UIViewController {
     init(service: NativeIMService) { self.service = service; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = UIColor(hex: 0xf5f6f8); view.addSubview(scroll)
+        super.viewDidLoad(); view.backgroundColor = NativeUITheme.page; view.addSubview(scroll)
         scroll.contentInsetAdjustmentBehavior = .never; NativeUITheme.useCustomScrollEdges(scroll); scroll.addSubview(hero); hero.backgroundColor = NativeUITheme.primary
         [background, heading, avatar, nickname, edit, qr].forEach { hero.addSubview($0) }
         background.contentMode = .scaleAspectFill; background.clipsToBounds = true; background.alpha = 1
@@ -73,11 +73,16 @@ final class NativeMineViewController: UIViewController {
 private final class NativeMineMenuButton: UIButton {
     private let icon = UIImageView()
     private let name = UILabel()
-    private let chevron = UIImageView(image: NativeUITheme.image("uni_mine_icon_chevron"))
+    private let chevron = UIImageView(image: NativeUITheme.templateImage("uni_mine_icon_chevron"))
     init(title: String, icon asset: String, logout: Bool) {
         super.init(frame: .zero)
-        backgroundColor = .white; icon.image = NativeUITheme.image(asset); name.text = title
-        name.textColor = logout ? UIColor(hex: 0xdc2828) : NativeUITheme.body
+        backgroundColor = NativeUITheme.surface
+        let foreground = logout ? NativeUITheme.danger : NativeUITheme.body
+        icon.image = NativeUITheme.templateImage(asset)
+        icon.tintColor = foreground
+        name.text = title
+        name.textColor = foreground
+        chevron.tintColor = NativeUITheme.secondary
         icon.contentMode = .scaleAspectFit; chevron.contentMode = .scaleAspectFit; chevron.isHidden = logout
         [icon, name, chevron].forEach { addSubview($0) }
         accessibilityLabel = title; accessibilityIdentifier = "mineMenu_" + asset
@@ -97,10 +102,10 @@ final class NativeProfileController: NativeBusinessListController, PHPickerViewC
     private let service: NativeIMService?
     private var avatarSelection = UUID()
     private var avatarProgress: Progress?
-    private let avatarHeader = UIView(); private let profileAvatar = NativeRemoteImageView(); private let avatarArrow = UIImageView(image: NativeUITheme.image("uni_mine_icon_chevron"))
+    private let avatarHeader = UIView(); private let profileAvatar = NativeRemoteImageView(); private let avatarArrow = UIImageView(image: NativeUITheme.templateImage("uni_mine_icon_chevron"))
     init(context: NativeBusinessContext, service: NativeIMService? = nil) { self.service = service; super.init(title: "个人资料", context: context) }
     override func viewDidLoad() {
-        super.viewDidLoad(); avatarHeader.backgroundColor = UIColor(hex: 0xf5f6f8); avatarHeader.addSubview(profileAvatar); avatarHeader.addSubview(avatarArrow); profileAvatar.contentMode = .scaleAspectFill; profileAvatar.clipsToBounds = true; avatarHeader.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(chooseAvatarFromHeader))); tableView.tableHeaderView = avatarHeader; tableView.register(NativeProfileIDCell.self, forCellReuseIdentifier: "profile-id")
+        super.viewDidLoad(); avatarHeader.backgroundColor = NativeUITheme.page; avatarHeader.addSubview(profileAvatar); avatarHeader.addSubview(avatarArrow); profileAvatar.contentMode = .scaleAspectFill; profileAvatar.clipsToBounds = true; avatarHeader.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(chooseAvatarFromHeader))); tableView.tableHeaderView = avatarHeader; tableView.register(NativeProfileIDCell.self, forCellReuseIdentifier: "profile-id")
     }
     override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); let r: (CGFloat) -> CGFloat = { NativeUITheme.rpx($0, width: self.view.bounds.width) }; let frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: r(168)); if avatarHeader.frame != frame { avatarHeader.frame = frame; tableView.tableHeaderView = avatarHeader }; profileAvatar.frame = CGRect(x: r(32), y: r(24), width: r(120), height: r(120)); profileAvatar.layer.cornerRadius = r(60); avatarArrow.frame = CGRect(x: view.bounds.width - r(72), y: r(64), width: r(40), height: r(40)); avatarArrow.contentMode = .scaleAspectFit }
     @objc private func chooseAvatarFromHeader() { pickAvatar() }
@@ -185,11 +190,11 @@ final class NativeQRCodeController: UIViewController {
     init(context: NativeBusinessContext, groupID: String? = nil, service: NativeIMService? = nil) { self.context = context; self.groupID = groupID; self.service = service; super.init(nibName: nil, bundle: nil); title = groupID == nil ? "二维码" : "群二维码" }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = UIColor(hex: 0xf3f4f7); scroll.contentInsetAdjustmentBehavior = .never; view.addSubview(scroll); scroll.addSubview(card); card.backgroundColor = .white
-        image.contentMode = .scaleAspectFit; image.layer.magnificationFilter = .nearest; avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true; avatar.backgroundColor = UIColor(hex: 0xeef1f6)
+        super.viewDidLoad(); view.backgroundColor = NativeUITheme.page; scroll.contentInsetAdjustmentBehavior = .never; view.addSubview(scroll); scroll.addSubview(card); card.backgroundColor = NativeUITheme.surface
+        image.contentMode = .scaleAspectFit; image.layer.magnificationFilter = .nearest; image.backgroundColor = .white; avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true; avatar.backgroundColor = UIColor(hex: 0xeef1f6)
         label.text = context.profile.nickname; label.textColor = NativeUITheme.body; initial.textColor = .white; initial.textAlignment = .center; initial.backgroundColor = NativeUITheme.primary; initial.clipsToBounds = true
         errorLabel.numberOfLines = 0; errorLabel.textAlignment = .center; errorLabel.textColor = NativeUITheme.secondary
-        [avatar, initial, label, image, errorLabel].forEach { card.addSubview($0) }; view.addSubview(footer); footer.backgroundColor = .white; divider.backgroundColor = UIColor(hex: 0xe1e3ea); footer.addSubview(divider)
+        [avatar, initial, label, image, errorLabel].forEach { card.addSubview($0) }; view.addSubview(footer); footer.backgroundColor = NativeUITheme.surface; divider.backgroundColor = NativeUITheme.line; footer.addSubview(divider)
         configure(saveButton, title: "保存", icon: "uni_icon_download", action: #selector(save)); configure(shareButton, title: "分享", icon: "uni_icon_share", action: #selector(share))
         var actions = [UIBarButtonItem(customView: makeNavButton("uni_icon_share", label: "分享", action: #selector(share)))]
         if service != nil { actions.append(UIBarButtonItem(customView: makeNavButton("uni_icon_scan", label: "扫一扫", action: #selector(scan)))) }; navigationItem.rightBarButtonItems = actions
@@ -198,9 +203,9 @@ final class NativeQRCodeController: UIViewController {
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated); load() }
     override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); loadID = UUID(); loadTask?.cancel(); loadTask = nil; saveTask?.cancel(); saveTask = nil }
     private func configure(_ button: UIButton, title: String, icon: String, action: Selector) {
-        let picture = UIImageView(image: NativeUITheme.image(icon)); picture.tag = 1; picture.contentMode = .scaleAspectFit; let text = NativeUITheme.label(title, size: 12, color: NativeUITheme.secondary); text.tag = 2; text.textAlignment = .center; button.addSubview(picture); button.addSubview(text); button.accessibilityLabel = title; button.addTarget(self, action: action, for: .touchUpInside); footer.addSubview(button)
+        let picture = UIImageView(image: NativeUITheme.templateImage(icon)); picture.tintColor = NativeUITheme.body; picture.tag = 1; picture.contentMode = .scaleAspectFit; let text = NativeUITheme.label(title, size: 12, color: NativeUITheme.secondary); text.tag = 2; text.textAlignment = .center; button.addSubview(picture); button.addSubview(text); button.accessibilityLabel = title; button.addTarget(self, action: action, for: .touchUpInside); footer.addSubview(button)
     }
-    private func makeNavButton(_ icon: String, label: String, action: Selector) -> UIButton { let button = NativeUITheme.imageButton(icon, accessibility: label); button.frame = CGRect(x: 0, y: 0, width: 32, height: 32); button.imageEdgeInsets = UIEdgeInsets(top: 5, left: 5, bottom: 5, right: 5); button.addTarget(self, action: action, for: .touchUpInside); return button }
+    private func makeNavButton(_ icon: String, label: String, action: Selector) -> UIButton { let button = NativeUITheme.imageButton(icon, accessibility: label); button.setImage(NativeUITheme.templateImage(icon), for: .normal); button.tintColor = NativeUITheme.body; button.frame = CGRect(x: 0, y: 0, width: 32, height: 32); button.imageEdgeInsets = UIEdgeInsets(top: 5, left: 5, bottom: 5, right: 5); button.addTarget(self, action: action, for: .touchUpInside); return button }
     private func load() {
         loadTask?.cancel(); let id = UUID(); loadID = id; payload = ""; image.image = nil; errorLabel.text = "加载中..."; saveButton.isEnabled = false; shareButton.isEnabled = false
         loadTask = Task { [weak self] in
@@ -248,9 +253,9 @@ final class NativeQRCodeController: UIViewController {
 }
 
 private final class NativeProfileIDCell: UITableViewCell {
-    private let label = UILabel(); private let value = UILabel(); private let copyButton = UIButton(type: .system); private let arrow = UIImageView(image: NativeUITheme.image("uni_mine_icon_chevron"))
+    private let label = UILabel(); private let value = UILabel(); private let copyButton = UIButton(type: .system); private let arrow = UIImageView(image: NativeUITheme.templateImage("uni_mine_icon_chevron"))
     var publicID = "" { didSet { value.text = publicID } }; var copyID: (() -> Void)?
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) { super.init(style: .default, reuseIdentifier: reuseIdentifier); label.text = "聊天号"; copyButton.setTitle("复制", for: .normal); copyButton.setTitleColor(NativeUITheme.primary, for: .normal); copyButton.addTarget(self, action: #selector(copyTapped), for: .touchUpInside); [label, value, copyButton, arrow].forEach { contentView.addSubview($0) }; value.textColor = NativeUITheme.secondary; arrow.contentMode = .scaleAspectFit }
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) { super.init(style: .default, reuseIdentifier: reuseIdentifier); label.text = "聊天号"; copyButton.setTitle("复制", for: .normal); copyButton.setTitleColor(NativeUITheme.accent, for: .normal); copyButton.addTarget(self, action: #selector(copyTapped), for: .touchUpInside); [label, value, copyButton, arrow].forEach { contentView.addSubview($0) }; value.textColor = NativeUITheme.secondary; arrow.contentMode = .scaleAspectFit }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func layoutSubviews() { super.layoutSubviews(); let r = bounds.width / 750; label.font = .systemFont(ofSize: 32 * r); value.font = .systemFont(ofSize: 28 * r); copyButton.titleLabel?.font = .systemFont(ofSize: 24 * r); label.frame = CGRect(x: 32 * r, y: 0, width: 130 * r, height: bounds.height); arrow.frame = CGRect(x: bounds.width - 72 * r, y: (bounds.height - 40 * r) / 2, width: 40 * r, height: 40 * r); copyButton.frame = CGRect(x: arrow.frame.minX - 88 * r, y: 0, width: 72 * r, height: bounds.height); value.frame = CGRect(x: 168 * r, y: 0, width: max(0, copyButton.frame.minX - 180 * r), height: bounds.height); value.textAlignment = .right }
     @objc private func copyTapped() { copyID?() }

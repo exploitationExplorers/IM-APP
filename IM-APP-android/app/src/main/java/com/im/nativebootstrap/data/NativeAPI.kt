@@ -10,7 +10,7 @@ import java.net.URI
 import java.net.URL
 
 object RuntimeEndpoints {
-    const val DEFAULT_API_BASE_URL = "https://www.xn--jprz53bj9s.com/api/v1"
+    const val DEFAULT_API_BASE_URL = "https://api.xn--jprz53bj9s.com/api/v1"
 }
 
 // 凭据不是 data class，默认 toString 不会打印字段。
@@ -20,7 +20,7 @@ class AuthResult(val tokens: TokenPair, val profile: BusinessProfile) {
     val businessUserId: String get() = profile.businessUserId
     val nickname: String get() = profile.nickname
 }
-class IMCredentials(val imUserId: String, val token: String, val platform: Int, val expireSec: Long, val apiAddr: String, val wsAddr: String)
+class IMCredentials(val imUserId: String, val token: String, val platform: Int, val expireSec: Long, val apiAddr: String, val wsAddr: String, val mobileDeliveryToken: String? = null)
 
 data class SMSReceipt(val retryAfterSec: Int, val expiresIn: Int)
 internal const val DEFAULT_API_READ_TIMEOUT_MS = 15_000
@@ -101,8 +101,11 @@ class NativeAPI(baseURL: String = RuntimeEndpoints.DEFAULT_API_BASE_URL, private
         parseTokens(post("/auth/token/refresh", fields("refreshToken" to refreshToken, "deviceId" to deviceId)))
 
     // 每次业务会话启动后单次申请 Android IM Token，分页和普通重连不重复签发。
-    fun imToken(accessToken: String): IMCredentials {
-        val body = JsonObject().apply { addProperty("platformId", 2) }
+    fun imToken(accessToken: String, mobileDelivery: Boolean = false): IMCredentials {
+        val body = JsonObject().apply {
+            addProperty("platformId", 2)
+            if (mobileDelivery) addProperty("mobileDelivery", true)
+        }
         val value = post("/im/token", body, accessToken)
         val platform = value.number("platform").toInt()
         if (platform != 2) throw APIException("IM 平台号与 Android 请求不一致")
@@ -119,7 +122,8 @@ class NativeAPI(baseURL: String = RuntimeEndpoints.DEFAULT_API_BASE_URL, private
         if (!validEndpoint(api, "https") || !validEndpoint(ws, "wss")) throw APIException("IM 地址必须为无账号或查询参数的 HTTPS / WSS 地址")
         val expiry = value.number("expireSec")
         if (expiry <= 0) throw APIException("IM 凭据有效期无效")
-        return IMCredentials(value.string("userId"), value.string("token"), platform, expiry, api, ws)
+        val delivery = if (mobileDelivery) value.get("mobileDeliveryToken")?.takeUnless { it.isJsonNull }?.asString else null
+        return IMCredentials(value.string("userId"), value.string("token"), platform, expiry, api, ws, delivery)
     }
 
     private fun post(path: String, data: JsonObject, token: String? = null): JsonObject = request(path, data, token)

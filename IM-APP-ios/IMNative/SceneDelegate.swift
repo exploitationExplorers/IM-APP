@@ -2,8 +2,10 @@ import UIKit
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+#if DEBUG || NATIVE_TESTFLIGHT
     private var updateTask: Task<Void, Never>?
     private var didCheckForUpdate = false
+#endif
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
@@ -11,9 +13,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = NativeNavigationController(rootViewController: LoginViewController())
         self.window = window
         window.makeKeyAndVisible()
+        if let response = connectionOptions.notificationResponse {
+            NativePushCoordinator.shared.receivedTap(response.notification.request.content.userInfo)
+        }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        NativePushCoordinator.shared.refresh()
+#if DEBUG || NATIVE_TESTFLIGHT
         guard !didCheckForUpdate, let update = NativeEnterpriseUpdate() else { return }
         didCheckForUpdate = true
         updateTask = Task { [weak self] in
@@ -25,19 +32,29 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                   root.transitionCoordinator == nil, root.viewIfLoaded?.window === window else { return }
             release.present(from: root)
         }
+#endif
     }
 
+#if DEBUG || NATIVE_TESTFLIGHT
     func sceneDidDisconnect(_ scene: UIScene) {
         updateTask?.cancel()
     }
+#endif
 }
 
-/// 子页沿用原 ImNavBar 的居中加粗标题、原 SVG 返回图与白底。
+/// 子页沿用原 ImNavBar 的居中加粗标题、原返回图与随系统变化的底色。
 final class NativeNavigationController: UINavigationController {
     private var appearanceWidth: CGFloat = 0
     override var childForStatusBarStyle: UIViewController? { topViewController }
-    override func viewDidLoad() { super.viewDidLoad(); navigationBar.prefersLargeTitles = false; applyOriginalAppearance() }
+    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = NativeUITheme.surface; navigationBar.prefersLargeTitles = false; applyOriginalAppearance() }
     override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); applyOriginalAppearance() }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle else { return }
+        appearanceWidth = 0
+        applyOriginalAppearance()
+    }
+
     override func pushViewController(_ viewController: UIViewController, animated: Bool) {
         topViewController?.navigationItem.backButtonDisplayMode = .minimal
         viewController.navigationItem.largeTitleDisplayMode = .never
@@ -49,14 +66,14 @@ final class NativeNavigationController: UINavigationController {
         appearanceWidth = width
         let r = width / 750
         let appearance = UINavigationBarAppearance(); appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = .white; appearance.shadowColor = .clear
-        appearance.titleTextAttributes = [.font: UIFont.boldSystemFont(ofSize: 40 * r), .foregroundColor: UIColor(hex: 0x212121)]
+        appearance.backgroundColor = NativeUITheme.surface; appearance.shadowColor = .clear
+        appearance.titleTextAttributes = [.font: UIFont.boldSystemFont(ofSize: 40 * r), .foregroundColor: NativeUITheme.body]
         if let original = NativeUITheme.image("uni_icon_back") {
             let size = CGSize(width: 44 * r, height: 44 * r)
-            let image = UIGraphicsImageRenderer(size: size).image { _ in original.draw(in: CGRect(origin: .zero, size: size)) }.withRenderingMode(.alwaysOriginal)
+            let image = UIGraphicsImageRenderer(size: size).image { _ in original.draw(in: CGRect(origin: .zero, size: size)) }.withRenderingMode(.alwaysTemplate)
             appearance.setBackIndicatorImage(image, transitionMaskImage: image)
         }
         navigationBar.standardAppearance = appearance; navigationBar.scrollEdgeAppearance = appearance
-        navigationBar.compactAppearance = appearance; navigationBar.tintColor = UIColor(hex: 0x212121)
+        navigationBar.compactAppearance = appearance; navigationBar.tintColor = NativeUITheme.body
     }
 }

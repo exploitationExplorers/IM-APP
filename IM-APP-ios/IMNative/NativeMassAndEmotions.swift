@@ -24,7 +24,11 @@ final class NativeMassAssistantController: NativeBusinessListController {
     private var storageKey: String { "native.mass.\(context.configuration.baseURL.absoluteString).\(context.userID)" }
     init(service: NativeIMService) { self.service = service; super.init(title: "群发助手", context: service.business) }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    override func viewDidLoad() { super.viewDidLoad(); navigationItem.rightBarButtonItem = UIBarButtonItem(title: "新建群发", style: .plain, target: self, action: #selector(create)); navigationItem.leftBarButtonItem = editButtonItem }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let create = UIBarButtonItem(title: "新建群发", style: .plain, target: self, action: #selector(create))
+        navigationItem.rightBarButtonItems = [create, editButtonItem]
+    }
     override func reloadContent() {
         do { if dispatching { return }; if let data = try service.massRecordsData() { records = try JSONDecoder().decode([NativeMassRecord].self, from: data) } else { records = [] } }
         catch { showNativeNotice("群发记录读取失败：" + error.localizedDescription); return }
@@ -227,12 +231,12 @@ final class NativeMassComposeController: UIViewController, PHPickerViewControlle
     init(service: NativeIMService, targets: [NativeMassRecord.Target], text: String, attachments: [NativeMassAttachment], onSend: @escaping ([NativeMassRecord.Target], String, [NativeMassAttachment]) async throws -> String) { self.service = service; self.targets = targets; self.attachments = attachments; self.onSend = onSend; super.init(nibName: nil, bundle: nil); title = "群发"; self.text.text = text }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = UIColor(hex: 0xf3f4f7)
-        recipient.backgroundColor = .white; recipient.addTarget(self, action: #selector(editTargets), for: .touchUpInside); view.addSubview(recipient); recipient.addSubview(recipientTitle); recipient.addSubview(recipientNames); recipientTitle.text = "你将发送消息给"; recipientTitle.textColor = UIColor(hex: 0x8a8f9c); recipientNames.numberOfLines = 2
+        super.viewDidLoad(); view.backgroundColor = NativeUITheme.page
+        recipient.backgroundColor = NativeUITheme.surface; recipient.addTarget(self, action: #selector(editTargets), for: .touchUpInside); view.addSubview(recipient); recipient.addSubview(recipientTitle); recipient.addSubview(recipientNames); recipientTitle.text = "你将发送消息给"; recipientTitle.textColor = NativeUITheme.secondary; recipientNames.numberOfLines = 2
         attachmentLabel.numberOfLines = 3; attachmentLabel.textAlignment = .center; attachmentLabel.textColor = NativeUITheme.secondary; view.addSubview(attachmentLabel)
-        composer.backgroundColor = UIColor(hex: 0xf7f7f7); composer.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(composer)
+        composer.backgroundColor = NativeChatColor.composer; composer.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(composer)
         composerHeight = composer.heightAnchor.constraint(equalToConstant: 54); NSLayoutConstraint.activate([composer.leadingAnchor.constraint(equalTo: view.leadingAnchor), composer.trailingAnchor.constraint(equalTo: view.trailingAnchor), composer.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor), composerHeight])
-        [mic, inputBox, plus, sendButton, tools].forEach { composer.addSubview($0) }; inputBox.backgroundColor = .white; [text, emoji, hold].forEach { inputBox.addSubview($0) }
+        [mic, inputBox, plus, sendButton, tools].forEach { composer.addSubview($0) }; inputBox.backgroundColor = NativeUITheme.field; [text, emoji, hold].forEach { inputBox.addSubview($0) }
         text.placeholder = "输入消息"; text.delegate = self; text.returnKeyType = .send; text.addTarget(self, action: #selector(changed), for: .editingChanged)
         mic.addAction(UIAction { [weak self] _ in guard let self = self, !self.sending else { return }; self.voiceMode.toggle(); self.panel = 0; self.text.resignFirstResponder(); self.render() }, for: .touchUpInside)
         hold.setTitle("按住说话", for: .normal); hold.setTitleColor(NativeUITheme.body, for: .normal); hold.addTarget(self, action: #selector(beginHold), for: .touchDown); hold.addTarget(self, action: #selector(endHold), for: [.touchUpInside, .touchUpOutside, .touchCancel])
@@ -335,7 +339,7 @@ final class NativeEmotionsController: UICollectionViewController, PHPickerViewCo
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); collectionView.backgroundColor = .white; collectionView.register(NativeStickerCell.self, forCellWithReuseIdentifier: "sticker")
+        super.viewDidLoad(); collectionView.backgroundColor = NativeUITheme.surface; collectionView.register(NativeStickerCell.self, forCellWithReuseIdentifier: "sticker")
         navigationItem.rightBarButtonItems = [UIBarButtonItem(title: "编辑", style: .plain, target: self, action: #selector(toggleEdit)), UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(upload))]
         collectionView.refreshControl = UIRefreshControl(); collectionView.refreshControl?.addTarget(self, action: #selector(reload), for: .valueChanged); reload()
     }

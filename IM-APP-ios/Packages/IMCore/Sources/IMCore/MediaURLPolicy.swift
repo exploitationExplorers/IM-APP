@@ -191,7 +191,11 @@ public struct MediaURLPolicy: Sendable {
         } else { value = URL(string: raw) }
         guard let url = value, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
               url.host != nil, url.user == nil, url.password == nil else { return nil }
-        if url.scheme?.lowercased() == "http", url.host == "8.154.44.197", url.port == nil || url.port == 80,
+        // Existing production messages can contain either the server IP or its API host with HTTP.
+        let legacyHost = url.host?.lowercased()
+        if url.scheme?.lowercased() == "http",
+           legacyHost == "8.154.44.197" || legacyHost == URL(string: IMEndpointPolicy.defaultOrigin)?.host,
+           url.port == nil || url.port == 80,
            let source = URLComponents(url: url, resolvingAgainstBaseURL: false), !signature(source),
            ["/object/", "/openim/", "/minio/", "/openim-api/"].contains(where: { url.path.hasPrefix($0) }) {
             var origin = URLComponents(url: businessBaseURL, resolvingAgainstBaseURL: false)!

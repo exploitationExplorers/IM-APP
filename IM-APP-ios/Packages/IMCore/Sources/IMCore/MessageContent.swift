@@ -212,6 +212,18 @@ public struct ForwardMessageSnapshot: Codable, Equatable, Sendable {
 public struct ImageMessageMetadata: Equatable, Sendable {
     public let width: Double
     public let height: Double
+    private let originals: [String]
+    private let snapshots: [String]
+
+    public func remoteCandidates(media: ChatMedia, preferThumbnail: Bool) -> [String] {
+        let fullSize = originals + [media.url]
+        let thumbnails = snapshots + [media.thumbnail]
+        var seen = Set<String>()
+        return (preferThumbnail ? thumbnails + fullSize : fullSize + thumbnails).filter {
+            !$0.isEmpty && seen.insert($0).inserted
+        }
+    }
+
     public var hasDimensions: Bool { width > 0 && height > 0 }
     public init(serialized: String) {
         let root = MessagePayload.object(serialized) ?? [:]
@@ -219,7 +231,21 @@ public struct ImageMessageMetadata: Equatable, Sendable {
         let direct = MessagePayload.object(MessagePayload.value(root, "pictureElem"))
         let embedded = MessagePayload.object(MessagePayload.value(stored, "pictureElem"))
         let sources = [direct, embedded, stored].compactMap { $0 }
-        let pictures = sources.flatMap { value in ["sourcePicture", "bigPicture", "snapshotPicture"].compactMap { MessagePayload.object(MessagePayload.value(value, $0)) } }
+        func pictures(for key: String) -> [[String: Any]] {
+            sources.compactMap { MessagePayload.object(MessagePayload.value($0, key)) }
+        }
+        func urls(in pictures: [[String: Any]]) -> [String] {
+            pictures.map { MessagePayload.text($0, "url") }.filter { !$0.isEmpty }
+        }
+        let fullSize = pictures(for: "sourcePicture") + pictures(for: "bigPicture")
+        let thumbnails = pictures(for: "snapshotPicture")
+        let legacyURL = MessagePayload.text(root, "content")
+        let directURLs = sources.map { MessagePayload.text($0, "url") }
+        originals = urls(in: fullSize) + (directURLs + [legacyURL]).filter {
+            $0.hasPrefix("https://") || $0.hasPrefix("http://") || ($0.hasPrefix("/object/") || $0.hasPrefix("/api/v1/public/oss-media?"))
+        }
+        snapshots = urls(in: thumbnails)
+        let pictures = fullSize + thumbnails
         let size = (pictures + sources).first { MessagePayload.number($0, "width") > 0 && MessagePayload.number($0, "height") > 0 }
         width = Double(size.map { MessagePayload.number($0, "width") } ?? 0)
         height = Double(size.map { MessagePayload.number($0, "height") } ?? 0)

@@ -15,6 +15,7 @@ object StoredIMSession {
         require(value.expireSec>0 && value.expireSec<(Long.MAX_VALUE-now)/1000)
         return obj("schema" to 1,"owner" to owner,"scope" to AccountStorage.key(base,owner,value.imUserId),
             "user" to value.imUserId,"token" to value.token,"expiresAt" to now+value.expireSec*1000,
+            "mobileDeliveryToken" to value.mobileDeliveryToken.orEmpty(),
             "api" to ChatEndpoints.normalize(base,value.apiAddr,false),"ws" to ChatEndpoints.normalize(base,value.wsAddr,true)).toString()
     }
 
@@ -27,6 +28,6 @@ object StoredIMSession {
         val expiry=value.get("expiresAt")?.asBigDecimal?.longValueExact()?:0
         require(expiry>0)
         return IMCredentials(user,token,2,(expiry-now)/1000,
-            ChatEndpoints.normalize(base,value.text("api"),false),ChatEndpoints.normalize(base,value.text("ws"),true))
+            ChatEndpoints.normalize(base,value.text("api"),false),ChatEndpoints.normalize(base,value.text("ws"),true), value.text("mobileDeliveryToken").takeIf { it.isNotBlank() })
     }
 }

@@ -332,7 +332,7 @@ class ChatController(
         }
         changed(snapshot)
     }
-    fun start(identity: AccountIdentity, environment: String, token: String, api: String, ws: String, root: File, sessionTag:Long=0) {
+    fun start(identity: AccountIdentity, environment: String, token: String, api: String, ws: String, root: File, sessionTag:Long=0, mobileDeliveryToken:String?=null) {
         logout()
         val t=coordinator.bind(identity)
         ticket=t
@@ -492,6 +492,10 @@ class ChatController(
                     cancelConversationRecovery()
                     emit(snapshot.copy(error="同步未完成，可重试读取；不会删除聊天记录。"))
                 } }
+            }
+            if (mobileDeliveryToken != null) {
+                gateway.useMobileDelivery(environment, mobileDeliveryToken)
+                serverRecentUnavailable = true
             }
             gateway.start(identity.imUserId,token,api,ws,File(directory,"sdk").apply { check(mkdirs()||isDirectory) },events) { result -> dispatch {
                 if(!current(t)||authRevoked) return@dispatch
@@ -2162,18 +2166,66 @@ class ChatController(
         emit(snapshot.copy(connection=ConnectionState.CONNECTING))
         gateway.reconnect { result -> dispatch { if(current(t)) { if(result.isFailure)emit(snapshot.copy(connection=ConnectionState.DISCONNECTED));done(result) } } }
     }
+    private var searchGeneration=0
+    private var searchWalkKey=""
+    private var searchWalk=ConversationSearchWalk()
     fun searchPeerMessages(imId:String,group:Boolean,keyword:String,types:List<Int>,page:Int,count:Int,done:(Result<ChatSearchPage>)->Unit) {
         val t=ticket ?: return done(Result.failure(IllegalStateException("请先登录")))
         if(!snapshot.ready)return done(Result.failure(IllegalStateException("聊天库暂未就绪，请稍后重试")))
         require(page>=1&&count in 1..100&&types.all { it in setOf(101,102,103,104,105,106,107,108,109,110,114,115,117) })
+        val generation=++searchGeneration
+        val key="$imId|$group|${keyword.trim()}|${types.joinToString(",")}"
+        if(page<=1||key!=searchWalkKey) { searchWalkKey=key;searchWalk=ConversationSearchWalk() }
         gateway.peer(imId,group) { resolved -> dispatch {
-            if(!current(t))return@dispatch
+            if(!current(t)||generation!=searchGeneration)return@dispatch
             resolved.fold(onSuccess={ conversation ->
                 if(!boundaryReady(conversation.target)) { refreshRetention(listOf(conversation));done(Result.failure(IllegalStateException("群历史边界正在校验，请稍后重试")));return@fold }
-                gateway.search(conversation.target,keyword,types,page,count) { result -> dispatch {
-                    if(!current(t))return@dispatch
-                    done(result.map { value -> value.copy(messages=value.messages.filter { tombstones[it.id]!=true&&!MessageContents.isPinSync(it.serialized)&&permits(conversation.target,it) }.map { if(tombstones.containsKey(it.id))it.copy(text=recallLabel(it,conversation.target),serialized="") else it }) })
-                } }
+                val accepted=mutableListOf<ChatMessage>()
+                fun present(message:ChatMessage)=if(tombstones.containsKey(message.id))message.copy(text=recallLabel(message,conversation.target),serialized="") else message
+                fun visible(message:ChatMessage)=message.id.isNotBlank()&&tombstones[message.id]!=true&&!MessageContents.isPinSync(message.serialized)&&permits(conversation.target,message)
+                fun publish(end:Boolean) {
+                    if(generation!=searchGeneration)return
+                    done(Result.success(ChatSearchPage(accepted.map(::present),page,end)))
+                }
+                fun takePending() {
+                    if(searchWalk.pending.isEmpty()||accepted.size>=count)return
+                    val take=searchWalk.pending.take(count-accepted.size)
+                    accepted+=take
+                    searchWalk=searchWalk.copy(pending=searchWalk.pending.drop(take.size))
+                }
+                var historyPages=0
+                fun scanHistory() {
+                    if(!current(t)||generation!=searchGeneration)return
+                    takePending()
+                    if(accepted.size>=count||searchWalk.historyDone) { publish(searchWalk.historyDone&&searchWalk.pending.isEmpty());return }
+                    // 一次请求最多再翻 8 页历史，避免一次搜索把整段漫游打满；没读完时让界面继续加载。
+                    if(historyPages>=8) { publish(false);return }
+                    historyPages++
+                    val cursor=searchWalk.historyCursor
+                    gateway.history(conversation.target,cursor,50) { result -> dispatch {
+                        if(!current(t)||generation!=searchGeneration)return@dispatch
+                        result.fold(onSuccess={ value ->
+                            val batch=ConversationSearch.absorb(value.messages.filter(::visible),keyword,types.toSet(),searchWalk.seen,count-accepted.size,value.end,cursor)
+                            accepted+=batch.accepted
+                            searchWalk=searchWalk.copy(historyCursor=batch.nextCursor,historyDone=batch.exhausted,seen=batch.seen,pending=searchWalk.pending+batch.pending)
+                            scanHistory()
+                        },onFailure={ if(generation==searchGeneration)done(Result.failure(it)) })
+                    } }
+                }
+                fun searchLocal() {
+                    if(searchWalk.localDone) { scanHistory();return }
+                    gateway.search(conversation.target,keyword,types,searchWalk.localPage,count) { result -> dispatch {
+                        if(!current(t)||generation!=searchGeneration)return@dispatch
+                        result.fold(onSuccess={ value ->
+                            val fresh=value.messages.filter(::visible).filter { searchWalk.seen.contains(it.id).not() }
+                            searchWalk=searchWalk.copy(localPage=searchWalk.localPage+1,localDone=value.end,seen=searchWalk.seen+fresh.map { it.id })
+                            accepted+=fresh
+                            // 本地索引还有下一页时先交这一页。索引读尽后接着翻服务端历史，否则更早的群消息永远搜不到。
+                            if(!value.end) publish(false) else if(accepted.size>=count) publish(false) else scanHistory()
+                        },onFailure={ if(generation==searchGeneration)done(Result.failure(it)) })
+                    } }
+                }
+                searchLocal()
             },onFailure={ done(Result.failure(it)) })
         } }
     }

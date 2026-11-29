@@ -109,7 +109,7 @@ static NSDictionary *MessageData(OIMMessageInfo *message) {
     }
     return @{@"id": message.clientMsgID ?: @"", @"senderID": message.sendID ?: @"",
              @"recvID": message.recvID ?: @"", @"groupID": message.groupID ?: @"",
-             @"sessionType": @(message.sessionType), @"text": text,
+             @"sessionType": @(message.sessionType), @"text": text, @"isPrivateChat": @(message.attachedInfoElem.isPrivateChat),
              @"timestamp": @((int64_t)(message.sendTime > 0 ? message.sendTime : message.createTime)),
              @"status": @(message.status), @"contentType": @(message.contentType),
              @"seq": @(message.seq), @"isRead": @(message.isRead), @"avatar": message.senderFaceUrl ?: @"", @"senderName": message.senderNickname ?: @"",
@@ -124,6 +124,9 @@ static NSArray *MessageList(NSArray<OIMMessageInfo *> *list) {
 }
 
 static NSDictionary *ConversationData(OIMConversationInfo *conversation) {
+    OIMMessageContentType type = conversation.latestMsg.contentType;
+    BOOL includesMemberDetails = type == OIMMessageContentTypeMemberQuit || type == OIMMessageContentTypeMemberKicked
+        || type == OIMMessageContentTypeMemberInvited;
     return @{@"id": conversation.conversationID ?: @"", @"type": @(conversation.conversationType),
              @"target": (conversation.conversationType == OIMConversationTypeC2C ? conversation.userID : conversation.groupID) ?: @"",
              @"title": conversation.showName ?: @"", @"unread": @(conversation.unreadCount),
@@ -133,6 +136,8 @@ static NSDictionary *ConversationData(OIMConversationInfo *conversation) {
              @"groupDismissed": @(conversation.latestMsg.contentType == OIMMessageContentTypeDismissGroup),
              @"latestContentType": @(conversation.latestMsg.contentType), @"latestStatus": @(conversation.latestMsg.status),
              @"latestSenderName": conversation.latestMsg.senderNickname ?: @"",
+             @"latestNotice": includesMemberDetails
+                 ? (conversation.latestMsg.mj_JSONString ?: @"") : @"",
              @"timestamp": @(conversation.latestMsgSendTime), @"pinned": @(conversation.isPinned),
              @"preview": conversation.latestMsg.status == OIMMessageStatusRevoke || conversation.latestMsg.contentType == OIMMessageContentTypeRevoke
                  ? @"[撤回]" : (conversation.latestMsg ? MessageText(conversation.latestMsg) : @"暂无消息")};
@@ -178,6 +183,23 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
         [OIMManager.callbacker addCustomBusinessListener:self];
     } else { self.alive = NO; }
     return initialized;
+}
+
++ (BOOL)supportsMobileDelivery {
+#if IM_APP_MOBILE_CORE
+    return YES;
+#else
+    return NO;
+#endif
+}
+
+- (BOOL)configureMobileDelivery:(NSString *)token baseURL:(NSString *)baseURL {
+    NSAssert(NSThread.isMainThread, @"SDK singleton must be configured by its owner");
+#if IM_APP_MOBILE_CORE
+    return Open_im_sdkConfigureMobileDelivery(baseURL, token);
+#else
+    return token.length == 0;
+#endif
 }
 
 - (void)loginUserID:(NSString *)userID token:(NSString *)token completion:(NativeIMResult)completion {
@@ -434,14 +456,20 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
     request.keywordList = keyword.length ? @[keyword] : @[]; request.messageTypeList = types; request.keywordListMatchType = 1;
     request.searchTimePosition = 0; request.searchTimePeriod = 0; request.pageIndex = page; request.count = 40;
     [OIMManager.manager searchLocalMessages:request onSuccess:^(OIMSearchResultInfo *result) {
+        if (!result) { completion(nil, NativeError(-1)); return; }
         NSMutableArray *rows = [NSMutableArray new];
+        NSInteger pageCount = 0;
         for (OIMSearchResultItemInfo *item in result.searchResultItems) {
-            for (NSDictionary *data in MessageList(item.messageList)) {
-                NSMutableDictionary *row = data.mutableCopy; row[@"conversationID"] = item.conversationID ?: @"";
-                row[@"conversationTitle"] = item.showName ?: @""; [rows addObject:row];
+            pageCount += item.messageList.count;
+            for (OIMMessageInfo *message in item.messageList) {
+                if (message.attachedInfoElem.isPrivateChat || !message.clientMsgID.length) continue;
+                NSMutableDictionary *row = MessageData(message).mutableCopy;
+                row[@"conversationID"] = item.conversationID ?: @"";
+                row[@"conversationTitle"] = item.showName ?: @"";
+                [rows addObject:row];
             }
         }
-        completion(@{@"items": rows, @"total": @(result.totalCount)}, nil);
+        completion(@{@"items": rows, @"pageCount": @(pageCount)}, nil);
     } onFailure:^(NSInteger code, NSString *msg) { completion(nil, NativeError(code)); }];
 }
 

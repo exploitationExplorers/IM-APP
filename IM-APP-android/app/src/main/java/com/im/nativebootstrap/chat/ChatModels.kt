@@ -64,6 +64,7 @@ interface ChatEvents {
 interface ChatGateway {
     /** 真实网关才支持首屏最近消息预取；测试/轻量网关默认关闭，避免额外查询。 */
     val supportsRecentPrefetch: Boolean get() = false
+    fun useMobileDelivery(baseURL: String, token: String?) { require(token == null) }
     fun watchPeer(userId:String?,done:(Result<Boolean?>)->Unit) { done(Result.success(null)) }
     fun start(userId: String, token: String, api: String, ws: String, directory: File, events: ChatEvents, done: (Result<Unit>) -> Unit)
     fun conversations(offset: Int, count: Int, done: (Result<List<ChatConversation>>) -> Unit)
@@ -100,14 +101,14 @@ interface ChatGateway {
 }
 
 object ChatEndpoints {
-    private const val DEFAULT_ORIGIN = "https://www.xn--jprz53bj9s.com"
+    private const val DEFAULT_ORIGIN = "https://api.xn--jprz53bj9s.com"
     fun normalize(businessBase: String, address: String, websocket: Boolean): String {
         val business = URI(businessBase.trim())
         val uri = URI(address.trim())
         require(uri.userInfo == null && uri.query == null && uri.fragment == null && !uri.host.isNullOrBlank()) { "聊天地址格式不受支持" }
         val scheme = if (websocket) "wss" else "https"
         if (uri.scheme == scheme) return uri.toASCIIString()
-        val defaultBusiness = business.scheme == "https" && business.host.equals("www.xn--jprz53bj9s.com", true) && business.port in listOf(-1,443)
+        val defaultBusiness = business.scheme == "https" && business.host.equals("api.xn--jprz53bj9s.com", true) && business.port in listOf(-1,443)
         val oldScheme = if (websocket) "ws" else "http"
         val oldPath = if (websocket) "/openim-ws" else "/openim-api"
         require(defaultBusiness && uri.scheme == oldScheme && uri.host == "8.154.44.197" && uri.port in listOf(-1,80) && uri.path in listOf(oldPath,oldPath+"/")) { "聊天服务必须使用 HTTPS / WSS" }

@@ -37,7 +37,7 @@ private final class NativeDeletionVerifyController: UIViewController {
     init(service: NativeIMService, confirmPhrase: String) { self.service = service; phrase = confirmPhrase; super.init(nibName: nil, bundle: nil); title = "验证并注销" }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = UIColor(hex: 0xf5f6f8)
+        super.viewDidLoad(); view.backgroundColor = NativeUITheme.page
         let scroll = UIScrollView(); scroll.keyboardDismissMode = .interactive; scroll.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(scroll)
         let stack = UIStackView(); stack.axis = .vertical; stack.spacing = 18; stack.translatesAutoresizingMaskIntoConstraints = false; scroll.addSubview(stack)
         NSLayoutConstraint.activate([scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor), scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor), stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24), stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20), stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20), stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24), stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)])
@@ -46,7 +46,7 @@ private final class NativeDeletionVerifyController: UIViewController {
         phone.placeholder = "请输入完整的绑定手机号"; phone.keyboardType = .phonePad; phone.textContentType = .telephoneNumber
         code.placeholder = "短信验证码"; code.keyboardType = .numberPad; code.textContentType = .oneTimeCode
         acknowledge.placeholder = phrase; acknowledge.autocapitalizationType = .none; acknowledge.autocorrectionType = .no
-        for field in [country, phone, code, acknowledge] { field.borderStyle = .roundedRect; field.backgroundColor = .white; field.heightAnchor.constraint(equalToConstant: 48).isActive = true; stack.addArrangedSubview(field) }
+        for field in [country, phone, code, acknowledge] { field.borderStyle = .roundedRect; field.backgroundColor = NativeUITheme.surface; field.heightAnchor.constraint(equalToConstant: 48).isActive = true; stack.addArrangedSubview(field) }
         sms.setTitle("发送验证码", for: .normal); sms.addTarget(self, action: #selector(sendSMS), for: .touchUpInside); stack.addArrangedSubview(sms)
         submit.setTitle("永久注销账号", for: .normal); submit.setTitleColor(.white, for: .normal); submit.backgroundColor = .systemRed; submit.layer.cornerRadius = 6; submit.heightAnchor.constraint(equalToConstant: 48).isActive = true; submit.addTarget(self, action: #selector(confirmDeletion), for: .touchUpInside); stack.addArrangedSubview(submit)
         let label = NativeUITheme.label("需要输入：\(phrase)", size: 13, color: NativeUITheme.secondary); label.numberOfLines = 0; stack.addArrangedSubview(label)

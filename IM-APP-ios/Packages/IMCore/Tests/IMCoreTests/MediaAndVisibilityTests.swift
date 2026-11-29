@@ -30,6 +30,18 @@ final class MediaAndVisibilityTests: XCTestCase {
         XCTAssertEqual(missing.fitted(viewportWidth: .nan).width, 0)
         XCTAssertEqual(missing.fitted(viewportWidth: 390, loadedWidth: .infinity, loadedHeight: 1).height, 160)
     }
+    func testHistoricalPictureRetainsAllSizesAndPreservesSignedFallback() {
+        let oldSource = "http://api.whs188.xin/object/old.gif"
+        let big = "https://other.invalid/a%2Fb.gif?X-Amz-Signature=a%2Bb&opaque=1+2"
+        let thumb = "https://other.invalid/thumb.jpg"
+        let metadata = ImageMessageMetadata(serialized: #"{"PictureElem":{"SourcePicture":{"URL":"http://api.whs188.xin/object/old.gif"}},"Content":"{\"bigPicture\":{\"Url\":\"https://other.invalid/a%2Fb.gif?X-Amz-Signature=a%2Bb&opaque=1+2\"},\"snapshotPicture\":{\"url\":\"https://other.invalid/thumb.jpg\"}}"}"#)
+        let media = ChatMedia(kind: 102, url: oldSource, thumbnail: thumb)
+        XCTAssertEqual(metadata.remoteCandidates(media: media, preferThumbnail: true), [thumb, oldSource, big])
+        let preview = metadata.remoteCandidates(media: media, preferThumbnail: false)
+        XCTAssertEqual(preview, [oldSource, big, thumb])
+        XCTAssertEqual(policy.imageCandidates(preview[0], variant: .preview, fallbacks: Array(preview.dropFirst())),
+                       ["https://business.invalid/object/old.gif", big, thumb])
+    }
     private var policy: MediaURLPolicy { MediaURLPolicy(businessBaseURL: URL(string: "https://business.invalid/api/v1/")!) }
     func testAvatarCandidatesRetainOriginalWhenThumbnailFails() {
         let raw = "https://oss-business.whs188.xin/im-app-production/business/avatars/a.png"
@@ -150,6 +162,9 @@ final class MediaAndVisibilityTests: XCTestCase {
     }
     func testOnlyKnownUnsignedHTTPMediaUpgradesWithoutATSGlobalBypass() {
         XCTAssertEqual(policy.absolute("http://8.154.44.197/object/a.jpg?x=1")?.absoluteString, "https://business.invalid/object/a.jpg?x=1")
+        XCTAssertEqual(policy.absolute("http://api.whs188.xin/object/a%20b.jpg?x=1%2B2")?.absoluteString,
+                       "https://business.invalid/object/a%20b.jpg?x=1%2B2")
+        XCTAssertEqual(policy.absolute("http://api.whs188.xin/unrelated/a.jpg")?.scheme, "http")
         XCTAssertEqual(policy.absolute("http://unknown.invalid/object/a.jpg")?.scheme, "http")
         let signed = "http://8.154.44.197/object/a.jpg?X-Amz-Signature=x"
         XCTAssertEqual(policy.image(signed), signed)

@@ -1,11 +1,14 @@
 import UIKit
 import IMCore
 
+#if DEBUG
 private struct NativeForwardTask: Decodable {
     let id: String; let status: String; let targetCount: Int; let successCount: Int; let failedCount: Int
     let skippedCount: Int; let pendingCount: Int; let processingCount: Int; let createdAt: String
 }
 private struct NativeForwardTarget: Decodable { let id: String; let targetUserId: String; let status: String; let failureMessage: String? }
+#endif
+
 typealias NativeForwardAccepted = ForwardAccepted
 struct NativeForwardProgress: Decodable {
     let id: String; let status: String; let sourceClientMsgId: String; let sourceSnapshot: ForwardMessageSnapshot
@@ -15,6 +18,7 @@ struct NativeForwardProgress: Decodable {
     }
 }
 typealias NativeForwardSubmission = ForwardSubmission
+#if DEBUG
 private func nativeForwardStatus(_ status: String) -> String { ["draft": "草稿", "expanding": "生成接收对象", "pending": "等待发送", "processing": "发送中", "completed": "已完成", "partially_completed": "部分完成", "failed": "失败", "paused": "已暂停", "cancelled": "已取消", "retrying": "等待重试", "success": "成功", "skipped": "已跳过"][status] ?? "状态待核对" }
 
 @MainActor
@@ -70,3 +74,4 @@ private final class NativeForwardTargetsController: NativeBusinessListController
         }
     }
 }
+#endif

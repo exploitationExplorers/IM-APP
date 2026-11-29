@@ -16,7 +16,14 @@ import com.im.nativebootstrap.core.BusinessSession
 import com.im.nativebootstrap.data.APIException
 import com.im.nativebootstrap.data.BusinessProfile
 import com.im.nativebootstrap.data.NativeAPI
+import com.im.nativebootstrap.data.IMCredentials
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -130,7 +137,7 @@ class BootstrapViewModel(application: Application) : AndroidViewModel(applicatio
                 val localIM=withContext(Dispatchers.IO) {
                     runCatching { imSecureStore.load()?.let { StoredIMSession.decode(it,base,stored.profile.businessUserId) } }.getOrNull()
                 }
-                // 本机已有的 SDK 凭据先开库；资料校验不再挡住离线历史首屏。
+                // 有本机历史时先恢复聊天，联网启动仍须按 Android 平台登记手机席位。
                 if(localIM!=null) {
                     com.im.nativebootstrap.media.MediaLoader.setScope(base,stored.profile.businessUserId,AccountStorage.key(base,stored.profile.businessUserId,localIM.imUserId))
                     startChatSession(base,stored.profile,tag,localIM)
@@ -191,14 +198,32 @@ class BootstrapViewModel(application: Application) : AndroidViewModel(applicatio
             } finally {if(tag==operation)loginJob=null}
         }
     }
-    private suspend fun startChatSession(baseURL:String,profile:BusinessProfile,tag:Long,cached:com.im.nativebootstrap.data.IMCredentials?=null) {
+    private suspend fun startChatSession(baseURL:String,profile:BusinessProfile,tag:Long,cached:IMCredentials?=null) {
         PerfLog.mark("chat-session:start")
         try {
-            val credentials=cached ?: withContext(Dispatchers.IO) { businessSession.withAccessToken(profile.businessUserId){NativeAPI(baseURL).imToken(it)} }
-            if(tag!=operation||credentials==null)return
-            PerfLog.mark("im-token:ready", "cached=${cached!=null}")
+            val issued = withContext(Dispatchers.IO) {
+                val api = NativeAPI(baseURL)
+                if (tag != operation || businessSession.currentProfile()?.businessUserId != profile.businessUserId) {
+                    throw java.util.concurrent.CancellationException()
+                }
+                val current = businessSession.currentTokens() ?: throw APIException("登录已失效", 401)
+                try {
+                    requestIMToken(api, current.accessToken, tag)
+                } catch (error: APIException) {
+                    if (error.httpStatus != 401) throw error
+                    val refreshed = refreshBusinessAccessToken(api, baseURL, profile, current, tag)
+                    requestIMToken(api, refreshed.accessToken, tag)
+                } catch (error: IOException) {
+                    if (cached == null || (error !is UnknownHostException && error !is ConnectException &&
+                                error !is NoRouteToHostException && error !is SocketTimeoutException)) throw error
+                    null
+                }
+            }
+            val credentials = issued ?: cached ?: return
+            if (tag != operation) return
+            PerfLog.mark("im-token:ready", "cached=${issued == null}")
             com.im.nativebootstrap.media.MediaLoader.setScope(baseURL,profile.businessUserId,AccountStorage.key(baseURL,profile.businessUserId,credentials.imUserId))
-            if(cached==null) {
+            if(issued!=null) {
                 val value=StoredIMSession.encode(baseURL,profile.businessUserId,credentials)
                 credentialIO.execute { if(tag==operation)runCatching { imSecureStore.save(value) } }
             }
@@ -226,7 +251,7 @@ class BootstrapViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     })
                     chatController.attachIncoming { message -> main.post { if(tag==operation&&mutableState.value.authenticated)settings.incoming(message,foregroundActive) } }
-                    chatController.start(AccountIdentity(profile.businessUserId,credentials.imUserId),baseURL,credentials.token,credentials.apiAddr,credentials.wsAddr,File(getApplication<Application>().filesDir,"native-chat"),tag)
+                    chatController.start(AccountIdentity(profile.businessUserId,credentials.imUserId),baseURL,credentials.token,credentials.apiAddr,credentials.wsAddr,File(getApplication<Application>().filesDir,"native-chat"),tag,credentials.mobileDeliveryToken)
                     PerfLog.mark("chat-controller:start-called")
                     chatController.foreground(foregroundActive)
                 }
@@ -236,25 +261,52 @@ class BootstrapViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun businessRequest(method:String,path:String,data:JsonObject?=null,query:Map<String,String> = emptyMap()):JsonElement {
+    private suspend fun requestIMToken(api: NativeAPI, token: String, tag: Long): IMCredentials {
+        if (tag != operation) throw java.util.concurrent.CancellationException()
+        try {
+            return api.imToken(token, OpenIMGateway.supportsMobileDelivery())
+        } catch (error: APIException) {
+            if (error.httpStatus != 503) throw error
+            delay(1_000)
+            if (tag != operation) throw java.util.concurrent.CancellationException()
+            return try {
+                api.imToken(token, OpenIMGateway.supportsMobileDelivery())
+            } catch (_: IOException) {
+                // A pending takeover is different from starting without a network connection.
+                throw error
+            }
+        }
+    }
+
+    private fun refreshBusinessAccessToken(
+        api: NativeAPI, base: String, profile: BusinessProfile, rejected: TokenPair, tag: Long
+    ): TokenPair = synchronized(refreshLock) {
+        if (tag != operation) throw java.util.concurrent.CancellationException()
+        val current = businessSession.currentTokens() ?: throw APIException("登录已失效", 401)
+        if (current.accessToken != rejected.accessToken) return@synchronized current
+        val next = api.refreshToken(current.refreshToken, deviceId)
+        if (tag != operation || !businessSession.replaceTokens(profile.businessUserId, current.accessToken, next)) {
+            throw java.util.concurrent.CancellationException()
+        }
+        val rotated = SessionPersistenceCodec.encode(base, next, profile)
+        credentialIO.submit { if (tag == operation) secureStore.save(rotated) }.get()
+        if (tag != operation) throw java.util.concurrent.CancellationException()
+        next
+    }
+
+    fun businessRequest(
+        method: String, path: String, data: JsonObject? = null,
+        query: Map<String, String> = emptyMap(), expectedOperation: Long? = null
+    ): JsonElement {
         val tag=operation
+        if (expectedOperation != null && expectedOperation != tag) throw java.util.concurrent.CancellationException()
         val user=businessSession.currentProfile() ?: throw APIException("请先登录")
         val base=businessBaseURL;val api=NativeAPI(base)
         val captured=businessSession.currentTokens()?:throw APIException("登录已失效")
+        if (expectedOperation != null && tag != operation) throw java.util.concurrent.CancellationException()
         val result=try{api.businessRequest(method,path,captured.accessToken,data,query)}catch(error:APIException) {
             if(error.httpStatus!=401||path=="/im/token")throw error
-            val token=synchronized(refreshLock) {
-                if(tag!=operation)throw java.util.concurrent.CancellationException()
-                val current=businessSession.currentTokens()?:throw APIException("登录已失效")
-                if(current.accessToken!=captured.accessToken)current else {
-                    val next=api.refreshToken(current.refreshToken,deviceId)
-                    if(tag!=operation || !businessSession.replaceTokens(user.businessUserId,current.accessToken,next))throw java.util.concurrent.CancellationException()
-                    val rotated=SessionPersistenceCodec.encode(base,next,user)
-                    credentialIO.submit { if(tag==operation)secureStore.save(rotated) }.get()
-                    if(tag!=operation)throw java.util.concurrent.CancellationException()
-                    next
-                }
-            }
+            val token = refreshBusinessAccessToken(api, base, user, captured, tag)
             api.businessRequest(method,path,token.accessToken,data,query)
         }
         if(tag!=operation)throw java.util.concurrent.CancellationException()

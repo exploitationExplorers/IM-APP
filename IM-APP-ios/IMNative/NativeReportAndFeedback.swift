@@ -39,17 +39,17 @@ final class NativeEvidenceFormController: UIViewController, PHPickerViewControll
     init(context: NativeBusinessContext, mode: Mode, title: String) { self.context = context; self.mode = mode; super.init(nibName: nil, bundle: nil); self.title = title }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); view.backgroundColor = UIColor(hex: 0xf5f6f8)
+        super.viewDidLoad(); view.backgroundColor = NativeUITheme.page
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "送出", style: .done, target: self, action: #selector(submit))
         scroll.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(scroll); stack.translatesAutoresizingMaskIntoConstraints = false; stack.axis = .vertical; stack.spacing = 14; scroll.addSubview(stack)
         NSLayoutConstraint.activate([scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor), scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor), stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 20), stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20), stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20), stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24), stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40)])
-        if isFeedback { stack.addArrangedSubview(NativeUITheme.label("联系方式", size: 16)); contact.placeholder = "手机号码、邮箱、QQ、微信等"; contact.backgroundColor = .white; contact.borderStyle = .roundedRect; contact.heightAnchor.constraint(equalToConstant: 48).isActive = true; stack.addArrangedSubview(contact) }
+        if isFeedback { stack.addArrangedSubview(NativeUITheme.label("联系方式", size: 16)); contact.placeholder = "手机号码、邮箱、QQ、微信等"; contact.backgroundColor = NativeUITheme.surface; contact.borderStyle = .roundedRect; contact.heightAnchor.constraint(equalToConstant: 48).isActive = true; stack.addArrangedSubview(contact) }
         stack.addArrangedSubview(NativeUITheme.label(isFeedback ? "反馈内容" : "补充说明", size: 16))
-        content.backgroundColor = .white; content.layer.cornerRadius = 6; content.font = .systemFont(ofSize: 16); content.delegate = self; content.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12); content.heightAnchor.constraint(equalToConstant: 180).isActive = true; stack.addArrangedSubview(content)
+        content.backgroundColor = NativeUITheme.surface; content.layer.cornerRadius = 6; content.font = .systemFont(ofSize: 16); content.delegate = self; content.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12); content.heightAnchor.constraint(equalToConstant: 180).isActive = true; stack.addArrangedSubview(content)
         count.font = .systemFont(ofSize: 12); count.textColor = NativeUITheme.secondary; count.textAlignment = .right; stack.addArrangedSubview(count)
         let note = NativeUITheme.label(isGroup ? "请填写 5～200 字说明，可上传最多 9 张截图。" : isFeedback ? "请描述遇到的问题，可上传 1 张截图。" : "说明为选填，可上传最多 9 张截图。", size: 13, color: NativeUITheme.secondary); note.numberOfLines = 0; stack.addArrangedSubview(note)
         images.axis = .vertical; images.spacing = 12; stack.addArrangedSubview(images)
-        add.setTitle("＋ 添加截图", for: .normal); add.addTarget(self, action: #selector(addImages), for: .touchUpInside); stack.addArrangedSubview(add); textViewDidChange(content)
+        add.setTitle("＋ 添加截图", for: .normal); add.tintColor = NativeUITheme.accent; add.addTarget(self, action: #selector(addImages), for: .touchUpInside); stack.addArrangedSubview(add); textViewDidChange(content)
     }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated) }
     func textViewDidChange(_ textView: UITextView) { if textView.markedTextRange == nil, textView.text.count > maxLength { textView.text = String(textView.text.prefix(maxLength)) }; count.text = "\(textView.text.count)/\(maxLength)" }

@@ -151,7 +151,7 @@ public struct IMBootstrapCredential: Codable, Equatable, Sendable {
         let api = try IMEndpointPolicy.resolve(token.apiAddr, webSocket: false, businessBaseURL: configuration.baseURL)
         let ws = try IMEndpointPolicy.resolve(token.wsAddr, webSocket: true, businessBaseURL: configuration.baseURL)
         // 这里只验证本机开库身份；发送权限、token 有效性仍由 SDK 和服务端判断。
-        return IMToken(userId: token.userId, token: token.token, platform: token.platform, expireSec: token.expireSec, apiAddr: api, wsAddr: ws)
+        return IMToken(userId: token.userId, token: token.token, platform: token.platform, expireSec: token.expireSec, apiAddr: api, wsAddr: ws, mobileDeliveryToken: token.mobileDeliveryToken)
     }
 
     /// 本机开库身份与在线票据有效期分开判断；重启不能重新延长原票据。

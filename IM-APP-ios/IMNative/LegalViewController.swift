@@ -26,6 +26,7 @@ final class LegalViewController: UIViewController, WKNavigationDelegate {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
+        webView.underPageBackgroundColor = NativeUITheme.page
         view = webView
         guard let url = Bundle.main.url(forResource: document, withExtension: "html", subdirectory: "Legal") else {
             showNativeNotice("本地法律文档未随包提供，请检查资源。")

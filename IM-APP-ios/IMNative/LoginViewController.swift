@@ -4,25 +4,22 @@ import IMCore
 @MainActor
 final class LoginViewController: UIViewController, UITextViewDelegate {
     private let gradient = CAGradientLayer()
-    private let scroll = UIScrollView()
+    private let scroll = NativeAuthFormScrollView()
     private let logo = UIImageView(image: NativeUITheme.image("uni_logo"))
     private let heading = NativeUITheme.label("登录易可聊", size: 26, weight: .semibold, color: .white)
     private let descriptionLabel = NativeUITheme.label("使用手机号和密码登录", size: 14, color: UIColor(hex: 0xe2e8f0))
     private let countryButton = UIButton(type: .custom)
     private let phone = UITextField()
-    private let passwordBox = UIView()
     private let credential = UITextField()
-    private let eye = NativeUITheme.imageButton("uni_auth_eye_off", accessibility: "显示密码")
+    private lazy var passwordBox = NativeAuthPasswordRow(field: credential)
     private let forgot = UIButton(type: .system)
-    private let consent = UIButton(type: .custom)
-    private let legal = UITextView()
+    private lazy var consent = NativeAuthConsentView(delegate: self)
     private let loginButton = UIButton(type: .system)
     private let register = UIButton(type: .system)
     private let retryRestore = UIButton(type: .system)
     private let smsLogin = UIButton(type: .system)
     private let deviceID = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
     private var selectedCountry = 0
-    private var agreed = false
     private var serverAddress = "https://api.whs188.xin/api/v1"
     private var loginTask: Task<Void, Never>?
     private var activeOperationID: UUID?
@@ -51,12 +48,9 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         gradient.startPoint = CGPoint(x: 0.78, y: 0.915)
         gradient.endPoint = CGPoint(x: 0.22, y: 0.085)
         view.layer.insertSublayer(gradient, at: 0)
-        scroll.keyboardDismissMode = .interactive
-        scroll.contentInsetAdjustmentBehavior = .never
-        view.addSubview(scroll)
-        let dismissKeyboard = UITapGestureRecognizer(target: self, action: #selector(dismissKeyboard(_:)))
-        dismissKeyboard.cancelsTouchesInView = false
-        scroll.addGestureRecognizer(dismissKeyboard)
+        scroll.install(in: view, fields: [phone, credential])
+        phone.accessibilityIdentifier = "loginPhone"
+        credential.accessibilityIdentifier = "loginPassword"
         logo.contentMode = .scaleAspectFit
         logo.layer.cornerRadius = 15
         logo.clipsToBounds = true
@@ -67,7 +61,7 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
 #endif
         heading.textAlignment = .center
         descriptionLabel.textAlignment = .center
-        [logo, heading, descriptionLabel, countryButton, phone, passwordBox, forgot, consent, legal, loginButton, register, smsLogin, retryRestore].forEach { scroll.addSubview($0) }
+        [logo, heading, descriptionLabel, countryButton, phone, passwordBox, forgot, consent, loginButton, register, smsLogin, retryRestore].forEach { scroll.addSubview($0) }
         countryButton.setTitleColor(NativeUITheme.body, for: .normal)
         countryButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
         countryButton.addTarget(self, action: #selector(selectCountry), for: .touchUpInside)
@@ -76,43 +70,24 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         phone.textContentType = .telephoneNumber
         phone.font = .systemFont(ofSize: 15)
         phone.textColor = NativeUITheme.body
+        phone.tintColor = NativeUITheme.accent
         phone.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1))
         phone.leftViewMode = .always
         styleInput(phone)
-        styleInput(passwordBox)
         credential.attributedPlaceholder = NSAttributedString(string: "请输入密码", attributes: [.foregroundColor: NativeUITheme.secondary])
         credential.font = .systemFont(ofSize: 15)
         credential.textColor = NativeUITheme.body
+        credential.tintColor = NativeUITheme.accent
         credential.isSecureTextEntry = true
         credential.textContentType = .password
-        passwordBox.addSubview(credential)
-        passwordBox.addSubview(eye)
-        eye.addTarget(self, action: #selector(togglePassword), for: .touchUpInside)
         forgot.setTitle("忘记密码", for: .normal)
         forgot.setTitleColor(.white, for: .normal)
         forgot.titleLabel?.font = .systemFont(ofSize: 13)
         forgot.addTarget(self, action: #selector(forgotPassword), for: .touchUpInside)
-        consent.layer.cornerRadius = 8
-        consent.layer.borderWidth = 1
-        consent.layer.borderColor = UIColor(hex: 0xd1d9ec).cgColor
-        consent.accessibilityLabel = "同意用户协议和隐私政策"
-        consent.addTarget(self, action: #selector(toggleConsent), for: .touchUpInside)
-        legal.backgroundColor = .clear
-        legal.isEditable = false
-        legal.isScrollEnabled = false
-        legal.textContainerInset = .zero
-        legal.textContainer.lineFragmentPadding = 0
-        legal.delegate = self
-        let legalText = NSMutableAttributedString(string: "我已阅读并同意《用户协议》和《隐私政策》", attributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor(hex: 0xe2e8f0)])
-        for (title, url) in [("《用户协议》", "imlegal://agreement"), ("《隐私政策》", "imlegal://privacy")] {
-            legalText.addAttribute(.link, value: url, range: (legalText.string as NSString).range(of: title))
-        }
-        legal.attributedText = legalText
-        legal.linkTextAttributes = [.foregroundColor: UIColor.white]
-        loginButton.backgroundColor = .white
+        loginButton.backgroundColor = NativeUITheme.surface
         loginButton.layer.cornerRadius = 12
         loginButton.setTitle("登录", for: .normal)
-        loginButton.setTitleColor(NativeUITheme.primary, for: .normal)
+        loginButton.setTitleColor(NativeUITheme.accent, for: .normal)
         loginButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
         loginButton.addTarget(self, action: #selector(login), for: .touchUpInside)
         register.setTitle("立即注册", for: .normal)
@@ -134,15 +109,8 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
     }
 
     private func styleInput(_ view: UIView) {
-        view.backgroundColor = UIColor(hex: 0xf8fafc)
-        view.layer.borderColor = UIColor(hex: 0xe4e7ec).cgColor
-        view.layer.borderWidth = 1
+        view.backgroundColor = NativeUITheme.authField
         view.layer.cornerRadius = 12
-    }
-
-    @objc private func dismissKeyboard(_ gesture: UITapGestureRecognizer) {
-        guard gesture.state == .ended else { return }
-        view.endEditing(true)
     }
 
     override func viewDidLayoutSubviews() {
@@ -154,7 +122,6 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         let length = abs(view.bounds.width * dx) + abs(view.bounds.height * dy)
         gradient.startPoint = CGPoint(x: 0.5 - dx * length / (2 * view.bounds.width), y: 0.5 - dy * length / (2 * view.bounds.height))
         gradient.endPoint = CGPoint(x: 0.5 + dx * length / (2 * view.bounds.width), y: 0.5 + dy * length / (2 * view.bounds.height))
-        scroll.frame = view.bounds
         let compact = view.bounds.height <= 650
         let width = min(view.bounds.width - 48, 400)
         let x = (view.bounds.width - width) / 2
@@ -170,16 +137,11 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         phone.frame = CGRect(x: x + 88, y: y, width: width - 88, height: 52)
         y += 68
         passwordBox.frame = CGRect(x: x, y: y, width: width, height: 52)
-        credential.frame = CGRect(x: 16, y: 1, width: width - 68, height: 50)
-        eye.frame = CGRect(x: width - 48, y: 1, width: 44, height: 50)
-        eye.imageEdgeInsets = UIEdgeInsets(top: 14, left: 11, bottom: 14, right: 11)
         y += 68
         forgot.frame = CGRect(x: x + width - 70, y: y, width: 70, height: 24)
         y += 44
-        consent.frame = CGRect(x: x + 1, y: y + 3, width: 16, height: 16)
-        legal.frame = CGRect(x: x + 26, y: y, width: width - 26, height: 44)
-        let legalHeight = max(22, legal.sizeThatFits(CGSize(width: width - 26, height: .greatestFiniteMagnitude)).height)
-        legal.frame.size.height = legalHeight
+        let legalHeight = consent.height(forWidth: width)
+        consent.frame = CGRect(x: x, y: y, width: width, height: legalHeight)
         y += legalHeight + 20
         loginButton.frame = CGRect(x: x, y: y, width: width, height: 50)
         y += 78
@@ -197,7 +159,7 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         overlay.addTarget(self, action: #selector(dismissCountry), for: .touchUpInside)
         let anchor = countryButton.convert(countryButton.bounds, to: view)
         let panel = UIView(frame: CGRect(x: anchor.minX, y: anchor.maxY + r(8), width: r(280), height: r(400)))
-        panel.backgroundColor = .white
+        panel.backgroundColor = NativeUITheme.surface
         panel.layer.cornerRadius = r(12)
         panel.layer.shadowColor = UIColor.black.cgColor
         panel.layer.shadowOpacity = 0.18
@@ -210,15 +172,15 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
             row.tag = index
             row.addTarget(self, action: #selector(chooseCountry(_:)), for: .touchUpInside)
             row.accessibilityLabel = "\(country.0) \(country.1)"
-            let name = NativeUITheme.label(country.0, size: r(26), color: index == selectedCountry ? NativeUITheme.primary : NativeUITheme.body)
+            let name = NativeUITheme.label(country.0, size: r(26), color: index == selectedCountry ? NativeUITheme.accent : NativeUITheme.body)
             name.frame = CGRect(x: r(24), y: 0, width: panel.bounds.width - r(130), height: r(80))
-            let code = NativeUITheme.label(country.1, size: r(26), color: UIColor(hex: 0x8a8f9c))
+            let code = NativeUITheme.label(country.1, size: r(26), color: NativeUITheme.secondary)
             code.textAlignment = .right
             code.frame = CGRect(x: panel.bounds.width - r(110), y: 0, width: r(86), height: r(80))
             row.addSubview(name)
             row.addSubview(code)
             let line = UIView(frame: CGRect(x: 0, y: row.bounds.height - r(1), width: row.bounds.width, height: r(1)))
-            line.backgroundColor = UIColor(hex: 0xf0f0f0)
+            line.backgroundColor = NativeUITheme.line
             row.addSubview(line)
             panel.addSubview(row)
         }
@@ -233,21 +195,6 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
         let selected = countries[selectedCountry]
         countryButton.setTitle(selected.1 + "  ▾", for: .normal)
         phone.attributedPlaceholder = NSAttributedString(string: selected.2, attributes: [.foregroundColor: NativeUITheme.secondary])
-    }
-
-    @objc private func togglePassword() {
-        credential.isSecureTextEntry.toggle()
-        eye.setImage(NativeUITheme.image(credential.isSecureTextEntry ? "uni_auth_eye_off" : "uni_auth_eye"), for: .normal)
-        eye.accessibilityLabel = credential.isSecureTextEntry ? "显示密码" : "隐藏密码"
-    }
-
-    @objc private func toggleConsent() {
-        agreed.toggle()
-        consent.backgroundColor = agreed ? .white : .clear
-        consent.setTitle(agreed ? "✓" : "", for: .normal)
-        consent.setTitleColor(NativeUITheme.primary, for: .normal)
-        consent.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
-        consent.accessibilityValue = agreed ? "已同意" : "未同意"
     }
 
     func textView(_ textView: UITextView, shouldInteractWith URL: URL, in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
@@ -322,7 +269,11 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
     }
 
     @objc private func login() {
-        guard agreed else { showNativeNotice("请先阅读并同意用户协议与隐私政策"); return }
+        view.endEditing(true)
+        guard consent.isAgreed else {
+            consent.confirmAgreement(in: self) { [weak self] in self?.login() }
+            return
+        }
         let selected = countries[selectedCountry]
         let number = (phone.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard number.range(of: selected.3, options: .regularExpression) != nil else { showNativeNotice(selected.2); return }
@@ -454,7 +405,7 @@ final class LoginViewController: UIViewController, UITextViewDelegate {
 #if DEBUG
     private func openSample() {
         cancelAuthentication()
-        navigationController?.pushViewController(SampleMainViewController(), animated: true)
+        navigationController?.pushViewController(SampleMainViewController(mode: .localSample), animated: true)
     }
 #endif
 }

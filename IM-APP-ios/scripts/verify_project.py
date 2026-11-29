@@ -118,8 +118,18 @@ class IOSProjectStaticTests(unittest.TestCase):
         self.assertIn("DEVELOPMENT_TEAM = 8A6G2VSXD4;", release)
         self.assertIn("SUPPORTED_PLATFORMS = iphoneos;", release)
         self.assertIn('NATIVE_DISPLAY_NAME = "易可聊";', release)
-        scheme = IOS / "IMNative.xcodeproj/xcshareddata/xcschemes/IMNative.xcscheme"
-        self.assertEqual(ET.parse(scheme).find("ArchiveAction").attrib["buildConfiguration"], "Release")
+        beta = re.search(
+            r'A900[0-9A-F]+ /\* TestFlight \*/ = \{(.*?)\n\t\t\};', self.project, re.S
+        ).group(1)
+        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER = com.ykl.yklapp.nativetest;", beta)
+        self.assertIn("DEVELOPMENT_TEAM = 8A6G2VSXD4;", beta)
+        self.assertIn("SUPPORTED_PLATFORMS = iphoneos;", beta)
+        self.assertRegex(beta, r"CURRENT_PROJECT_VERSION = [1-9][0-9]*;")
+        self.assertRegex(beta, r"MARKETING_VERSION = [0-9]+\.[0-9]+\.[0-9]+;")
+        schemes = IOS / "IMNative.xcodeproj/xcshareddata/xcschemes"
+        for scheme, configuration in [("IMNative", "Release"), ("IMNative-TestFlight", "TestFlight")]:
+            action = ET.parse(schemes / (scheme + ".xcscheme")).find("ArchiveAction")
+            self.assertEqual(action.attrib["buildConfiguration"], configuration)
         endpoints = json.loads((ROOT / "contracts/native-bootstrap/v1/runtime-endpoints.json").read_text(encoding="utf-8"))
         login = (IOS / "IMNative/LoginViewController.swift").read_text(encoding="utf-8")
         self.assertIn('private var serverAddress = "' + endpoints["api_base_url"] + '"', login)
@@ -212,8 +222,8 @@ class IOSProjectStaticTests(unittest.TestCase):
         shell = "/bin/sh" if os.name != "nt" else r"C:\Program Files\Git\bin\bash.exe"
         if not Path(shell).is_file():
             self.skipTest("本机无可执行 POSIX shell；发布脚本运行待验证")
-        unconfigured = dict(
-            CONFIGURATION="Debug",
+        beta = dict(
+            CONFIGURATION="TestFlight",
             ACTION="install",
             PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp.nativetest",
             DEVELOPMENT_TEAM="8A6G2VSXD4",
@@ -229,7 +239,7 @@ class IOSProjectStaticTests(unittest.TestCase):
             NATIVE_UPDATE_MANIFEST_URL="",
         )
         production = dict(
-            unconfigured,
+            beta,
             CONFIGURATION="Release",
             PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp",
             NATIVE_RELEASE_READY="YES",
@@ -237,18 +247,22 @@ class IOSProjectStaticTests(unittest.TestCase):
             NATIVE_RELEASE_BUILD="4",
         )
         cases = [
-            (dict(unconfigured, CONFIGURATION="Debug", ACTION="build"), 0),
+            (dict(beta, CONFIGURATION="Debug", ACTION="build"), 0),
             (dict(production, ACTION="build"), 0),
             (dict(production, ACTION="install"), 0),
-            (dict(unconfigured, CONFIGURATION="Release", ACTION="build"), 1),
-            (dict(unconfigured, CONFIGURATION="Release"), 1),
-            (dict(unconfigured, CONFIGURATION="Debug"), 1),
+            (dict(beta, CONFIGURATION="Release", ACTION="build"), 1),
+            (dict(beta, CONFIGURATION="Release"), 1),
+            (dict(beta, CONFIGURATION="Debug"), 1),
+            (beta, 0),
             (dict(production, PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp.nativetest"), 1),
             (dict(production, DEVELOPMENT_TEAM=""), 1),
             (dict(production, PLATFORM_NAME="iphonesimulator"), 1),
             (dict(production, NATIVE_RELEASE_READY="NO"), 1),
             (dict(production, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/update.json"), 1),
             (dict(production, NATIVE_TESTFLIGHT_URL="https://testflight.apple.com/join/example"), 1),
+            (dict(beta, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/update.json"), 1),
+            (dict(beta, NATIVE_APPSTORE_URL="https://apps.apple.com/app/id1"), 1),
+            (dict(beta, NATIVE_UPDATE_MANIFEST_URL="https://example.org/update.json"), 1),
         ]
         for settings, expected in cases:
             with self.subTest(settings=settings):

@@ -6,7 +6,7 @@ final class NativeTextSelectionController: UIViewController {
     private let textView = UITextView()
     init(text: String) { super.init(nibName: nil, bundle: nil); title = "选择文字"; textView.text = text }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = .white; textView.isEditable = false; textView.isSelectable = true; textView.font = .systemFont(ofSize: 18); textView.textContainerInset = UIEdgeInsets(top: 24, left: 20, bottom: 24, right: 20); view.addSubview(textView); textView.becomeFirstResponder() }
+    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = NativeUITheme.surface; textView.backgroundColor = NativeUITheme.surface; textView.textColor = NativeUITheme.body; textView.isEditable = false; textView.isSelectable = true; textView.font = .systemFont(ofSize: 18); textView.textContainerInset = UIEdgeInsets(top: 24, left: 20, bottom: 24, right: 20); view.addSubview(textView); textView.becomeFirstResponder() }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated) }
     override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); textView.frame = view.bounds.inset(by: view.safeAreaInsets) }
 }
@@ -38,9 +38,9 @@ final class NativeMessageActionOverlay: UIViewController {
         outside.accessibilityLabel = "关闭消息菜单"
         outside.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
         view.addSubview(outside); view.addSubview(panel)
-        panel.backgroundColor = .white; panel.layer.cornerRadius = 12
+        panel.backgroundColor = NativeUITheme.surface; panel.layer.cornerRadius = 12
         panel.layer.shadowColor = UIColor(hex: 0x0f172a).cgColor; panel.layer.shadowOpacity = 0.14; panel.layer.shadowRadius = 16; panel.layer.shadowOffset = CGSize(width: 0, height: 8)
-        panel.addSubview(scroll); scroll.backgroundColor = .white; scroll.layer.cornerRadius = 12; scroll.clipsToBounds = true
+        panel.addSubview(scroll); scroll.backgroundColor = NativeUITheme.surface; scroll.layer.cornerRadius = 12; scroll.clipsToBounds = true
         scroll.addSubview(content); scroll.alwaysBounceVertical = false
         let paddedCount = grid.count + grid.count % 2
         for index in 0..<paddedCount {
@@ -51,7 +51,7 @@ final class NativeMessageActionOverlay: UIViewController {
     }
     private func makeButton(_ item: NativeMenuItem, wide: Bool) -> UIButton {
         let button = NativeMessageActionButton(type: .custom)
-        button.setTitle(item.title, for: .normal); button.setTitleColor(UIColor(hex: 0x1a1a1a), for: .normal)
+        button.setTitle(item.title, for: .normal); button.setTitleColor(NativeUITheme.body, for: .normal)
         button.titleLabel?.font = .systemFont(ofSize: 14, weight: wide ? .semibold : .regular)
         button.titleLabel?.numberOfLines = 2; button.titleLabel?.textAlignment = .center
         button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
@@ -80,13 +80,13 @@ final class NativeMessageActionOverlay: UIViewController {
         scroll.frame = panel.bounds; scroll.contentSize = CGSize(width: width, height: total)
         content.frame = CGRect(x: 0, y: 0, width: width, height: total)
         // 细分隔线包含空位；底部通栏项不进入两列网格。
-        content.layer.sublayers?.filter { $0.name == "menuSeparator" }.forEach { $0.removeFromSuperlayer() }
+        content.subviews.filter { $0.tag == 123 }.forEach { $0.removeFromSuperview() }
         for (index, cell) in cells.enumerated() {
             if index < paddedCount { cell.frame = CGRect(x: CGFloat(index % 2) * width / 2, y: CGFloat(index / 2) * 44, width: width / 2, height: 44) }
             else { cell.frame = CGRect(x: 0, y: CGFloat(rows) * 44 + CGFloat(index - paddedCount) * 48, width: width, height: 48) }
         }
         let pixel = 1 / (view.window?.screen.scale ?? UIScreen.main.scale)
-        func line(_ rect: CGRect) { let layer = CALayer(); layer.name = "menuSeparator"; layer.backgroundColor = UIColor(hex: 0xececec).cgColor; layer.frame = rect; content.layer.addSublayer(layer) }
+        func line(_ rect: CGRect) { let separator = UIView(frame: rect); separator.tag = 123; separator.isUserInteractionEnabled = false; separator.backgroundColor = NativeUITheme.line; content.addSubview(separator) }
         if rows > 0 { line(CGRect(x: width / 2, y: 0, width: pixel, height: CGFloat(rows) * 44)) }
         if rows > 1 { for row in 1..<rows { line(CGRect(x: 0, y: CGFloat(row) * 44, width: width, height: pixel)) } }
         for index in wide.indices { line(CGRect(x: 0, y: CGFloat(rows) * 44 + CGFloat(index) * 48, width: width, height: pixel)) }
@@ -96,5 +96,5 @@ final class NativeMessageActionOverlay: UIViewController {
 
 @MainActor
 private final class NativeMessageActionButton: UIButton {
-    override var isHighlighted: Bool { didSet { backgroundColor = isHighlighted ? UIColor(hex: 0xf0f1f4) : .white } }
+    override var isHighlighted: Bool { didSet { backgroundColor = isHighlighted ? NativeUITheme.line : .white } }
 }

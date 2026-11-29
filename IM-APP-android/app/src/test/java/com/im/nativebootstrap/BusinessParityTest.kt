@@ -350,9 +350,9 @@ class BusinessParityTest {
         assertEquals(1,controller.state.value.stack.count{it.page=="mass-compose"})
         controller.returnTo("mass-assistant");awaitReady(controller)
         assertEquals(listOf("contacts","mass-assistant"),controller.state.value.stack.map{it.page})
-        controller.open("groups");awaitReady(controller);assertEquals("owner",controller.state.value.keyword)
+        controller.open("groups");awaitReady(controller);assertEquals("",controller.state.value.keyword)
         controller.open("group-admin","group");awaitReady(controller);controller.back();awaitReady(controller)
-        assertEquals("groups",controller.state.value.route.page);assertEquals("owner",controller.state.value.keyword)
+        assertEquals("groups",controller.state.value.route.page);assertEquals("",controller.state.value.keyword)
         scope.cancel()
     }
 }

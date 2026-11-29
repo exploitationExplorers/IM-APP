@@ -30,14 +30,14 @@ final class NativeContactsViewController: NativeBusinessListController {
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); tableView.backgroundColor = .white; tableView.separatorStyle = .none; tableView.sectionHeaderTopPadding = 0
+        super.viewDidLoad(); tableView.backgroundColor = NativeUITheme.page; tableView.separatorStyle = .none; tableView.sectionHeaderTopPadding = 0
         NativeUITheme.useCustomScrollEdges(tableView)
-        search.placeholder = "搜索"; search.backgroundColor = UIColor(hex: 0xf3f4f7); search.layer.cornerRadius = 4; search.clearButtonMode = .whileEditing
+        search.placeholder = "搜索"; search.backgroundColor = NativeUITheme.field; search.textColor = NativeUITheme.body; search.layer.cornerRadius = 4; search.clearButtonMode = .whileEditing
         search.addTarget(self, action: #selector(searchChanged), for: .editingChanged)
         let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass")); searchIcon.tintColor = UIColor(hex: 0x8a8f9c); searchIcon.contentMode = .center; searchIcon.frame = CGRect(x: 0, y: 0, width: 40, height: 34); search.leftView = searchIcon; search.leftViewMode = .always
         tableView.register(NativeDirectoryCell.self, forCellReuseIdentifier: "directory")
         // 搜索固定，快捷入口、群聊与联系人共用唯一的 UITableView 滚动区域。
-        searchHolder.backgroundColor = .white; searchHolder.addSubview(search); tableView.addSubview(searchHolder)
+        searchHolder.backgroundColor = NativeUITheme.surface; searchHolder.addSubview(search); tableView.addSubview(searchHolder)
         tableView.keyboardDismissMode = .onDrag; tableView.accessibilityIdentifier = "contactsWholePageScroll"
         buildHeader()
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addFriend))
@@ -79,14 +79,14 @@ final class NativeContactsViewController: NativeBusinessListController {
                 var rows = self.contacts.map { contact in NativeBusinessRow(title: contact.displayName, detail: contact.publicId ?? "", avatar: contact.avatar, action: { [weak self] in guard let self = self else { return }; self.push(NativeContactController(service: self.service, userID: contact.id, isFriend: true)) }) }
                 if page.hasMore, page.nextCursor != nil { rows.append(NativeBusinessRow(title: "加载更多", action: { [weak self] in self?.load(reset: false) })) }
                 self.setRows([rows]); self.tableView.rowHeight = NativeUITheme.rpx(144, width: self.view.bounds.width)
-                let footer = UILabel(frame: CGRect(x: 0, y: 0, width: self.view.bounds.width, height: 60)); footer.text = page.hasMore ? "" : "没有更多了"; footer.textAlignment = .center; footer.font = .systemFont(ofSize: 12); footer.textColor = UIColor(hex: 0x8a8f9c); self.tableView.tableFooterView = footer
+                let footer = UILabel(frame: CGRect(x: 0, y: 0, width: self.view.bounds.width, height: 60)); footer.text = page.hasMore ? "" : "没有更多了"; footer.textAlignment = .center; footer.font = .systemFont(ofSize: 12); footer.textColor = NativeUITheme.secondary; self.tableView.tableFooterView = footer
             } catch { guard self.requestID == id else { return }; self.showNativeNotice(error.localizedDescription) }
         }
     }
     @objc private func addFriend() { push(NativeAddFriendController(service: service)) }
     private func buildHeader() {
         let width = view.bounds.width, r: (CGFloat) -> CGFloat = { NativeUITheme.rpx($0, width: width) }
-        let header = UIView(); header.backgroundColor = .white
+        let header = UIView(); header.backgroundColor = NativeUITheme.surface
         headerWidth = width
         var y = r(112)
         let shortcuts = [("新的朋友", "uni_menu_new_friend"), ("标签", "uni_menu_tag"), ("群聊天", "uni_menu_group")]
@@ -104,9 +104,9 @@ final class NativeContactsViewController: NativeBusinessListController {
             }
             header.addSubview(button); y += r(96)
         }
-        let groupBackground = UIView(); groupBackground.backgroundColor = UIColor(hex: 0xf3f4f7); groupBackground.frame = CGRect(x: 0, y: y, width: width, height: groups.isEmpty ? 0 : r(32) + CGFloat(min(groups.count, 3)) * r(144) + (groups.count > 3 ? r(80) : 0)); header.addSubview(groupBackground)
+        let groupBackground = UIView(); groupBackground.backgroundColor = NativeUITheme.groupSurface; groupBackground.frame = CGRect(x: 0, y: y, width: width, height: groups.isEmpty ? 0 : r(32) + CGFloat(min(groups.count, 3)) * r(144) + (groups.count > 3 ? r(80) : 0)); header.addSubview(groupBackground)
         for (index, group) in groups.prefix(3).enumerated() {
-            let button = UIButton(type: .custom); button.backgroundColor = .white; button.layer.cornerRadius = r(8); button.frame = CGRect(x: r(40), y: r(16) + CGFloat(index) * r(144), width: width - r(80), height: r(128))
+            let button = UIButton(type: .custom); button.backgroundColor = NativeUITheme.surface; button.layer.cornerRadius = r(8); button.frame = CGRect(x: r(40), y: r(16) + CGFloat(index) * r(144), width: width - r(80), height: r(128))
             let avatar = NativeRemoteImageView(frame: CGRect(x: r(16), y: r(16), width: r(96), height: r(96))); avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true; avatar.layer.cornerRadius = r(48); avatar.load(group.avatar, policy: context.media, placeholder: "uni_group_default")
             let name = NativeUITheme.label(group.name, size: r(34)); name.frame = CGRect(x: r(144), y: 0, width: button.bounds.width - r(160), height: r(128))
             button.addSubview(avatar); button.addSubview(name); button.addAction(UIAction { [weak self] _ in guard let self = self else { return }; Task { do { let peer: NativeGroupPeer = try await self.context.request("im/groups/\(group.id)"); let chat = try await self.service.openConversation(target: peer.imGroupId, type: 3); self.push(NativeConversationViewController(service: self.service, conversation: chat)) } catch { self.showNativeNotice(error.localizedDescription) } } }, for: .touchUpInside); groupBackground.addSubview(button)
@@ -129,7 +129,7 @@ final class NativeContactsViewController: NativeBusinessListController {
     override func scrollViewDidScroll(_ scrollView: UIScrollView) { layoutSearch() }
     override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         let width = view.bounds.width, r: (CGFloat) -> CGFloat = { NativeUITheme.rpx($0, width: width) }
-        let header = UIView(frame: CGRect(x: 0, y: 0, width: width, height: r(64))); header.backgroundColor = .white
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: width, height: r(64))); header.backgroundColor = NativeUITheme.surface
         let title = NativeUITheme.label("联络人 (\(contactTotal))", size: r(28), weight: .bold); title.frame = CGRect(x: r(40), y: 0, width: width / 2, height: r(48)); header.addSubview(title)
         let button = UIButton(type: .system); button.setTitle(sort == "name" ? "名字 ▾" : sort == "chat" ? "最近聊天 ▾" : "最近加入（默认） ▾", for: .normal); button.setTitleColor(NativeUITheme.secondary, for: .normal); button.titleLabel?.font = .systemFont(ofSize: r(24)); button.frame = CGRect(x: width / 2, y: 0, width: width / 2 - r(32), height: r(48)); button.addAction(UIAction { [weak self, weak button] _ in if let button = button { self?.showSort(button) } }, for: .touchUpInside); header.addSubview(button); return header
     }
@@ -144,7 +144,7 @@ final class NativeContactsViewController: NativeBusinessListController {
 
 private final class NativeDirectoryCell: UITableViewCell {
     let avatar = NativeRemoteImageView(); let name = UILabel()
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) { super.init(style: style, reuseIdentifier: reuseIdentifier); [avatar, name].forEach { contentView.addSubview($0) }; avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true; name.textColor = NativeUITheme.body; selectionStyle = .none }
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) { super.init(style: style, reuseIdentifier: reuseIdentifier); [avatar, name].forEach { contentView.addSubview($0) }; avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true; backgroundColor = NativeUITheme.surface; contentView.backgroundColor = NativeUITheme.surface; name.textColor = NativeUITheme.body; selectionStyle = .none }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func layoutSubviews() { super.layoutSubviews(); let width = bounds.width, r: (CGFloat) -> CGFloat = { NativeUITheme.rpx($0, width: width) }; avatar.frame = CGRect(x: r(40), y: r(24), width: r(96), height: r(96)); avatar.layer.cornerRadius = r(48); name.frame = CGRect(x: r(168), y: 0, width: width - r(208), height: bounds.height); name.font = .systemFont(ofSize: r(34)) }
     override func prepareForReuse() { super.prepareForReuse(); avatar.cancel(); name.text = nil }
@@ -177,10 +177,10 @@ final class NativeContactController: NativeBusinessListController {
     private var contact: NativeContact?; private var conversation: NativeConversation?; private var conversationError: String?
     private let more = NativeUITheme.imageButton("uni_icon_more", accessibility: "更多")
     private let verification = UITextField()
-    init(service: NativeIMService, userID: String, isFriend: Bool, groupID: String? = nil) { self.service = service; self.userID = userID; self.isFriend = isFriend; self.groupID = groupID; super.init(title: "详细资料", context: service.business, style: .plain) }
+    init(service: NativeIMService, userID: String, isFriend: Bool, groupID: String? = nil, conversation: NativeConversation? = nil) { self.service = service; self.userID = userID; self.isFriend = isFriend; self.groupID = groupID; self.conversation = conversation; super.init(title: "详细资料", context: service.business, style: .plain) }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); tableView.backgroundColor = .white; tableView.separatorStyle = .none
+        super.viewDidLoad(); tableView.backgroundColor = NativeUITheme.page; tableView.separatorStyle = .none
         more.frame = CGRect(x: 0, y: 0, width: 36, height: 36); more.transform = CGAffineTransform(rotationAngle: .pi / 2)
         more.addTarget(self, action: #selector(showMore), for: .touchUpInside)
         verification.text = "我是\(context.profile.nickname)"; verification.placeholder = "填写验证消息"; verification.clearButtonMode = .whileEditing
@@ -193,7 +193,7 @@ final class NativeContactController: NativeBusinessListController {
     }
     private func updateNavigation() {
         title = isFriend ? "好友详情" : "详细资料"; navigationItem.rightBarButtonItem = isFriend ? UIBarButtonItem(customView: more) : nil
-        let appearance = UINavigationBarAppearance(); appearance.configureWithOpaqueBackground(); appearance.backgroundColor = isFriend ? NativeUITheme.primary : .white
+        let appearance = UINavigationBarAppearance(); appearance.configureWithOpaqueBackground(); appearance.backgroundColor = isFriend ? NativeUITheme.primary : NativeUITheme.surface
         appearance.shadowColor = .clear; appearance.titleTextAttributes = [.foregroundColor: isFriend ? UIColor.white : NativeUITheme.body]
         navigationItem.standardAppearance = appearance; navigationItem.scrollEdgeAppearance = appearance; navigationItem.compactAppearance = appearance
         navigationController?.navigationBar.tintColor = isFriend ? .white : NativeUITheme.body
@@ -202,12 +202,15 @@ final class NativeContactController: NativeBusinessListController {
     override func reloadContent() {
         perform { [self] in
             if userID != context.userID {
-                do { contact = try await context.request("contacts/\(userID)"); isFriend = true }
+                do {
+                    contact = try await context.request("contacts/\(userID)")
+                    isFriend = true
+                }
                 catch let error as APIError where error.isNotFound { isFriend = false }
             } else { isFriend = false }
             if !isFriend { contact = try await context.request("users/\(userID)", query: groupID.map { [URLQueryItem(name: "groupId", value: $0)] } ?? []) }
             try Task.checkCancellation(); guard let c = contact else { return }
-            conversation = nil; conversationError = nil
+            conversationError = nil
             if isFriend {
                 do { let peer: NativePeer = try await context.request("im/peers/\(userID)"); conversation = try await service.openConversation(target: peer.imUserId, type: 1) }
                 catch { if Task.isCancelled { throw error }; conversationError = error.localizedDescription }
@@ -221,6 +224,7 @@ final class NativeContactController: NativeBusinessListController {
         var info = [NativeBusinessRow(title: "备注", detail: c.remark ?? "", action: { [weak self] in self?.editRemark() })]
         if let value = c.friendSince, !value.isEmpty { info.append(NativeBusinessRow(title: "添加时间", detail: Self.date(value))) }
         if let value = c.lastSeenAt, !value.isEmpty { info.append(NativeBusinessRow(title: "最近上线", detail: Self.date(value))) }
+        info.append(NativeBusinessRow(title: "来源", detail: c.friendSourceLabel))
         info.append(NativeBusinessRow(title: "聊天号", detail: c.publicId ?? c.id))
         info.append(NativeBusinessRow(title: "标签", detail: c.tags?.map(\.name).joined(separator: "、") ?? "", action: { [weak self] in guard let self = self else { return }; self.push(NativeFriendTagsController(service: self.service, userID: self.userID)) }))
         var groups = (c.commonGroups ?? []).prefix(3).map { group in NativeBusinessRow(title: group.name, avatar: group.avatar, action: { [weak self] in guard let self = self else { return }; self.push(NativeGroupController(service: self.service, groupID: group.id)) }) }
@@ -228,29 +232,33 @@ final class NativeContactController: NativeBusinessListController {
         var sections = [info]; var titles = [""]
         if !groups.isEmpty { sections.append(groups); titles.append("共同群组（\(c.commonGroups?.count ?? 0)）") }
         if let chat = conversation {
+            sections.append([NativeBusinessRow(title: "搜索聊天记录", action: { [weak self] in
+                guard let self else { return }
+                push(NativeSearchController(service: service, conversation: chat))
+            })]); titles.append("")
             sections.append([NativeBusinessRow(title: "消息免打扰", checked: chat.muted, toggle: { [weak self] value in self?.setConversation(value, pinned: false) }), NativeBusinessRow(title: "置顶聊天", checked: chat.pinned, toggle: { [weak self] value in self?.setConversation(value, pinned: true) })]); titles.append("")
         } else if let error = conversationError { sections.append([NativeBusinessRow(title: "会话设置加载失败，点此重试", detail: error, action: { [weak self] in self?.reloadContent() })]); titles.append("") }
         setRows(sections, titles: titles)
     }
     private func buildHeader(_ c: NativeContact) {
         let w = view.bounds.width, r: (CGFloat) -> CGFloat = { $0 * w / 750 }
-        let header = UIView(frame: CGRect(x: 0, y: 0, width: w, height: isFriend ? r(484) : r(c.bio?.isEmpty == false ? 430 : 360))); header.backgroundColor = .white
+        let header = UIView(frame: CGRect(x: 0, y: 0, width: w, height: isFriend ? r(484) : r(c.bio?.isEmpty == false ? 430 : 360))); header.backgroundColor = NativeUITheme.surface
         if isFriend {
             let hero = UIImageView(image: NativeUITheme.image("uni_friend_info_bg")); hero.backgroundColor = NativeUITheme.primary; hero.contentMode = .scaleAspectFill; hero.clipsToBounds = true; hero.frame = CGRect(x: 0, y: 0, width: w, height: r(350)); header.addSubview(hero)
-            let sheet = UIView(frame: CGRect(x: 0, y: r(310), width: w, height: r(174))); sheet.backgroundColor = .white; sheet.layer.cornerRadius = r(32); sheet.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]; header.addSubview(sheet)
+            let sheet = UIView(frame: CGRect(x: 0, y: r(310), width: w, height: r(174))); sheet.backgroundColor = NativeUITheme.surface; sheet.layer.cornerRadius = r(32); sheet.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]; header.addSubview(sheet)
         }
         let avatar = NativeRemoteImageView(frame: CGRect(x: isFriend ? r(48) : (w - r(140)) / 2, y: isFriend ? r(270) : r(32), width: r(isFriend ? 144 : 140), height: r(isFriend ? 144 : 140))); avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true; avatar.layer.cornerRadius = avatar.bounds.width / 2; avatar.layer.borderColor = UIColor.white.cgColor; avatar.layer.borderWidth = isFriend ? r(4) : 0; avatar.load(c.avatar, policy: context.media); header.addSubview(avatar)
         let name = NativeUITheme.label(c.displayName, size: r(isFriend ? 34 : 36), weight: .bold); name.frame = CGRect(x: isFriend ? r(216) : r(40), y: isFriend ? r(340) : r(196), width: isFriend ? w - r(256) : w - r(80), height: r(48)); name.textAlignment = isFriend ? .left : .center; header.addSubview(name)
         let subtitle = NativeUITheme.label(isFriend ? (c.remark?.isEmpty == false && c.remark != c.nickname ? "昵称：\(c.nickname)" : "") : "聊天号：\(c.publicId ?? c.id)", size: r(24), color: NativeUITheme.secondary); subtitle.frame = CGRect(x: name.frame.minX, y: name.frame.maxY + r(6), width: name.frame.width, height: r(34)); subtitle.textAlignment = name.textAlignment; header.addSubview(subtitle)
         if isFriend, c.isBlocked == true { let tag = NativeUITheme.label("已拉黑", size: r(22), color: UIColor(hex: 0xe54d42)); tag.backgroundColor = UIColor(hex: 0xffe5e5); tag.textAlignment = .center; tag.layer.cornerRadius = r(8); tag.clipsToBounds = true; tag.frame = CGRect(x: name.frame.minX, y: subtitle.frame.maxY + r(8), width: r(100), height: r(32)); header.addSubview(tag) }
         if !isFriend, let bio = c.bio, !bio.isEmpty { let label = NativeUITheme.label(bio, size: r(28), color: NativeUITheme.secondary); label.numberOfLines = 3; label.textAlignment = .center; label.frame = CGRect(x: r(48), y: r(292), width: w - r(96), height: r(116)); header.addSubview(label) }
-        let line = UIView(frame: CGRect(x: r(40), y: header.bounds.height - 1, width: w - r(80), height: 0.5)); line.backgroundColor = UIColor(hex: 0xe1e3ea); header.addSubview(line); tableView.tableHeaderView = header
+        let line = UIView(frame: CGRect(x: r(40), y: header.bounds.height - 1, width: w - r(80), height: 0.5)); line.backgroundColor = NativeUITheme.line; header.addSubview(line); tableView.tableHeaderView = header
     }
     private func buildFooter() {
         let w = view.bounds.width, r: (CGFloat) -> CGFloat = { $0 * w / 750 }
         let hasVerification = !isFriend && userID != context.userID
-        let footer = UIView(frame: CGRect(x: 0, y: 0, width: w, height: r(hasVerification ? 310 : 180))); footer.backgroundColor = .white
-        if hasVerification { verification.removeFromSuperview(); verification.frame = CGRect(x: r(40), y: r(24), width: w - r(80), height: r(88)); verification.backgroundColor = UIColor(hex: 0xf3f4f7); verification.layer.cornerRadius = r(10); verification.font = .systemFont(ofSize: r(28)); footer.addSubview(verification) }
+        let footer = UIView(frame: CGRect(x: 0, y: 0, width: w, height: r(hasVerification ? 310 : 180))); footer.backgroundColor = NativeUITheme.surface
+        if hasVerification { verification.removeFromSuperview(); verification.frame = CGRect(x: r(40), y: r(24), width: w - r(80), height: r(88)); verification.backgroundColor = NativeUITheme.field; verification.textColor = NativeUITheme.body; verification.layer.cornerRadius = r(10); verification.font = .systemFont(ofSize: r(28)); footer.addSubview(verification) }
         let button = UIButton(type: .system); button.frame = CGRect(x: r(40), y: r(hasVerification ? 150 : 40), width: w - r(80), height: r(96)); button.backgroundColor = NativeUITheme.primary; button.layer.cornerRadius = r(16); button.setTitle(userID == context.userID ? "个人资料" : isFriend ? "发消息" : "添加到通讯录", for: .normal); button.setTitleColor(.white, for: .normal); button.titleLabel?.font = .systemFont(ofSize: r(32))
         if isFriend { button.setImage(NativeUITheme.image("uni_icon_chat_white"), for: .normal); button.imageView?.contentMode = .scaleAspectFit }
         button.addAction(UIAction { [weak self] _ in guard let self = self else { return }; if self.userID == self.context.userID { self.push(NativeProfileController(context: self.context, service: self.service)) } else if self.isFriend { self.openChat() } else { self.sendRequest() } }, for: .touchUpInside); footer.addSubview(button); tableView.tableFooterView = footer
@@ -316,7 +324,7 @@ final class NativeFriendTagsController: UIViewController {
     private var tags: [NativeTag] = []; private var selected = Set<String>(); private var initial = Set<String>(); private var task: Task<Void, Never>?; private var operation = UUID(); private var saving = false
     init(service: NativeIMService, userID: String) { self.service = service; self.userID = userID; super.init(nibName: nil, bundle: nil); title = "新增标签" }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = .white; view.addSubview(scroll); [assignedTitle, assigned, allTitle, all, confirm, edit, empty].forEach { scroll.addSubview($0) }; assignedTitle.text = "已有标签"; allTitle.text = "全部标签"; empty.text = "暂无标签"; empty.textColor = NativeUITheme.secondary; confirm.setTitle("确认", for: .normal); confirm.addTarget(self, action: #selector(save), for: .touchUpInside); edit.setTitle("编辑 ›", for: .normal); edit.setTitleColor(NativeUITheme.secondary, for: .normal); edit.addAction(UIAction { [weak self] _ in guard let self = self else { return }; self.navigationController?.pushViewController(NativeTagsController(service: self.service), animated: true) }, for: .touchUpInside) }
+    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = NativeUITheme.page; view.addSubview(scroll); [assignedTitle, assigned, allTitle, all, confirm, edit, empty].forEach { scroll.addSubview($0) }; assignedTitle.text = "已有标签"; allTitle.text = "全部标签"; empty.text = "暂无标签"; empty.textColor = NativeUITheme.secondary; confirm.setTitle("确认", for: .normal); confirm.addTarget(self, action: #selector(save), for: .touchUpInside); edit.setTitle("编辑 ›", for: .normal); edit.setTitleColor(NativeUITheme.secondary, for: .normal); edit.addAction(UIAction { [weak self] _ in guard let self = self else { return }; self.navigationController?.pushViewController(NativeTagsController(service: self.service), animated: true) }, for: .touchUpInside) }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated); let id = UUID(); operation = id; task?.cancel(); task = Task { [weak self] in guard let self = self else { return }; do { let tags: [NativeTag] = try await self.service.business.request("contact-tags"); let contact: NativeContact = try await self.service.business.request("contacts/\(self.userID)"); try Task.checkCancellation(); guard self.operation == id else { return }; self.tags = tags; self.selected = Set(contact.tags?.map(\.id) ?? []); self.initial = self.selected; self.render() } catch { if !Task.isCancelled, self.operation == id { self.showNativeNotice(error.localizedDescription) } } } }
     override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); if isMovingFromParent || isBeingDismissed { operation = UUID(); task?.cancel() } }
     private func toggle(_ id: String) { guard !saving else { return }; if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }; render() }
@@ -330,7 +338,7 @@ final class NativeFriendTagsController: UIViewController {
 private final class NativeTagChipFlow: UIView {
     struct Item { let title: String; let selected: Bool; let add: Bool; let action: () -> Void }
     private var buttons: [UIButton] = []
-    func set(_ items: [Item]) { buttons.forEach { $0.removeFromSuperview() }; buttons = items.map { item in let button = UIButton(type: .system); button.setTitle(item.title, for: .normal); button.backgroundColor = item.selected ? NativeUITheme.primary : .white; button.setTitleColor(item.selected ? .white : item.add ? NativeUITheme.primary : NativeUITheme.secondary, for: .normal); button.layer.borderColor = (item.selected || item.add ? NativeUITheme.primary : NativeUITheme.secondary).cgColor; button.layer.borderWidth = item.selected ? 0 : 1; button.addAction(UIAction { _ in item.action() }, for: .touchUpInside); addSubview(button); return button }; setNeedsLayout() }
+    func set(_ items: [Item]) { buttons.forEach { $0.removeFromSuperview() }; buttons = items.map { item in let button = UIButton(type: .system); button.setTitle(item.title, for: .normal); button.backgroundColor = item.selected ? NativeUITheme.primary : NativeUITheme.surface; button.setTitleColor(item.selected ? .white : item.add ? NativeUITheme.primary : NativeUITheme.secondary, for: .normal); button.layer.borderColor = (item.selected || item.add ? NativeUITheme.primary : NativeUITheme.secondary).cgColor; button.layer.borderWidth = item.selected ? 0 : 1; button.addAction(UIAction { _ in item.action() }, for: .touchUpInside); addSubview(button); return button }; setNeedsLayout() }
     func height(for width: CGFloat) -> CGFloat { arrange(width: width, apply: false) }
     private func arrange(width: CGFloat, apply: Bool) -> CGFloat { let r = max(0.1, (window?.bounds.width ?? UIScreen.main.bounds.width)/750); var x: CGFloat = 0, y: CGFloat = 0; for button in buttons { button.titleLabel?.font = .systemFont(ofSize: 28*r); let w = min(width, button.sizeThatFits(CGSize(width: width, height: 64*r)).width+48*r); if x > 0, x+w > width { x = 0; y += 80*r }; if apply { button.frame = CGRect(x: x, y: y, width: w, height: 64*r); button.layer.cornerRadius = 16*r }; x += w+16*r }; return buttons.isEmpty ? 0 : y+64*r }
     override func layoutSubviews() { super.layoutSubviews(); _ = arrange(width: bounds.width, apply: true) }
@@ -342,7 +350,7 @@ private final class NativeTagNameDialog: UIViewController, UITextFieldDelegate {
     private let panel = UIView(); private let heading = UILabel(); private let input = UITextField(); private let count = UILabel(); private let hint = UILabel(); private let cancel = UIButton(type: .system); private let confirm = UIButton(type: .system); private var task: Task<Void, Never>?; private var saving = false
     init(context: NativeBusinessContext, onCreated: @escaping (NativeTag) -> Void) { self.context = context; self.onCreated = onCreated; super.init(nibName: nil, bundle: nil); modalPresentationStyle = .overFullScreen; modalTransitionStyle = .crossDissolve }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = UIColor.black.withAlphaComponent(0.4); panel.backgroundColor = .white; view.addSubview(panel); [heading, input, count, hint, cancel, confirm].forEach { panel.addSubview($0) }; heading.text = "新增标签"; input.backgroundColor = UIColor(hex: 0xf3f4f7); input.delegate = self; input.addTarget(self, action: #selector(changed), for: .editingChanged); hint.text = "标签名称最多 12 个字"; hint.textColor = NativeUITheme.secondary; count.textColor = NativeUITheme.secondary; cancel.setTitle("取消", for: .normal); cancel.setTitleColor(NativeUITheme.body, for: .normal); cancel.addAction(UIAction { [weak self] _ in guard let self = self, !self.saving else { return }; self.dismiss(animated: true) }, for: .touchUpInside); confirm.setTitle("确认", for: .normal); confirm.backgroundColor = NativeUITheme.primary; confirm.setTitleColor(.white, for: .normal); confirm.addTarget(self, action: #selector(create), for: .touchUpInside); changed() }
+    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = UIColor.black.withAlphaComponent(0.4); panel.backgroundColor = NativeUITheme.surface; view.addSubview(panel); [heading, input, count, hint, cancel, confirm].forEach { panel.addSubview($0) }; heading.text = "新增标签"; heading.textColor = NativeUITheme.body; input.backgroundColor = NativeUITheme.field; input.textColor = NativeUITheme.body; input.delegate = self; input.addTarget(self, action: #selector(changed), for: .editingChanged); hint.text = "标签名称最多 12 个字"; hint.textColor = NativeUITheme.secondary; count.textColor = NativeUITheme.secondary; cancel.setTitle("取消", for: .normal); cancel.setTitleColor(NativeUITheme.body, for: .normal); cancel.addAction(UIAction { [weak self] _ in guard let self = self, !self.saving else { return }; self.dismiss(animated: true) }, for: .touchUpInside); confirm.setTitle("确认", for: .normal); confirm.backgroundColor = NativeUITheme.primary; confirm.setTitleColor(.white, for: .normal); confirm.addTarget(self, action: #selector(create), for: .touchUpInside); changed() }
     override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); let r = view.bounds.width/750, w = min(view.bounds.width-80*r, 640*r); panel.frame = CGRect(x: (view.bounds.width-w)/2, y: max(view.safeAreaInsets.top+20, min((view.bounds.height-400*r)/2, view.keyboardLayoutGuide.layoutFrame.minY-420*r)), width: w, height: 400*r); panel.layer.cornerRadius = 24*r; heading.frame = CGRect(x: 32*r, y: 24*r, width: w-64*r, height: 48*r); heading.font = .boldSystemFont(ofSize: 32*r); input.frame = CGRect(x: 32*r, y: 96*r, width: w-64*r, height: 80*r); input.font = .systemFont(ofSize: 30*r); input.layer.cornerRadius = 8*r; hint.frame = CGRect(x: 32*r, y: 188*r, width: w-160*r, height: 36*r); count.frame = CGRect(x: w-128*r, y: 188*r, width: 96*r, height: 36*r); count.textAlignment = .right; hint.font = .systemFont(ofSize: 22*r); count.font = .systemFont(ofSize: 22*r); cancel.frame = CGRect(x: w-320*r, y: 288*r, width: 128*r, height: 80*r); confirm.frame = CGRect(x: w-176*r, y: 288*r, width: 144*r, height: 80*r); confirm.layer.cornerRadius = 8*r }
     @objc private func changed() { if input.markedTextRange == nil { let value = input.text ?? ""; var result = ""; for character in value { if (result+String(character)).utf16.count > 12 { break }; result.append(character) }; input.text = result }; count.text = "\((input.text ?? "").utf16.count)/12"; confirm.isEnabled = !saving && !(input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; confirm.alpha = confirm.isEnabled ? 1 : 0.4 }
     @objc private func create() { let name = (input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !saving, !name.isEmpty, name.utf16.count <= 12 else { return }; saving = true; input.resignFirstResponder(); changed(); task = Task { [weak self] in guard let self = self else { return }; defer { self.saving = false; self.changed() }; do { let tag: NativeTag = try await self.context.request("contact-tags", method: "POST", body: ["name": .string(name)]); try Task.checkCancellation(); self.dismiss(animated: true) { self.onCreated(tag) } } catch { if !Task.isCancelled { self.showNativeNotice(error.localizedDescription) } } } }

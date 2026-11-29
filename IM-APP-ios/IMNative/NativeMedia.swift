@@ -526,17 +526,46 @@ final class NativeRemoteImageView: UIImageView {
 
 @MainActor
 final class NativeImagePreviewController: UIViewController, UIScrollViewDelegate {
-    private var raw: String
     private let policy: MediaURLPolicy
-    private var allImages: [String] = []; private var currentIndex = 0
+    private var allImages: [[String]]
+    private var currentIndex = 0
     private let ownedLocal: URL?
     private let scroll = UIScrollView()
     private let imageView = NativeRemoteImageView()
     private let loading = UIActivityIndicatorView(style: .large)
     private let loadFailure = UILabel()
     private var saveTask: Task<Void, Never>?
-    init(url: String, policy: MediaURLPolicy, allImages: [String] = []) { raw = url; self.policy = policy; ownedLocal = nil; if let index = allImages.firstIndex(of: url) { self.allImages = allImages; currentIndex = index } else { self.allImages = [url] }; super.init(nibName: nil, bundle: nil) }
-    init(ownedLocal: URL, policy: MediaURLPolicy, remote: String = "") { raw = remote; self.policy = policy; self.ownedLocal = ownedLocal; super.init(nibName: nil, bundle: nil) }
+
+    private var candidates: [String] { allImages[currentIndex] }
+
+    init(url: String, policy: MediaURLPolicy, allImages: [String] = []) {
+        self.policy = policy
+        ownedLocal = nil
+        if let index = allImages.firstIndex(of: url) {
+            self.allImages = allImages.map { [$0] }
+            currentIndex = index
+        } else {
+            self.allImages = [[url]]
+        }
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    init(message: ChatTextItem, policy: MediaURLPolicy, gallery: [ChatTextItem] = [], ownedLocal: URL? = nil) {
+        self.policy = policy
+        self.ownedLocal = ownedLocal
+        func urls(_ item: ChatTextItem) -> [String] {
+            guard let media = item.media else { return [] }
+            return ImageMessageMetadata(serialized: item.serialized).remoteCandidates(media: media, preferThumbnail: false)
+        }
+        let images = gallery.filter { $0.status != 4 && $0.media?.kind == 102 }
+        if ownedLocal == nil, let index = images.firstIndex(where: { $0.id == message.id }) {
+            allImages = images.map(urls)
+            currentIndex = index
+        } else {
+            allImages = [urls(message)]
+        }
+        super.init(nibName: nil, bundle: nil)
+    }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
         super.viewDidLoad(); view.backgroundColor = .black; title = "图片"
@@ -555,21 +584,26 @@ final class NativeImagePreviewController: UIViewController, UIScrollViewDelegate
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated) }
     override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); scroll.frame = view.bounds; if scroll.zoomScale == 1 { imageView.frame = scroll.bounds }; loading.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY); loadFailure.frame = CGRect(x: 24, y: view.bounds.midY + 36, width: view.bounds.width - 48, height: 28) }
     private func loadCurrentImage() {
-        if let local = ownedLocal { imageView.loadOwnedLocal(local, remote: [raw], policy: policy) }
-        else { imageView.load(raw, policy: policy, variant: .preview, placeholder: "") }
+        if let local = ownedLocal {
+            imageView.loadOwnedLocal(local, remote: candidates, policy: policy)
+        } else {
+            imageView.load(candidates.first ?? "", policy: policy, variant: .preview, placeholder: "",
+                           fallbacks: Array(candidates.dropFirst()))
+        }
     }
     @objc private func retryImageLoad() { guard !loadFailure.isHidden else { return }; loadCurrentImage() }
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
     @objc private func swipe(_ gesture: UISwipeGestureRecognizer) {
         guard saveTask == nil, scroll.zoomScale == 1, ownedLocal == nil, allImages.count > 1 else { return }
         let next = currentIndex + (gesture.direction == .left ? 1 : -1); guard allImages.indices.contains(next) else { return }
-        currentIndex = next; raw = allImages[next]; imageView.cancel(); loadCurrentImage(); title = "图片 \(next + 1)/\(allImages.count)"
+        currentIndex = next; imageView.cancel(); loadCurrentImage(); title = "图片 \(next + 1)/\(allImages.count)"
     }
     @objc private func save() {
         navigationItem.rightBarButtonItem?.isEnabled = false
         saveTask = Task {
             defer { navigationItem.rightBarButtonItem?.isEnabled = true; saveTask = nil }
             do {
+                let raw = candidates.first ?? ""
                 guard ownedLocal != nil || policy.absolute(policy.original(raw))?.scheme == "https" else { throw APIError.invalidResponse }
                 let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
                 guard status == .authorized || status == .limited else { showNativeNotice("请在系统设置中允许添加照片。"); return }

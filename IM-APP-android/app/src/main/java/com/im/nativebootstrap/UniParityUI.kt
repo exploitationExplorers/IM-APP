@@ -65,7 +65,10 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.im.nativebootstrap.data.RuntimeEndpoints
 import com.im.nativebootstrap.chat.*
@@ -103,6 +106,7 @@ fun UniParityApp(model: BootstrapViewModel = viewModel()) {
     var authRoute by remember { mutableStateOf<String?>(null) }
     var chatPicker by remember {mutableStateOf<String?>(null)}
     var globalSearch by remember{mutableStateOf(false)}
+    var officialAnnouncementsOpen by remember(state.chat.sessionTag) { mutableStateOf(false) }
     LaunchedEffect(state.authenticated) { if(state.authenticated)authRoute=null else {chatPicker=null;globalSearch=false} }
     val login = !state.sample && !state.authenticated
     LaunchedEffect(state.notice,state.busy) {
@@ -114,13 +118,14 @@ fun UniParityApp(model: BootstrapViewModel = viewModel()) {
     SideEffect {
         (context as? Activity)?.let { WindowInsetsControllerCompat(it.window, it.window.decorView).isAppearanceLightStatusBars = !login && !AppTheme.dark }
     }
-    BackHandler(enabled = debugOpen || legal != null || authRoute != null || chatPicker != null || globalSearch || business.subpage || state.chatOpen || state.sample || state.busy) {
+    BackHandler(enabled = debugOpen || legal != null || authRoute != null || chatPicker != null || globalSearch || officialAnnouncementsOpen || business.subpage || state.chatOpen || state.sample || state.busy) {
         when {
             legal != null -> legal = null
             debugOpen -> debugOpen = false
             authRoute != null -> authRoute = null
             chatPicker != null -> chatPicker = null
             globalSearch -> globalSearch=false
+            officialAnnouncementsOpen -> officialAnnouncementsOpen = false
             state.chatOpen -> model.closeChat()
             business.subpage -> model.business.back()
             else -> model.logout()
@@ -130,6 +135,7 @@ fun UniParityApp(model: BootstrapViewModel = viewModel()) {
     when {
         login && authRoute != null -> NativeAuthPage(authRoute!!,model,endpoint,{authRoute=null},{legal=it})
         login -> UniLogin(state, endpoint, model, onDebug = { debugOpen = true }, onLegal = { legal = it }, onAuth = { authRoute=it }, toast = toast)
+        officialAnnouncementsOpen -> OfficialAnnouncementsScreen(model, state.chat.sessionTag) { officialAnnouncementsOpen = false }
         globalSearch -> NativeGlobalChatSearch({globalSearch=false},model::searchAllMessages){hit->globalSearch=false;model.openSearchHit(hit)}
         chatPicker != null && state.chat.active != null -> {
             val mode=chatPicker!!
@@ -151,7 +157,7 @@ fun UniParityApp(model: BootstrapViewModel = viewModel()) {
         ),state.profile?.avatar.orEmpty(),preferences.enterToSend) }
         state.chatOpen -> key("offline-sample") { UniChat(state, model, scale, toast) }
         state.authenticated && business.subpage -> NativeBusinessPage(model.business,model){legal=it}
-        else -> UniHome(state, model, scale, tab, { tab = it }, toast,onSearch={globalSearch=true})
+        else -> UniHome(state, model, scale, tab, { tab = it }, toast,onSearch={globalSearch=true},openOfficialAnnouncements={officialAnnouncementsOpen=true})
     }
     if (debugOpen) AlertDialog(
         onDismissRequest = { debugOpen = false },
@@ -317,7 +323,7 @@ private fun LegalSheet(kind: String, dismiss: () -> Unit) {
 }
 
 @Composable
-internal fun UniHome(state: BootstrapState, model: BootstrapViewModel, s: UniScale, tab: String, changeTab: (String) -> Unit, toast: (String) -> Unit,onSearch:()->Unit={},businessController:BusinessController=model.business) {
+internal fun UniHome(state: BootstrapState, model: BootstrapViewModel, s: UniScale, tab: String, changeTab: (String) -> Unit, toast: (String) -> Unit,onSearch:()->Unit={},businessController:BusinessController=model.business, openOfficialAnnouncements:()->Unit={}) {
     val rows=state.chat.conversations
     val unreadSummary=remember(rows) {chatUnreadSummary(rows)}
     // 通讯录 tab 角标：有待处理好友申请时显示数量（对标 H5 通讯录角标）
@@ -356,7 +362,7 @@ internal fun UniHome(state: BootstrapState, model: BootstrapViewModel, s: UniSca
         }
         Box(Modifier.weight(1f)) {
             when (tab) {
-                "chat" -> ConversationList(state, model, s, toast,onSearch)
+                "chat" -> ConversationList(state, model, s, toast, onSearch, openOfficialAnnouncements)
                 "contacts" -> if(!state.sample)ContactsHome(businessController,contactOrder) else Column(Modifier.fillMaxSize()) {
                     Search(s, "搜索", "", {}, toast)
                     Text(if (state.sample) "当前本地样例没有通讯录。" else "通讯录功能接入中。", Modifier.align(Alignment.CenterHorizontally).padding(top = s.dp(80)), fontSize = s.text(28), color = Hint)
@@ -393,7 +399,24 @@ internal fun UniHome(state: BootstrapState, model: BootstrapViewModel, s: UniSca
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ConversationList(state: BootstrapState, model: BootstrapViewModel, s: UniScale, toast: (String) -> Unit,onSearch:()->Unit) {
+private fun ConversationList(state: BootstrapState, model: BootstrapViewModel, s: UniScale, toast: (String) -> Unit,onSearch:()->Unit, openOfficialAnnouncements:()->Unit) {
+    val announcementScope = rememberCoroutineScope()
+    val announcementSession = state.chat.sessionTag
+    var officialSummary by remember(announcementSession) { mutableStateOf<OfficialNoticePage?>(null) }
+    var summaryRequest by remember(announcementSession) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun refreshOfficialSummary() {
+        if (!state.authenticated || state.sample) return
+        summaryRequest?.cancel()
+        summaryRequest = announcementScope.launch {
+            try { officialSummary = loadOfficialNotices(model, announcementSession, limit = 1) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Keep conversations usable when announcements are unavailable. */ }
+        }
+    }
+    LifecycleResumeEffect(announcementSession) {
+        refreshOfficialSummary()
+        onPauseOrDispose { summaryRequest?.cancel() }
+    }
     var query by remember { mutableStateOf("") }
     var filterUnread by remember{mutableStateOf(false)}
     var filters by remember{mutableStateOf(false)}
@@ -432,7 +455,13 @@ private fun ConversationList(state: BootstrapState, model: BootstrapViewModel, s
             Text("▾", Modifier.padding(start = s.dp(4)), color = Hint, fontSize = s.text(20))
         }
         if(!state.sample) {
-            NativePullRefresh(state.chat.conversationsLoading,{model.loadConversations(true)},Modifier.weight(1f)){LazyColumn(Modifier.fillMaxSize()) {
+            NativePullRefresh(state.chat.conversationsLoading, { model.loadConversations(true); refreshOfficialSummary() }, Modifier.weight(1f)) { LazyColumn(Modifier.fillMaxSize()) {
+                val summary = officialSummary
+                val latest = summary?.items?.firstOrNull()
+                if (summary != null && (!filterUnread || summary.unread > 0) &&
+                    (query.isBlank() || OFFICIAL_CHANNEL.contains(query, true) || latest?.title?.contains(query, true) == true)) {
+                    item(key = "official-announcements") { OfficialAnnouncementRow(latest, summary.unread, s, openOfficialAnnouncements) }
+                }
                 items(visibleRows,key={ it.target.conversationId }) { item ->
                     NativeConversationSwipe(swipe==item.target.conversationId,{swipe=item.target.conversationId},{swipe=null},item.pinned,s.dp(140),{model.updateConversation(item,pinned=!item.pinned,done=result)},{model.hideConversation(item,result)}) {
                     Row(Modifier.fillMaxWidth().background(if(item.pinned)C.field else C.card).combinedClickable(onClick={if(swipe!=null)swipe=null else model.openRealChat(item)},onLongClick={selected=item}).padding(horizontal=s.dp(40),vertical=s.dp(24)),verticalAlignment=Alignment.CenterVertically) {
@@ -440,7 +469,7 @@ private fun ConversationList(state: BootstrapState, model: BootstrapViewModel, s
                         Column(Modifier.weight(1f).padding(start=s.dp(24))) {
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                                 Text(item.title,Modifier.weight(1f),fontSize=s.text(32),fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis,color=Ink)
-                                val timeLabel=remember(item.time) {if(item.time>0)java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault()).format(java.util.Date(if(item.time<10_000_000_000L)item.time*1000 else item.time)) else ""}
+                                val timeLabel=remember(item.time) { com.im.nativebootstrap.chat.ConversationListTime.label(item.time) }
                                 if(timeLabel.isNotEmpty())Text(timeLabel,fontSize=s.text(22),color=C.faint)
                             }
                             Row(Modifier.fillMaxWidth().padding(top=s.dp(12)),verticalAlignment=Alignment.CenterVertically){

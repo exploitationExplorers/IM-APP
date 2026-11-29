@@ -511,10 +511,10 @@ class ChatRuntimeTest {
         assertTrue(file.exists())
     }
     @Test fun endpointUpgradeIsExactAndStorageIsEnvironmentAccountIsolated() {
-        val business="https://www.xn--jprz53bj9s.com/api/v1"
-        assertEquals("https://www.xn--jprz53bj9s.com/openim-api",ChatEndpoints.normalize(business,"http://8.154.44.197/openim-api",false))
-        assertEquals("https://www.xn--jprz53bj9s.com/openim-api",ChatEndpoints.normalize(business,"http://8.154.44.197/openim-api/",false))
-        assertEquals("wss://www.xn--jprz53bj9s.com/openim-ws",ChatEndpoints.normalize(business,"ws://8.154.44.197:80/openim-ws",true))
+        val business="https://api.xn--jprz53bj9s.com/api/v1"
+        assertEquals("https://api.xn--jprz53bj9s.com/openim-api",ChatEndpoints.normalize(business,"http://8.154.44.197/openim-api",false))
+        assertEquals("https://api.xn--jprz53bj9s.com/openim-api",ChatEndpoints.normalize(business,"http://8.154.44.197/openim-api/",false))
+        assertEquals("wss://api.xn--jprz53bj9s.com/openim-ws",ChatEndpoints.normalize(business,"ws://8.154.44.197:80/openim-ws",true))
         for(url in listOf("http://8.154.44.197:81/openim-api","http://8.154.44.197/openim-api//","http://evil.invalid/openim-api","http://8.154.44.197/openim-api?x=1","https://user:secret@im.invalid")) assertThrows(Exception::class.java) { ChatEndpoints.normalize(business,url,false) }
         assertThrows(Exception::class.java) { ChatEndpoints.normalize("https://other.invalid","http://8.154.44.197/openim-api",false) }
         assertNotEquals(AccountStorage.key(business,"a","im"),AccountStorage.key(business,"b","im"))

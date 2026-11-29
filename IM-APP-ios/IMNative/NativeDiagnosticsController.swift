@@ -1,3 +1,4 @@
+#if DEBUG
 import UIKit
 import IMCore
 
@@ -27,3 +28,4 @@ final class NativeDiagnosticsController: NativeBusinessListController {
         }), NativeBusinessRow(title: "核对待发结果", action: { [weak self] in guard let self = self else { return }; self.perform { for id in Set(self.service.outboxEntries.map(\.conversationID)) { await self.service.reconcile(conversationID: id) }; self.scheduleReload() } }), NativeBusinessRow(title: "转发任务", action: { [weak self] in guard let self = self else { return }; self.push(NativeForwardTasksController(context: self.context, service: self.service)) })]])
     }
 }
+#endif

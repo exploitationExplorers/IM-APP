@@ -12,7 +12,7 @@ enum class ImageVariant(val edge: Int, val process: String, val stable: String) 
 
 /** 不把业务凭据发往 CDN；签名直链的 host/path/query 字节不可随意改写。 */
 object MediaURLs {
-    const val DEFAULT_BASE = "https://www.xn--jprz53bj9s.com/api/v1"
+    const val DEFAULT_BASE = "https://api.xn--jprz53bj9s.com/api/v1"
     @Volatile var businessBase: String = DEFAULT_BASE
     private val chatHosts=setOf("oss-chat.whs188.xin","oss-chat-test.xn--jprz53bj9s.com")
     private val businessHosts=setOf("oss-business.whs188.xin","oss-business-test.xn--jprz53bj9s.com")

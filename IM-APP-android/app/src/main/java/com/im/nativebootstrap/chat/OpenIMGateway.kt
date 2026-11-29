@@ -59,6 +59,29 @@ internal class ConversationMappingQueue {
 
 /** 仅此适配器引用官方 SDK。错误只保留数字，不回显原 SDK 字符串/JSON/凭据。 */
 class OpenIMGateway(private val application:Application):ChatGateway {
+    companion object {
+        private const val LIVE_BATCH_MS=24L
+        private const val SYNC_SNAPSHOT_COUNT=50L
+
+        private val configureDelivery by lazy {
+            try {
+                Open_im_sdk::class.java.getMethod("configureMobileDelivery", String::class.java, String::class.java)
+            } catch (_: NoSuchMethodException) {
+                null
+            }
+        }
+        fun supportsMobileDelivery(): Boolean = configureDelivery != null
+    }
+
+    private var mobileDeliveryToken: String? = null
+    private var mobileDeliveryBaseURL = ""
+
+    override fun useMobileDelivery(baseURL: String, token: String?) {
+        val path = URI(baseURL).resolve("/api/v1/")
+        mobileDeliveryBaseURL = path.toString()
+        mobileDeliveryToken = token
+    }
+
     override val supportsRecentPrefetch=true
     private val client get()=OpenIMClient.getInstance()
     private val gson=Gson()
@@ -113,6 +136,11 @@ class OpenIMGateway(private val application:Application):ChatGateway {
                 override fun onUserTokenInvalid(error:String?)=events.connection(ConnectionState.AUTH_REQUIRED)
             })
             check(initialized) { "聊天初始化失败" }
+            val deliveryToken = mobileDeliveryToken
+            mobileDeliveryToken = null
+            if (deliveryToken != null) {
+                check(configureDelivery?.invoke(null, mobileDeliveryBaseURL, deliveryToken) == true) { "聊天同步初始化失败" }
+            }
             PerfLog.mark("gateway:init-sdk-done")
             client.userInfoManager.setOnUserListener(object:OnUserListener {
                 override fun onUserStatusChanged(status:UsersOnlineStatus?) { status?.userID?.takeIf { it.isNotBlank() }?.let { events.peerStatus(it,status.status==1) } }
@@ -678,10 +706,6 @@ class OpenIMGateway(private val application:Application):ChatGateway {
         initialized=false
         watchedPeer=null
         userId=""
-    }
-    companion object {
-        private const val LIVE_BATCH_MS=24L
-        private const val SYNC_SNAPSHOT_COUNT=50L
     }
 }
 

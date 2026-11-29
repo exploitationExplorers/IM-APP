@@ -13,7 +13,7 @@ final class NativeComposerQuoteView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .white
+        backgroundColor = NativeUITheme.surface
         thumbnail.contentMode = .scaleAspectFill
         thumbnail.clipsToBounds = true
         summary.textColor = NativeUITheme.secondary

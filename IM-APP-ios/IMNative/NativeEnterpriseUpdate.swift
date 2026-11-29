@@ -1,3 +1,4 @@
+#if DEBUG || NATIVE_TESTFLIGHT
 import IMCore
 import UIKit
 
@@ -61,3 +62,4 @@ struct NativeEnterpriseUpdate: Sendable {
         return Release(message: "版本 \(version)（\(manifest.build)）\n\n\(detail)", downloadPage: downloadPage)
     }
 }
+#endif
