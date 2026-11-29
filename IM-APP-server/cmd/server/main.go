@@ -297,7 +297,6 @@ func main() {
 	if cfg.OpenIM.WebhookSecret != "" {
 		base := "/internal/openim/webhooks/" + cfg.OpenIM.WebhookSecret
 		loggerConfig.SkipPaths = append(loggerConfig.SkipPaths,
-			base+"/callbackBeforeOfflinePushCommand",
 			base+"/callbackBeforeSendSingleMsgCommand",
 			base+"/callbackBeforeSendGroupMsgCommand",
 			base+"/callbackAfterSendSingleMsgCommand",
@@ -327,7 +326,6 @@ func main() {
 	{
 		webhooks.POST("/callbackBeforeSendSingleMsgCommand", openIMWebhookH.BeforeSingle)
 		webhooks.POST("/callbackBeforeSendGroupMsgCommand", openIMWebhookH.BeforeGroup)
-		webhooks.POST("/callbackBeforeOfflinePushCommand", openIMWebhookH.BeforeOfflinePush)
 		webhooks.POST("/callbackAfterSendSingleMsgCommand", openIMWebhookH.AfterMessage)
 		webhooks.POST("/callbackAfterSendGroupMsgCommand", openIMWebhookH.AfterMessage)
 		webhooks.POST("/callbackBeforeAfterMsgCommand", openIMWebhookH.AfterMessage)
