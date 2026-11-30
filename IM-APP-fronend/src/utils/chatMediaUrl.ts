@@ -7,6 +7,11 @@ export function isRemoteMediaUrl(path: string): boolean {
   return /^https?:\/\//i.test(path) || path.startsWith('blob:')
 }
 
+/** 图片消息可保存和跨设备读取的地址。 */
+export function isSharedChatImageUrl(path: string): boolean {
+  return /^https?:\/\//i.test(path) || path.startsWith('/object/') || path.startsWith('/api/v1/public/oss-media?')
+}
+
 /** App 本地临时/相册路径；H5 浏览器无法加载，不能塞进 <image src> */
 export function looksLikeLocalFilePath(path: string): boolean {
   if (!path || isRemoteMediaUrl(path) || path.startsWith('blob:')) return false

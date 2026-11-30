@@ -33,6 +33,7 @@ vi.mock('@/stores/contact', () => ({ useContactStore: vi.fn() }))
 
 import { IMMethods, MessageStatus, MessageType, SessionType } from 'openim-uniapp-polyfill'
 import {
+  sendImageMessage,
   sendImageUrlMessage,
   sendTextMessage,
   sendVoiceMessage,
@@ -81,6 +82,68 @@ beforeEach(() => {
       sendMessage: mocks.sendMessage,
       sendMessageNotOss: mocks.sendMessageNotOss,
     }),
+  })
+})
+
+describe('local chat image addresses', () => {
+  it.each([false, true])('rejects direct send of a local address before calling the SDK (native=%s)', async (app) => {
+    mocks.app = app
+    for (const url of ['blob:https://chat.example/local', 'file:///private/photo.jpg']) {
+      await expect(sendImageUrlMessage(peer, url)).rejects.toThrow('请重新选择原图发送')
+    }
+    expect(mocks.asyncApi).not.toHaveBeenCalled()
+    expect(mocks.sendMessageNotOss).not.toHaveBeenCalled()
+  })
+
+  it('asks the sender to pick the original again when the H5 object URL is gone', async () => {
+    mocks.app = false
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const url = 'blob:https://chat.example/expired'
+      await expect(sendImageMessage(peer, url)).rejects.toThrow('请重新选择原图发送')
+      expect(fetchMock).toHaveBeenCalledWith(url)
+      expect(mocks.asyncApi).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('uploads a readable H5 object URL before sending the image message', async () => {
+    mocks.app = false
+    const url = 'blob:https://chat.example/readable'
+    const uploaded = 'https://media.example/photo.jpg'
+    const bytes = new Blob([new Uint8Array([255, 216, 255, 217])], { type: 'image/jpeg' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(bytes)))
+    vi.stubGlobal('uni', {
+      getImageInfo: ({ success }: { success: (size: { width: number; height: number }) => void }) =>
+        success({ width: 100, height: 200 }),
+    })
+    mocks.asyncApi.mockImplementation(async (method, _operation, payload) => {
+      if (method === IMMethods.UploadFile) return { url: uploaded }
+      if (method === IMMethods.CreateImageMessageByURL) {
+        return { clientMsgID: 'retry-image', contentType: 102, pictureElem: payload }
+      }
+      if (method === IMMethods.SendMessageNotOss) {
+        return { ...payload.message, status: MessageStatus.Succeed }
+      }
+      throw new Error('Unexpected method ' + method)
+    })
+    try {
+      await expect(sendImageMessage(peer, url)).resolves.toMatchObject({ status: MessageStatus.Succeed })
+      expect(mocks.asyncApi.mock.calls.map(([method]) => method)).toEqual([
+        IMMethods.UploadFile, IMMethods.CreateImageMessageByURL, IMMethods.SendMessageNotOss,
+      ])
+      const [, , { message }] = mocks.asyncApi.mock.calls[2]
+      expect(message.pictureElem).toMatchObject({
+        sourcePath: uploaded,
+        sourcePicture: { url: uploaded },
+        bigPicture: { url: uploaded },
+        snapshotPicture: { url: uploaded },
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

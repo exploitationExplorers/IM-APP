@@ -35,6 +35,7 @@ import {
   isRemoteMediaUrl,
   listThumbnailUrl,
 } from '@/utils/chatMedia'
+import { isSharedChatImageUrl } from '@/utils/chatMediaUrl'
 import { devLog, devWarn } from '@/utils/devLog'
 import { isAndroid, isApp } from '@/utils/platform'
 import { isOSSStorageUrl } from '@/utils/storage-url'
@@ -1543,6 +1544,15 @@ async function sendCreatedMessage(
   message: MessageItem,
   options: SendCreatedMessageOptions = {},
 ): Promise<MessageItem> {
+  if (options.alreadyUploaded) {
+    const pictureMessage = coerceMessage(message) || message
+    if (
+      pictureMessage.contentType === MessageType.PictureMessage &&
+      pictureCandidateList(pictureMessage).some((url) => /^blob:/i.test(url))
+    ) {
+      throw new Error('图片地址已失效，请重新选择原图发送')
+    }
+  }
   // sessionType=3 必须填 groupID，填 recvID 会被 OpenIM 拒绝
   const method = options.alreadyUploaded ? IMMethods.SendMessageNotOss : IMMethods.SendMessage
   const groupID =
@@ -2195,7 +2205,10 @@ export async function sendImageMessage(target: IMTarget, filePath: string): Prom
   }
   // H5：HEIC / WebP / 超大图先压 jpeg；WebP 原样上传易触发 OSS Content-Type 签名不一致（表现像跨域）
   const { prepareImageFile } = await import('@/utils/file-upload')
-  let file = await pathToFile(filePath)
+  let file = await pathToFile(filePath).catch((error: unknown) => {
+    if (/^blob:/i.test(filePath)) throw new Error('图片地址已失效，请重新选择原图发送')
+    throw error
+  })
   try {
     file = await prepareImageFile(file, { fileName: `img_${Date.now()}.jpg`, maxBytes: 2_000_000 })
   } catch (e) {
@@ -2984,6 +2997,8 @@ function ensureFileSourceUrl(
 
 /** 图片 URL 直发（收藏的图片 / 已上传图片不再二次上传） */
 export async function sendImageUrlMessage(target: IMTarget, url: string, clientMsgID?: string): Promise<MessageItem> {
+  url = url.trim()
+  if (!isSharedChatImageUrl(url)) throw new Error('图片地址已失效，请重新选择原图发送')
   const picture = { uuid: IMSDK.uuid(), type: 'image/jpeg', size: 0, width: 0, height: 0, url }
   const message = await imCall<MessageItem>(IMMethods.CreateImageMessageByURL, {
     sourcePath: url,
@@ -3813,7 +3828,7 @@ function resolveNoticeDisplayName(userId: string): string {
 }
 
 /** 本页里发送时间最早的一条，用作向更旧历史翻页的起点 */
-function oldestClientMsgID(list: MessageItem[]): string {
+export function oldestClientMsgID(list: MessageItem[]): string {
   let oldest = list[0]
   for (const item of list) {
     const time = Number(item.sendTime || 0)

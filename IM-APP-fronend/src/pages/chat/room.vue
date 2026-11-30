@@ -66,6 +66,7 @@ import { getStatusBarHeight } from '@/utils/status-bar'
 import { formatChatDayLabel, formatLastSeen, formatMeridiemClock, quoteSummaryOf, quoteThumbOf } from '@/utils/format'
 import { perfMarkEnd, perfMarkStart } from '@/utils/perf'
 import { imagePreviewUrlOf, playableMediaUrl, previewImagesWithSave, listThumbnailUrl } from '@/utils/chatMedia'
+import { isSharedChatImageUrl } from '@/utils/chatMediaUrl'
 import { resetMediaCacheQueue } from '@/utils/mediaCache'
 import { isIOSApp } from '@/utils/platform'
 import {
@@ -676,19 +677,23 @@ function scrollToMessage(id: string) {
 
 /** 点击引用块：翻历史定位并滚到原消息（与搜索跳转共用 locateMessage） */
 async function onQuoteClick(clientMsgId: string) {
-  if (!activeConversationId.value || !clientMsgId) return
+  const conversationId = activeConversationId.value
+  if (!conversationId || !clientMsgId) return
+  const bootToken = roomBootToken
+  const isCancelled = () => roomExited || bootToken !== roomBootToken
   stickToBottom.value = false
   uni.showLoading({ title: '定位中…', mask: true })
   try {
-    const found = await chatStore.locateMessage(activeConversationId.value, clientMsgId)
+    const found = await chatStore.locateMessage(conversationId, clientMsgId, isCancelled)
     await nextTick()
+    if (isCancelled()) return
     if (found) {
       scrollToMessage(clientMsgId)
     } else {
       uni.showToast({ title: '未找到该条消息', icon: 'none' })
     }
   } catch (e) {
-    uni.showToast({ title: (e as Error)?.message || '定位失败', icon: 'none' })
+    if (!isCancelled()) uni.showToast({ title: (e as Error)?.message || '定位失败', icon: 'none' })
   } finally {
     uni.hideLoading()
   }
@@ -771,6 +776,7 @@ onHide(() => {
 })
 
 onUnload(() => {
+  roomBootToken += 1
   if (typeof window !== 'undefined') window.removeEventListener('paste', onWindowPaste)
   stopGroupReadPolling()
   if (groupReadReportTimer) clearTimeout(groupReadReportTimer)
@@ -927,7 +933,7 @@ function currentRoomQuery(): Record<string, string | undefined> {
 
 async function bootstrapRoom(query: Record<string, string | undefined>) {
   const bootToken = ++roomBootToken
-  const stillThisRoom = () => bootToken === roomBootToken
+  const stillThisRoom = () => bootToken === roomBootToken && !roomExited
   roomExited = false
   roomFirstMessagesMarked = false
   perfMarkStart('chat:room-first-messages')
@@ -1044,8 +1050,9 @@ async function bootstrapRoom(query: Record<string, string | undefined>) {
     if (focusId) {
       renderFromId.value = ''
       stickToBottom.value = false
-      const found = await chatStore.locateMessage(conv.id, focusId)
+      const found = await chatStore.locateMessage(conv.id, focusId, () => !stillThisRoom())
       await nextTick()
+      if (!stillThisRoom()) return
       if (found) {
         stickToBottom.value = false
         scrollToMessage(focusId)
@@ -1068,6 +1075,7 @@ async function bootstrapRoom(query: Record<string, string | undefined>) {
       }, 220)
     }
   } catch (e) {
+    if (!stillThisRoom()) return
     console.error('[chat] 打开会话失败', e)
     uni.showToast({ title: roomOpenErrorText(e), icon: 'none', duration: 2500 })
   }
@@ -1455,6 +1463,7 @@ async function sendPastedImages(files: File[]) {
 }
 
 onUnmounted(() => {
+  roomBootToken += 1
   composerFocusTimers.forEach((timer) => clearTimeout(timer))
   composerFocusTimers = []
   if (typeof window !== 'undefined') {
@@ -1540,10 +1549,11 @@ async function doRetry(m: ChatMessage) {
     if (m.type === 'text') {
       await chatStore.sendText(activeConversationId.value, m.content, senderId)
     } else if (m.type === 'image') {
-      if (/^(https?|blob|file):/.test(m.content)) {
-        await chatStore.sendImageUrl(activeConversationId.value, m.content, senderId)
+      const source = (m.sourceUrl || m.content).trim()
+      if (isSharedChatImageUrl(source)) {
+        await chatStore.sendImageUrl(activeConversationId.value, source, senderId)
       } else {
-        await chatStore.sendImage(activeConversationId.value, m.content, senderId)
+        await chatStore.sendImage(activeConversationId.value, source, senderId)
       }
     } else if (m.type === 'voice') {
       let path = ''

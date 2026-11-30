@@ -59,8 +59,8 @@ function seedHistory(count: number) {
   store.historyEnd[conversationId] = false
 }
 
-function historyPage(start: number, isEnd = false) {
-  return { messageList: Array.from({ length: 20 }, (_, i) => rawMessage(start + i)), isEnd }
+function historyPage(start: number, isEnd = false, count = 20) {
+  return { messageList: Array.from({ length: count }, (_, i) => rawMessage(start + i)), isEnd }
 }
 
 beforeEach(() => {
@@ -168,6 +168,47 @@ describe.each(['ios', 'android', 'h5'])('历史持续翻页（%s）', (platform)
     expect(mocks.history).toHaveBeenCalledTimes(1)
     expect(store.messagesMap[conversationId]).toHaveLength(820)
     expect(store.historyEnd[conversationId]).toBe(true)
+  })
+
+  it('能定位超过旧页数上限的搜索结果，并保留连续历史', async () => {
+    seedHistory(20)
+    for (let page = 1; page <= 21; page++) {
+      const older = historyPage(-50 * page, page === 21, 50)
+      if (platform === 'h5') older.messageList.reverse()
+      mocks.history.mockResolvedValueOnce(older)
+    }
+
+    expect(await store.locateMessage(conversationId, 'msg--1025')).toBe(true)
+    expect(mocks.history).toHaveBeenCalledTimes(21)
+    expect(mocks.history).toHaveBeenLastCalledWith(conversationId, 50, 'msg--1000')
+    expect(store.messagesMap[conversationId]).toHaveLength(1070)
+    expect(store.messagesMap[conversationId][25].id).toBe('msg--1025')
+    expect(store.getRawMessage('msg--1025')?.clientMsgID).toBe('msg--1025')
+    expect(store.historyEnd[conversationId]).toBe(true)
+  })
+
+  it('SDK 重复返回同一游标时结束定位，不往会话追加部分结果', async () => {
+    seedHistory(20)
+    mocks.history.mockResolvedValue(historyPage(-20))
+
+    expect(await store.locateMessage(conversationId, 'missing')).toBe(false)
+    expect(mocks.history).toHaveBeenCalledTimes(2)
+    expect(store.messagesMap[conversationId]).toHaveLength(20)
+  })
+
+  it('退出会话后丢弃在途的定位结果', async () => {
+    seedHistory(20)
+    let finish!: (value: ReturnType<typeof historyPage>) => void
+    mocks.history.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    let cancelled = false
+    const pending = store.locateMessage(conversationId, 'msg--10', () => cancelled)
+    cancelled = true
+    finish(historyPage(-20))
+
+    expect(await pending).toBe(false)
+    expect(mocks.history).toHaveBeenCalledTimes(1)
+    expect(store.messagesMap[conversationId]).toHaveLength(20)
+    expect(store.getRawMessage('msg--10')).toBeUndefined()
   })
 
   it('翻过 400 条后收到新消息，保留正在看的旧消息及其原始数据', async () => {

@@ -13,6 +13,7 @@ import {
   ensureIMLogin,
   getConversationList,
   getHistoryMessages,
+  oldestClientMsgID,
   getOneConversation,
   clearConversationMessages,
   hideConversation,
@@ -1429,53 +1430,54 @@ export const useChatStore = defineStore('chat', () => {
     return fresh.length > 0
   }
 
-  /**
-   * 搜索结果跳转：从当前列表往更早的历史翻，直到命中 clientMsgID。
-   * 命中后保留「目标及其之后的消息」，避免窗口裁剪把刚翻到的旧消息丢掉。
-   */
-  async function locateMessage(conversationId: string, clientMsgId: string): Promise<boolean> {
-    if (!conversationId || !clientMsgId) return false
-    const has = () => (messagesMap.value[conversationId] || []).some((m) => m.id === clientMsgId)
+  /** 从当前列表向前扫描，命中后一次合并，保留目标前后的连续历史。 */
+  async function locateMessage(
+    conversationId: string,
+    clientMsgId: string,
+    isCancelled?: () => boolean,
+  ): Promise<boolean> {
+    if (!conversationId || !clientMsgId || isCancelled?.()) return false
     if (!messagesMap.value[conversationId]?.length) {
       await loadMessages(conversationId)
     }
-    if (has()) return true
-    const maxPages = 20
-    for (let i = 0; i < maxPages; i++) {
-      if (historyEnd.value[conversationId]) return false
-      const list = messagesMap.value[conversationId] || []
-      const anchor = list[0]?.id
-      if (!anchor) return false
-      const { messageList, isEnd } = await getHistoryMessages(conversationId, PAGE_SIZE, anchor)
-      historyEnd.value = { ...historyEnd.value, [conversationId]: isEnd }
-      if (!messageList.length) return false
-      messageList.forEach(rememberRaw)
-      const older = messageList.filter((item) => !messagePinPayloadOf(item) && !groupRetention.removed(conversationId, item)).map(toChatMessage)
-      const current = messagesMap.value[conversationId] || []
-      const currentIds = new Set(current.map((item) => item.id))
-      const merged = groupRetention.filter(conversationId, [...older.filter((item) => !currentIds.has(item.id)), ...current])
-      messagesMap.value = { ...messagesMap.value, [conversationId]: merged }
-      if (merged.some((m) => m.id === clientMsgId)) {
-        retainFromMessage(conversationId, clientMsgId)
-        return true
-      }
-      if (isEnd || merged.length > 500) return false
-    }
-    return false
-  }
+    if (isCancelled?.()) return false
+    const initial = messagesMap.value[conversationId] || []
+    if (initial.some((m) => m.id === clientMsgId)) return true
+    if (historyEnd.value[conversationId]) return false
 
-  function retainFromMessage(conversationId: string, clientMsgId: string) {
-    const list = messagesMap.value[conversationId] || []
-    const index = list.findIndex((m) => m.id === clientMsgId)
-    if (index <= 0) return
-    const removed = list.slice(0, index)
-    messagesMap.value = { ...messagesMap.value, [conversationId]: list.slice(index) }
+    let anchor = initial[0]?.id || ''
+    let isEnd = false
+    const visited = new Set<string>()
+    const older = new Map<string, MessageItem>()
+    while (anchor && !visited.has(anchor)) {
+      visited.add(anchor)
+      const page = await getHistoryMessages(conversationId, 50, anchor)
+      if (isCancelled?.()) return false
+      isEnd = page.isEnd
+      for (const item of page.messageList) {
+        if (item.clientMsgID && !messagePinPayloadOf(item)) older.set(item.clientMsgID, item)
+      }
+      if (older.has(clientMsgId) || isEnd) break
+      // 置顶同步等隐藏消息仍参与分页，H5 和 App 返回的页内顺序可能不同。
+      anchor = oldestClientMsgID(page.messageList)
+    }
+
+    const target = older.get(clientMsgId)
+    if (!target || groupRetention.removed(conversationId, target)) return false
+    const current = groupRetention.filter(conversationId, messagesMap.value[conversationId] || [])
+    const currentIds = new Set(current.map((item) => item.id))
+    const added: ChatMessage[] = []
     const nextRaw = { ...rawMessages.value }
-    removed.forEach((m) => {
-      delete nextRaw[m.id]
-    })
+    for (const item of older.values()) {
+      if (currentIds.has(item.clientMsgID) || groupRetention.removed(conversationId, item)) continue
+      added.push(toChatMessage(item))
+      nextRaw[item.clientMsgID] = item
+    }
+    const merged = [...added, ...current].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
     rawMessages.value = nextRaw
-    historyEnd.value = { ...historyEnd.value, [conversationId]: false }
+    messagesMap.value = { ...messagesMap.value, [conversationId]: merged }
+    if (isEnd) historyEnd.value = { ...historyEnd.value, [conversationId]: true }
+    return true
   }
 
   /** 已读是副作用，标记失败不该挡住会话展示；未读数下次拉列表会自愈 */

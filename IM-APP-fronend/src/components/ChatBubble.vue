@@ -68,6 +68,7 @@ import type {
   MessageQuote,
 } from '@/types'
 import { parseVideoMeta, formatVideoDuration, isRemoteMediaUrl, isUsableVideoPoster, looksLikeLocalFilePath, parseFileContent, openChatFile, playableMediaUrl, ensurePlayableAudioPath, previewImagesWithSave, toAbsFileUrl, avatarThumbnailUrl } from '@/utils/chatMedia'
+import { isSharedChatImageUrl } from '@/utils/chatMediaUrl'
 import { forgetMediaCache, peekMediaCache, requestMediaCache } from '@/utils/mediaCache'
 import { cacheableChatMediaUrl } from '@/utils/mediaCacheIdentity'
 import { isAppPlatform } from '@/utils/platform'
@@ -804,13 +805,7 @@ onUnmounted(() => {
 /** H5 的聊天 OSS 稳定入口是同源相对地址，必须允许直接交给浏览器加载。 */
 function isDisplayableChatImageUrl(value: string): boolean {
   const url = value.trim()
-  if (!url) return false
-  if (isRemoteMediaUrl(url)) return true
-  return (
-    isH5 &&
-    (url.startsWith('/object/') ||
-      url.startsWith('/api/v1/public/oss-media?'))
-  )
+  return isRemoteMediaUrl(url) || (isH5 && isSharedChatImageUrl(url))
 }
 
 /** 归一化媒体地址：网络/blob 原样；H5 聊天入口保留同源相对地址；App 本地路径转 file://。 */
@@ -839,18 +834,22 @@ function toPlayableMediaUrl(path: string): string {
  */
 const imageSrcCandidates = computed(() => {
   if (props.message.type !== 'image') return []
+  const localPreview = isH5 && props.mine &&
+    (props.message.status === 'sending' || props.message.status === 'failed')
   const list: string[] = []
   const push = (value: string) => {
     const url = value.trim()
     if (!isDisplayableChatImageUrl(url)) return
+    if (/^blob:/i.test(url) && !localPreview) return
     if (!list.includes(url)) list.push(url)
   }
   push(props.message.thumbUrl || '')
   push(props.message.content || '')
+  push(props.message.sourceUrl || '')
   for (const url of props.message.imageFallbacks || []) push(url)
   if (list.length) return list
   const raw = (props.message.content || '').trim()
-  return !isH5 && raw ? [raw] : []
+  return !isH5 && raw && !/^blob:/i.test(raw) ? [raw] : []
 })
 
 /**
@@ -887,7 +886,7 @@ function bindCachedMedia(
   // H5 聊天入口是相对路径，但 302 后的签名地址不稳定，必须转成同源绝对地址进 IndexedDB。
   const cacheUrl = cacheableChatMediaUrl(remote)
   if (!cacheUrl || !/^https?:\/\//i.test(cacheUrl)) {
-    apply(remote, false, false)
+    apply('', false, false)
     return
   }
   const hit = peekMediaCache(cacheUrl)
@@ -958,11 +957,12 @@ const shownImageSrc = computed(() => {
 /** 缩略图是否已真正画出；未画出前转圈并禁止点开预览 */
 const imagePainted = ref(false)
 const imageLoadFailed = ref(false)
+const imageUnavailable = computed(() => !imageDisplaySrc.value)
 const imageBubbleLoading = computed(
-  () => props.message.type === 'image' && !imagePainted.value && !imageLoadFailed.value,
+  () => props.message.type === 'image' && !imageUnavailable.value && !imagePainted.value && !imageLoadFailed.value,
 )
 const canOpenImagePreview = computed(
-  () => imageLoadFailed.value || (!!shownImageSrc.value && imagePainted.value),
+  () => !imageUnavailable.value && (imageLoadFailed.value || (!!shownImageSrc.value && imagePainted.value)),
 )
 
 const shownVideoPoster = computed(() => {
@@ -1223,7 +1223,7 @@ function openLink(url: string) {
           @contextmenu.prevent="onContextMenu"
         >
           <image
-            v-if="shownImageSrc"
+            v-if="shownImageSrc && !imageLoadFailed"
             class="msg-image"
             :style="mediaBoxStyle"
             :src="shownImageSrc"
@@ -1242,6 +1242,9 @@ function openLink(url: string) {
           >
             <view class="image-spinner" />
           </view>
+          <text v-else-if="imageUnavailable || imageLoadFailed" class="image-error">
+            {{ imageUnavailable ? '图片不可用' : '图片加载失败' }}
+          </text>
         </view>
         <view
           v-else-if="message.type === 'video'"
@@ -1601,6 +1604,17 @@ function openLink(url: string) {
   align-items: center;
   justify-content: center;
   background: rgba(232, 232, 232, 0.55);
+  pointer-events: none;
+}
+
+.image-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #535353;
+  font-size: 24rpx;
   pointer-events: none;
 }
 
