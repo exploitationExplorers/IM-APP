@@ -63,7 +63,7 @@ import {
   replaceOpenIMAdminLabel,
 } from '@/utils/im-notification'
 import { getStatusBarHeight } from '@/utils/status-bar'
-import { formatChatDayLabel, formatLastSeen, formatMeridiemClock, quoteSummaryOf, quoteThumbOf } from '@/utils/format'
+import { formatChatClock, formatChatDayLabel, formatLastSeen, quoteSummaryOf, quoteThumbOf } from '@/utils/format'
 import { perfMarkEnd, perfMarkStart } from '@/utils/perf'
 import { imagePreviewUrlOf, playableMediaUrl, previewImagesWithSave, listThumbnailUrl } from '@/utils/chatMedia'
 import { isSharedChatImageUrl } from '@/utils/chatMediaUrl'
@@ -471,7 +471,7 @@ function dayLabelOf(message: ChatMessage, index: number): string {
 }
 
 function systemClockOf(message: ChatMessage): string {
-  return formatMeridiemClock(message.createdAt)
+  return formatChatClock(message.createdAt)
 }
 
 const presenceText = computed(() => {

@@ -73,7 +73,7 @@ import { forgetMediaCache, peekMediaCache, requestMediaCache } from '@/utils/med
 import { cacheableChatMediaUrl } from '@/utils/mediaCacheIdentity'
 import { isAppPlatform } from '@/utils/platform'
 import { useAvatarThumbnail } from '@/composables/useAvatarThumbnail'
-import { formatMeridiemClock, looksLikeImageUrl, quoteSummaryOf, splitTextWithLinks } from '@/utils/format'
+import { formatChatClock, looksLikeImageUrl, quoteSummaryOf, splitTextWithLinks } from '@/utils/format'
 import { soundMetaOf } from '@/utils/openim'
 import { parseGroupJoinRequestPayload } from '@/utils/groupJoinRequest'
 
@@ -403,7 +403,7 @@ function openFile() {
   void openChatFile(props.message.content)
 }
 
-const timeText = computed(() => formatMeridiemClock(props.message.createdAt))
+const timeText = computed(() => formatChatClock(props.message.createdAt))
 
 /** 时长格式对齐设计稿：12'' / 1'12''（微信式） */
 function formatVoiceDuration(seconds: number) {
