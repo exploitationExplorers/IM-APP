@@ -2298,7 +2298,7 @@ class ChatController(
     private var searchGeneration=0
     private var searchWalkKey=""
     private var searchWalk=ConversationSearchWalk()
-    fun searchPeerMessages(imId:String,group:Boolean,keyword:String,types:List<Int>,page:Int,count:Int,done:(Result<ChatSearchPage>)->Unit) {
+    fun searchPeerMessages(imId:String,group:Boolean,keyword:String,types:List<Int>,page:Int,count:Int,accept:(ChatMessage)->Boolean={ true },done:(Result<ChatSearchPage>)->Unit) {
         val t=ticket ?: return done(Result.failure(IllegalStateException("请先登录")))
         if(!snapshot.ready)return done(Result.failure(IllegalStateException("聊天库暂未就绪，请稍后重试")))
         require(page>=1&&count in 1..100&&types.all { it in setOf(101,102,103,104,105,106,107,108,109,110,114,115,117) })
@@ -2323,6 +2323,7 @@ class ChatController(
                     searchWalk=searchWalk.copy(pending=searchWalk.pending.drop(take.size))
                 }
                 var historyPages=0
+                var localPages=0
                 fun scanHistory() {
                     if(!current(t)||generation!=searchGeneration)return
                     takePending()
@@ -2334,7 +2335,7 @@ class ChatController(
                     gateway.history(conversation.target,cursor,50) { result -> dispatch {
                         if(!current(t)||generation!=searchGeneration)return@dispatch
                         result.fold(onSuccess={ value ->
-                            val batch=ConversationSearch.absorb(value.messages.filter(::visible),keyword,types.toSet(),searchWalk.seen,count-accepted.size,value.end,cursor)
+                            val batch=ConversationSearch.absorb(value.messages.filter(::visible),keyword,types.toSet(),searchWalk.seen,count-accepted.size,value.end,cursor,accept)
                             accepted+=batch.accepted
                             searchWalk=searchWalk.copy(historyCursor=batch.nextCursor,historyDone=batch.exhausted,seen=batch.seen,pending=searchWalk.pending+batch.pending)
                             scanHistory()
@@ -2343,14 +2344,22 @@ class ChatController(
                 }
                 fun searchLocal() {
                     if(searchWalk.localDone) { scanHistory();return }
+                    // 类型/链接/音频等派生筛选可能整页都不命中；一次请求最多续扫 8 页本地索引。
+                    if(localPages>=8) { publish(false);return }
+                    localPages++
                     gateway.search(conversation.target,keyword,types,searchWalk.localPage,count) { result -> dispatch {
                         if(!current(t)||generation!=searchGeneration)return@dispatch
                         result.fold(onSuccess={ value ->
-                            val fresh=value.messages.filter(::visible).filter { searchWalk.seen.contains(it.id).not() }
+                            val fresh=value.messages.filter(::visible).filter(accept).filter { searchWalk.seen.contains(it.id).not() }
                             searchWalk=searchWalk.copy(localPage=searchWalk.localPage+1,localDone=value.end,seen=searchWalk.seen+fresh.map { it.id })
                             accepted+=fresh
-                            // 本地索引还有下一页时先交这一页。索引读尽后接着翻服务端历史，否则更早的群消息永远搜不到。
-                            if(!value.end) publish(false) else if(accepted.size>=count) publish(false) else scanHistory()
+                            // 有命中先交这一页；派生筛选整页无命中时继续扫，本地读尽后再翻服务端历史。
+                            when {
+                                accepted.size>=count -> publish(false)
+                                accepted.isEmpty()&&!value.end -> searchLocal()
+                                !value.end -> publish(false)
+                                else -> scanHistory()
+                            }
                         },onFailure={ if(generation==searchGeneration)done(Result.failure(it)) })
                     } }
                 }
@@ -2365,7 +2374,14 @@ class ChatController(
         gateway.searchAll(keyword,page,count) { result -> dispatch {
             if(!current(t))return@dispatch
             result.fold(onSuccess={ found ->
-                fun deliver() { done(Result.success(found.copy(hits=found.hits.filter { hit -> boundaryReady(hit.conversation.target)&&permits(hit.conversation.target,hit.message)&&tombstones[hit.message.id]!=true&&!MessageContents.isPinSync(hit.message.serialized) }.map { hit -> if(tombstones.containsKey(hit.message.id))hit.copy(message=hit.message.copy(text=recallLabel(hit.message,hit.conversation.target),serialized="")) else hit }))) }
+                fun deliver() {
+                    val visible=found.hits.filter { hit -> boundaryReady(hit.conversation.target)&&permits(hit.conversation.target,hit.message)&&tombstones[hit.message.id]!=true&&!MessageContents.isPinSync(hit.message.serialized) }.map { hit -> if(tombstones.containsKey(hit.message.id))hit.copy(message=hit.message.copy(text=recallLabel(hit.message,hit.conversation.target),serialized="")) else hit }
+                    // 与 iOS 一致：正文完全匹配的结果优先，其余按时间倒序。
+                    val exact=keyword.trim()
+                    val exactIDs=visible.filter { it.message.text.trim().equals(exact,ignoreCase=true) }.map { it.message.id }.toSet()
+                    val sorted=visible.sortedWith(compareByDescending<ChatGlobalHit> { it.message.id in exactIDs }.thenByDescending { it.message.time }.thenByDescending { it.message.id })
+                    done(Result.success(found.copy(hits=sorted)))
+                }
                 val ids=found.hits.map { it.conversation.target }.filter { it.sessionType==3&&GroupRetention.supported(it.conversationId)&&!boundaryReady(it) }.map { it.conversationId }.distinct()
                 val api=business
                 if(ids.isEmpty()||api==null) { deliver();return@fold }

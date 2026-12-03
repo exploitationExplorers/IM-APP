@@ -259,8 +259,8 @@ internal fun <T> orderByRecentConversations(items:List<T>,chatOrder:List<String>
     if(r.page=="qrcode"||r.page=="group-qrcode"){NativeQrPage(controller,state);return}
     if(r.page=="forgot-password") {NativeAuthPage("forgot",model,com.im.nativebootstrap.data.RuntimeEndpoints.DEFAULT_API_BASE_URL,{controller.back()},onLegal);return}
     if(r.page in listOf("group-media","group-search-history")) {
-        NativeChatArchive(if(r.page=="group-media")"图片、视频和文件" else "搜索聊天记录",r.page=="group-media",{controller.back()}, { keyword,types,page,count,done->
-            model.searchPeerMessages(r.context,true,keyword,types,page,count,done)
+        NativeChatArchive(if(r.page=="group-media")"图片、视频和文件" else "搜索聊天记录",r.page=="group-media",{controller.back()}, { keyword,types,page,count,accept,done->
+            model.searchPeerMessages(r.context,true,keyword,types,page,count,accept,done)
         },{message->model.openPeerMessage(r.context,true,"群聊","",message)});return
     }
     var confirm by remember(r){mutableStateOf<Pair<String,()->Unit>?>(null)}
