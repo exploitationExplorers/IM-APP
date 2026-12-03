@@ -143,7 +143,6 @@ final class NativeIMService {
     private var conversationReadRetryBudget = ConversationReadRetryBudget()
     private var conversationReadRetryTask: Task<Void, Never>?
     private(set) var lastSDKReadFailure: OpenIMReadFailure?
-    private var conversationSnapshotFallbacks = 0
     private(set) var loggedIn = false
     private(set) var needsAuthentication = false
     private var stopped = false
@@ -165,6 +164,11 @@ final class NativeIMService {
     private(set) var lastSendErrorCode: Int?
     private(set) var imUserID = ""
     private(set) var conversations: [NativeConversation] = []
+    /// 业务用户 ID → 好友备注。聊天列表不读 OpenIM 昵称覆盖，单独记这一份。
+    private var friendRemarks: [String: String] = [:]
+    private var remarkWrites: [String: Int] = [:]
+    private var remarkWriteSeq = 0
+    private var remarkLoad: Task<Void, Never>?
     private(set) var groupJoinRequestsRevision = UUID()
     private(set) var conversationsEnd = false
     private(set) var loadingConversations = false
@@ -175,12 +179,6 @@ final class NativeIMService {
     private var conversationRefreshSeen: Set<String>?
     private var pendingConversationReset = false
     private var conversationStartup = ConversationStartupGate<NativeConversation>()
-    private var conversationSnapshotCount = 0
-    private var conversationSnapshotMilliseconds = 0
-    private var bufferedStartupEventCount = 0
-    var conversationStartupDiagnosticLines: [String] {
-        ["conversationSnapshotReady=\(conversationStartup.ready)", "conversationStartupBufferedRows=\(bufferedStartupEventCount)", "conversationFullSnapshotRows=\(conversationSnapshotCount)", "conversationSnapshotMs=\(conversationSnapshotMilliseconds)", "conversationAutoReloadAttempts=\(emptyConversationBudget.attempts)", "sdkLoginStatus=\(initialized ? bridge.loginStatus() : 0)", "sdkLoginPending=\(bridge.loginPending())", "sdkConnected=\(sdkConnected)", "imPlatform=1", "imCredentialRecoveryAttempts=\(credentialRecoveryBudget.attempts)", "imCredentialRecoveryRunning=\(credentialRecoveryTask != nil)", "imCredentialRecoveryStage=\(credentialRecoveryStage)", "imRejectedCredentialReused=\(rejectedCredentialReused)", "imSessionKicked=\(credentialRecoveryBudget.kicked)", "conversationReadRetryAttempts=\(conversationReadRetryBudget.attempts)", "conversationSnapshotFallbacks=\(conversationSnapshotFallbacks)", "lastSDKReadOperation=\(lastSDKReadFailure?.operation ?? "none")", "lastSDKReadCode=\(lastSDKReadFailure.map { String($0.code) } ?? "none")", "lastSDKReadReason=\(lastSDKReadFailure?.reason.rawValue ?? "none")"]
-    }
     private var outbox: PersistentOutbox?
     private(set) var outboxEntries: [OutboxEntry] = []
     private var pendingMessagePresentations: [String: (serialized: String, item: ChatTextItem)] = [:]
@@ -255,7 +253,7 @@ final class NativeIMService {
         switch target.denyReason {
         case "group_muted": return "全群禁言中"
         case "member_muted": return "您已被禁言"
-        case "not_member": return "您已不在该群聊"
+        case "not_member": return "你已被移出群聊"
         default: return "当前禁止在此群发言。"
         }
     }
@@ -660,6 +658,7 @@ final class NativeIMService {
         do { try await NativePushCoordinator.shared.detach(business) }
         catch { business.logoutWarning = "推送解绑未确认：" + error.localizedDescription }
         stopped = true; generation = UUID(); loggedIn = false
+        remarkLoad?.cancel(); remarkLoad = nil; friendRemarks.removeAll(); remarkWrites.removeAll()
         restoreProfileTask?.cancel(); restoreProfileTask = nil
         pinPatchTail?.task.cancel(); pinPatchTail = nil
         await NativeRecentMediaCache.shared.invalidate()
@@ -773,7 +772,6 @@ final class NativeIMService {
         let fullSnapshot = reset || !conversationStartup.ready
         guard fullSnapshot || !conversationsEnd else { return }
         let current = generation, requestID = UUID()
-        let requestStarted = ProcessInfo.processInfo.systemUptime
         let queryStart = conversations
         conversationRequest = requestID; conversationChangesDuringRequest = []; conversationHiddenDuringRequest = []; loadingConversations = true; publish()
         defer {
@@ -797,7 +795,7 @@ final class NativeIMService {
                     let page = try await self.call { self.bridge.conversations(offset: offset, count: count, completion: $0) }
                     return page["items"] as? [[String: Any]] ?? []
                 }, identity: { $0["id"] as? String ?? "" }, onFallback: { failure in
-                    self.lastSDKReadFailure = failure; self.conversationSnapshotFallbacks += 1
+                    self.lastSDKReadFailure = failure
                 })
                 result = ["items": rows]
             }
@@ -822,10 +820,9 @@ final class NativeIMService {
                 conversations.removeAll { !completeIDs.contains($0.id) }; conversationRefreshSeen = nil
             }
             if fullSnapshot {
-                conversationSnapshotCount = rows.count
-                conversationSnapshotMilliseconds = Int((ProcessInfo.processInfo.systemUptime - requestStarted) * 1000)
             }
             localReadable = true; storeLabel = "本地可读"; lastError = nil
+            if fullSnapshot { refreshFriendRemarks() }
             conversationReadRetryTask?.cancel(); conversationReadRetryTask = nil; conversationReadRetryBudget.reset()
             if let ticket = ticket { _ = await coordinator.updateLocalStore(.readable, for: ticket) }
             await advanceSyncIfReadable()
@@ -1105,15 +1102,6 @@ final class NativeIMService {
 
     func createMediaFile(data: Data, extension fileExtension: String) throws -> URL {
         try accountMediaStore().create(data: data, fileExtension: fileExtension)
-    }
-    func massRecordsData() throws -> Data? {
-        guard isActive, let root = storageDirectory else { throw NativeChatError.unavailable }
-        let file = root.appendingPathComponent("outbox/mass-records.json")
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }; return try Data(contentsOf: file)
-    }
-    func saveMassRecordsData(_ data: Data) throws {
-        guard isActive, let root = storageDirectory else { throw NativeChatError.unavailable }
-        try data.write(to: root.appendingPathComponent("outbox/mass-records.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
     private func forwardCoordinator() throws -> NativeForwardDeliveryCoordinator {
         guard isActive, let root = storageDirectory else { throw NativeChatError.unavailable }
@@ -1621,7 +1609,9 @@ final class NativeIMService {
             guard let item = Self.item(data), let id = data["conversationID"] as? String,
                   conversation == nil || conversation?.id == id,
                   canShowLocalSearchHit(item, conversationID: id, group: (data["sessionType"] as? NSNumber)?.intValue == 3) else { return nil }
-            return NativeSearchHit(conversationID: id, title: serverGroupNames[id] ?? pendingGroupNames[id]?.name ?? data["conversationTitle"] as? String ?? "", message: item)
+            let sdkTitle = serverGroupNames[id] ?? pendingGroupNames[id]?.name ?? data["conversationTitle"] as? String ?? ""
+            let title = conversations.first { $0.id == id }.map { conversationTitle($0) } ?? sdkTitle
+            return NativeSearchHit(conversationID: id, title: title, message: item)
         }
         let scanned = (result["pageCount"] as? NSNumber)?.intValue ?? raw.count
         return NativeSearchPage(items: items, nextPage: conversation != nil && scanned >= 40 ? page + 1 : nil)
@@ -2096,7 +2086,70 @@ final class NativeIMService {
     }
 
     func conversationTitle(_ conversation: NativeConversation) -> String {
+        let sdk = sdkConversationTitle(conversation)
+        guard conversation.type == 1 else { return sdk }
+        return FriendRemarkTitle.display(remark: friendRemark(for: conversation.target), sdkTitle: sdk)
+    }
+
+    func conversationMatchesListSearch(_ conversation: NativeConversation, keyword: String) -> Bool {
+        let remark = conversation.type == 1 ? friendRemark(for: conversation.target) : ""
+        return FriendRemarkTitle.listMatches(keyword: keyword, remark: remark, sdkTitle: sdkConversationTitle(conversation), preview: conversationPreview(conversation))
+    }
+
+    func updateFriendRemark(userID: String, remark: String) {
+        let key = GroupVisibility.businessUserID(userID)
+        guard !key.isEmpty else { return }
+        remarkWriteSeq += 1
+        remarkWrites[key] = remarkWriteSeq
+        let value = remark.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty { friendRemarks.removeValue(forKey: key) } else { friendRemarks[key] = value }
+        publish()
+    }
+
+    func refreshFriendRemarks() {
+        guard isActive, loggedIn else { return }
+        remarkLoad?.cancel()
+        let current = generation
+        let startSeq = remarkWriteSeq
+        remarkLoad = Task { [weak self] in
+            guard let self else { return }
+            var collected: [String: String] = [:]
+            var cursor: String?
+            var seen = Set<String>()
+            do {
+                for _ in 0..<40 {
+                    let page = try await self.business.contacts(keyword: "", sort: "recent", cursor: cursor)
+                    try self.require(current)
+                    for item in page.items {
+                        let key = GroupVisibility.businessUserID(item.id)
+                        let remark = item.remark?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if !key.isEmpty, !remark.isEmpty { collected[key] = remark }
+                    }
+                    guard page.hasMore, let next = page.nextCursor, seen.insert(next).inserted else { break }
+                    cursor = next
+                }
+                guard self.generation == current else { return }
+                for (key, seq) in self.remarkWrites where seq > startSeq {
+                    if let value = self.friendRemarks[key] { collected[key] = value }
+                    else { collected.removeValue(forKey: key) }
+                }
+                guard collected != self.friendRemarks else { return }
+                self.friendRemarks = collected
+                self.publish()
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func sdkConversationTitle(_ conversation: NativeConversation) -> String {
         serverGroupNames[conversation.id] ?? pendingGroupNames[conversation.id]?.name ?? conversation.title
+    }
+
+    private func friendRemark(for openIMUserID: String) -> String {
+        let key = GroupVisibility.businessUserID(openIMUserID)
+        guard !key.isEmpty else { return "" }
+        return friendRemarks[key] ?? ""
     }
 
     func groupCacheSyncEnabled() async -> Bool {
@@ -2288,7 +2341,7 @@ final class NativeIMService {
         case "conversations":
             let changed = (payload["items"] as? [[String: Any]] ?? []).compactMap(NativeConversation.init)
             guard !changed.isEmpty else { return }
-            guard conversationStartup.receive(changed) else { bufferedStartupEventCount += changed.count; return }
+            guard conversationStartup.receive(changed) else { return }
             if loadingConversations { conversationChangesDuringRequest.append(contentsOf: changed) }
             conversationRefreshSeen?.formUnion(changed.map(\.id))
             let previous = conversations

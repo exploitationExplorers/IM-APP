@@ -36,6 +36,30 @@ fun businessUserId(imId: String): String {
     return "${value.take(8)}-${value.substring(8,12)}-${value.substring(12,16)}-${value.substring(16,20)}-${value.substring(20)}"
 }
 
+/** 单聊列表标题用备注；没有备注时仍用 OpenIM 昵称。 */
+fun friendDisplayTitle(remark: String, sdkTitle: String): String {
+    val value = remark.trim()
+    return if (value.isEmpty()) sdkTitle else value
+}
+
+/** 搜索同时命中备注、原昵称和最后一条消息。 */
+fun conversationListMatches(keyword: String, remark: String, sdkTitle: String, preview: String): Boolean {
+    val key = keyword.trim()
+    if (key.isEmpty()) return true
+    val title = friendDisplayTitle(remark, sdkTitle)
+    return title.contains(key, true) || sdkTitle.contains(key, true) || preview.contains(key, true)
+}
+
+fun ChatConversation.shownTitle(remarks: Map<String, String>): String {
+    if (target.sessionType != 1) return title
+    return friendDisplayTitle(remarks[businessUserId(target.userId)].orEmpty(), title)
+}
+
+fun ChatConversation.matchesListSearch(keyword: String, remarks: Map<String, String>): Boolean {
+    val remark = if (target.sessionType == 1) remarks[businessUserId(target.userId)].orEmpty() else ""
+    return conversationListMatches(keyword, remark, title, preview)
+}
+
 internal fun jsonBody(vararg pairs: Pair<String, Any?>) = JsonObject().apply {
     pairs.forEach { (key, value) -> when(value) {
         is String -> addProperty(key,value)

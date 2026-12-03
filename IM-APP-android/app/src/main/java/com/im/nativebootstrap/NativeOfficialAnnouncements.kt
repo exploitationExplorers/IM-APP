@@ -36,14 +36,17 @@ private const val OFFICIAL_ENDPOINT = "/official-announcements"
 private val announcementDate = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm")
 
 internal data class OfficialNotice(val id: Long, val title: String, val body: String, val publishedAt: String) {
-    fun dateLabel(): String = try {
-        OffsetDateTime.parse(publishedAt).atZoneSameInstant(ZoneId.systemDefault()).format(announcementDate)
+    private fun publishedDate(): OffsetDateTime? = try {
+        OffsetDateTime.parse(publishedAt)
     } catch (_: DateTimeParseException) {
-        ""
+        null
     }
+
+    fun timestamp(): Long? = publishedDate()?.toInstant()?.toEpochMilli()
+    fun dateLabel(): String = publishedDate()?.atZoneSameInstant(ZoneId.systemDefault())?.format(announcementDate).orEmpty()
 }
 
-internal data class OfficialNoticePage(val items: List<OfficialNotice>, val nextBeforeId: Long, val unread: Int)
+internal data class OfficialNoticePage(val items: List<OfficialNotice>, val nextBeforeId: Long, val unread: Int, val pinned: Boolean = false)
 
 internal suspend fun loadOfficialNotices(
     model: BootstrapViewModel, sessionTag: Long, before: Long = 0, limit: Int = 20

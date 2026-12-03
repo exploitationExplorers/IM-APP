@@ -42,7 +42,7 @@ func (h *IMHandler) Token(c *gin.Context) {
 	if req.PlatformID == 0 {
 		req.PlatformID = 5
 	}
-	result, err := h.Service.Token(c.Request.Context(), middleware.UserID(c), req.PlatformID, middleware.SessionID(c))
+	result, err := h.Service.Token(c.Request.Context(), middleware.UserID(c), req.PlatformID, middleware.SessionID(c), middleware.CredentialVersion(c))
 	if err != nil {
 		switch {
 		case errors.Is(err, repository.ErrMobileSessionInactive):

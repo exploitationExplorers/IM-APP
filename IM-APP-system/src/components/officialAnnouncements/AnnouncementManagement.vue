@@ -2,7 +2,7 @@
 import { computed, shallowRef, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useAuthStore } from "@/stores/auth";
-import { listOfficialAnnouncements, publishOfficialAnnouncement, withdrawOfficialAnnouncement } from "@/api/modules/officialAnnouncements";
+import { listOfficialAnnouncements, publishOfficialAnnouncement, setOfficialAnnouncementsPinned, withdrawOfficialAnnouncement } from "@/api/modules/officialAnnouncements";
 import type { AnnouncementDraft, OfficialAnnouncement } from "@/api/modules/officialAnnouncements";
 import AnnouncementForm from "./AnnouncementForm.vue";
 import AnnouncementTable from "./AnnouncementTable.vue";
@@ -15,17 +15,31 @@ const next = shallowRef(0);
 const loading = shallowRef(false);
 const editing = shallowRef(false);
 const saving = shallowRef(false);
+const pinned = shallowRef<boolean>();
+const pinSaving = shallowRef(false);
 let pending: { payload: string; key: string } | undefined;
 
 async function load(before = 0) {
-  if (loading.value || !canRead.value) return;
+  if (loading.value || pinSaving.value || !canRead.value) return;
   loading.value = true;
   try {
     const { data } = await listOfficialAnnouncements(before);
     items.value = before ? [...items.value, ...data.items] : data.items;
     next.value = data.nextBeforeId;
+    pinned.value = data.pinned;
   } catch { /* 请求层展示错误。 */ }
   finally { loading.value = false; }
+}
+
+async function changePinned(value: boolean) {
+  if (!canWrite.value || loading.value || pinSaving.value || pinned.value === undefined) return;
+  pinSaving.value = true;
+  try {
+    const { data } = await setOfficialAnnouncementsPinned(value);
+    pinned.value = data.pinned;
+    ElMessage.success(data.pinned ? "官方公告已置顶" : "官方公告已取消置顶");
+  } catch { /* 请求层展示错误。 */ }
+  finally { pinSaving.value = false; }
 }
 
 function openForm() {
@@ -74,10 +88,15 @@ watch(canRead, granted => { if (granted) void load(); }, { immediate: true });
 <template>
   <el-card v-if="canRead">
     <template #header>
-      <div class="heading"><strong>官方公告</strong><el-button v-if="canWrite" type="primary" :disabled="saving || loading" @click="openForm">新建公告</el-button></div>
+      <div class="heading"><strong>官方公告</strong><el-button v-if="canWrite" type="primary" :disabled="saving || loading || pinSaving" @click="openForm">新建公告</el-button></div>
     </template>
-    <div v-loading="loading"><AnnouncementTable :items="items" :can-write="canWrite && !saving && !loading" @withdraw="withdraw" /></div>
-    <el-button v-if="next" class="more" :loading="loading" :disabled="saving" @click="load(next)">加载更多</el-button>
+    <div class="pin-setting">
+      <span id="announcement-pin-label">在聊天列表置顶</span>
+      <el-switch :model-value="pinned ?? false" :disabled="!canWrite || loading || saving || pinned === undefined"
+        :loading="pinSaving" aria-labelledby="announcement-pin-label" @change="changePinned($event === true)" />
+    </div>
+    <div v-loading="loading"><AnnouncementTable :items="items" :can-write="canWrite && !saving && !loading && !pinSaving" @withdraw="withdraw" /></div>
+    <el-button v-if="next" class="more" :loading="loading" :disabled="saving || pinSaving" @click="load(next)">加载更多</el-button>
     <el-dialog v-model="editing" title="新建官方公告" width="min(580px, 94vw)" destroy-on-close :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving">
       <AnnouncementForm :saving="saving" @publish="publish" @cancel="editing = false" />
     </el-dialog>
@@ -87,5 +106,6 @@ watch(canRead, granted => { if (granted) void load(); }, { immediate: true });
 
 <style scoped>
 .heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.pin-setting { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .more { margin-top: 16px; }
 </style>

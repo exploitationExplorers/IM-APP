@@ -29,7 +29,12 @@ func (h *OpsHandler) ListOfficialAnnouncements(c *gin.Context) {
 		items = items[:pageSize]
 		next = items[pageSize-1].ID
 	}
-	response.OK(c, gin.H{"items": items, "nextBeforeId": next})
+	pinned, err := h.Svc.Repo.OfficialAnnouncementsPinned(c.Request.Context())
+	if err != nil {
+		response.FailErr(c, http.StatusInternalServerError, "读取公告置顶设置失败", err)
+		return
+	}
+	response.OK(c, gin.H{"items": items, "nextBeforeId": next, "pinned": pinned})
 }
 
 func (h *OpsHandler) PublishOfficialAnnouncement(c *gin.Context) {
@@ -81,4 +86,25 @@ func (h *OpsHandler) WithdrawOfficialAnnouncement(c *gin.Context) {
 	}
 	middleware.ConfirmAuditLogged(c)
 	response.OK(c, gin.H{"ok": true})
+}
+
+func (h *OpsHandler) SetOfficialAnnouncementsPinned(c *gin.Context) {
+	var input struct {
+		Pinned *bool `json:"pinned" binding:"required"`
+	}
+	if c.ShouldBindJSON(&input) != nil || input.Pinned == nil {
+		response.BadRequest(c, "请选择是否置顶官方公告")
+		return
+	}
+	reason := "取消官方公告置顶"
+	if *input.Pinned {
+		reason = "开启官方公告置顶"
+	}
+	c.Set("auditReason", reason)
+	if err := h.Svc.Repo.SetOfficialAnnouncementsPinned(c.Request.Context(), *input.Pinned, middleware.NewRequestAudit(c, reason)); err != nil {
+		response.FailErr(c, http.StatusInternalServerError, "保存公告置顶设置失败", err)
+		return
+	}
+	middleware.ConfirmAuditLogged(c)
+	response.OK(c, gin.H{"pinned": *input.Pinned})
 }

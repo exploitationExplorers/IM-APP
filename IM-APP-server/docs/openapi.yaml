@@ -40,6 +40,44 @@ tags:
     description: 仅供 OpenIM Server 回调
 
 paths:
+  /internal/admin/users/password/reset:
+    post:
+      operationId: resetUserPasswordByAdmin
+      summary: 重置 App 用户登录密码并作废现有凭证
+      description: 仅供管理服务通过内网调用。imLoggedOut 为 false 时密码仍已重置，需跟进聊天设备下线。
+      security:
+        - internalApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, newPassword]
+              properties:
+                userId: { type: string, format: uuid }
+                newPassword: { type: string, format: password, minLength: 8, maxLength: 32, pattern: '^[!-~]+$' }
+      responses:
+        '200':
+          description: 密码已重置，旧业务会话已失效
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: integer, enum: [0] }
+                  message: { type: string }
+                  data:
+                    type: object
+                    required: [ok, imLoggedOut]
+                    properties:
+                      ok: { type: boolean, enum: [true] }
+                      imLoggedOut: { type: boolean }
+        '400': { description: 请求参数无效 }
+        '401': { description: 内部密钥无效 }
+        '404': { description: 用户不存在或已注销 }
+        '409': { description: 新密码与当前密码相同 }
+        '500': { description: 保存失败 }
   /api/v1/official-announcements:
     get:
       operationId: listOfficialAnnouncements
@@ -61,10 +99,11 @@ paths:
                   message: {type: string}
                   data:
                     type: object
-                    required: [items, unread, nextBeforeId]
+                    required: [items, unread, nextBeforeId, pinned]
                     properties:
                       nextBeforeId: {type: integer, format: int64}
                       unread: {type: integer, minimum: 0}
+                      pinned: {type: boolean, description: 官方公告入口是否在聊天列表置顶}
                       items:
                         type: array
                         items:

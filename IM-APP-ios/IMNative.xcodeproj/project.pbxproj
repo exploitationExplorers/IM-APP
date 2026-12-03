@@ -31,7 +31,7 @@
 		C10000000000000000000007 /* NativeMineViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000007 /* NativeMineViewController.swift */; };
 		C10000000000000000000008 /* NativeSettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000008 /* NativeSettingsViewController.swift */; };
 		C10000000000000000000009 /* NativeSearchViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000009 /* NativeSearchViewController.swift */; };
-		C1000000000000000000000A /* NativeMassAndEmotions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000A /* NativeMassAndEmotions.swift */; };
+		C1000000000000000000000A /* NativeEmotionsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000A /* NativeEmotionsController.swift */; };
 		C1000000000000000000000B /* NativeQRScannerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000B /* NativeQRScannerController.swift */; };
 		C1000000000000000000000C /* NativeReportAndFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000C /* NativeReportAndFeedback.swift */; };
 		C1000000000000000000000D /* NativeAccountDeletionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000D /* NativeAccountDeletionController.swift */; };
@@ -39,7 +39,6 @@
 		C30000000000000000000351 /* NativeOfficialAnnouncements.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000352 /* NativeOfficialAnnouncements.swift */; };
 		C1000000000000000000000F /* NativeForwardTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000F /* NativeForwardTasks.swift */; };
 		C10000000000000000000010 /* NativeChatExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000010 /* NativeChatExtras.swift */; };
-		C10000000000000000000011 /* NativeDiagnosticsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000011 /* NativeDiagnosticsController.swift */; };
 		D10000000000000000000001 /* NativePendingJoinRequests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000001 /* NativePendingJoinRequests.swift */; };
 		D10000000000000000000002 /* NativeComposerQuoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000002 /* NativeComposerQuoteView.swift */; };
 		D10000000000000000000003 /* NativeForwardDeliveryCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000003 /* NativeForwardDeliveryCoordinator.swift */; };
@@ -124,7 +123,7 @@
 		C20000000000000000000007 /* NativeMineViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMineViewController.swift; sourceTree = "<group>"; };
 		C20000000000000000000008 /* NativeSettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSettingsViewController.swift; sourceTree = "<group>"; };
 		C20000000000000000000009 /* NativeSearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSearchViewController.swift; sourceTree = "<group>"; };
-		C2000000000000000000000A /* NativeMassAndEmotions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMassAndEmotions.swift; sourceTree = "<group>"; };
+		C2000000000000000000000A /* NativeEmotionsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeEmotionsController.swift; sourceTree = "<group>"; };
 		C2000000000000000000000B /* NativeQRScannerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeQRScannerController.swift; sourceTree = "<group>"; };
 		C2000000000000000000000C /* NativeReportAndFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeReportAndFeedback.swift; sourceTree = "<group>"; };
 		C2000000000000000000000D /* NativeAccountDeletionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAccountDeletionController.swift; sourceTree = "<group>"; };
@@ -132,7 +131,6 @@
 		C30000000000000000000352 /* NativeOfficialAnnouncements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeOfficialAnnouncements.swift; sourceTree = "<group>"; };
 		C2000000000000000000000F /* NativeForwardTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeForwardTasks.swift; sourceTree = "<group>"; };
 		C20000000000000000000010 /* NativeChatExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeChatExtras.swift; sourceTree = "<group>"; };
-		C20000000000000000000011 /* NativeDiagnosticsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeDiagnosticsController.swift; sourceTree = "<group>"; };
 		C658FD59C6C7B02120EF1F01 /* Pods.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; name = Pods.xcodeproj; path = Pods/Pods.xcodeproj; sourceTree = "<group>"; };
 		D20000000000000000000001 /* NativePendingJoinRequests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePendingJoinRequests.swift; sourceTree = "<group>"; };
 		D20000000000000000000002 /* NativeComposerQuoteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeComposerQuoteView.swift; sourceTree = "<group>"; };
@@ -195,7 +193,6 @@
 		A30000000000000000000002 /* IMNative */ = {
 			isa = PBXGroup;
 			children = (
-				C20000000000000000000011 /* NativeDiagnosticsController.swift */,
 				C20000000000000000000010 /* NativeChatExtras.swift */,
 				C2000000000000000000000F /* NativeForwardTasks.swift */,
 				C2000000000000000000000E /* NativeGroupExtras.swift */,
@@ -203,7 +200,7 @@
 				C2000000000000000000000D /* NativeAccountDeletionController.swift */,
 				C2000000000000000000000C /* NativeReportAndFeedback.swift */,
 				C2000000000000000000000B /* NativeQRScannerController.swift */,
-				C2000000000000000000000A /* NativeMassAndEmotions.swift */,
+				C2000000000000000000000A /* NativeEmotionsController.swift */,
 				C20000000000000000000009 /* NativeSearchViewController.swift */,
 				C20000000000000000000008 /* NativeSettingsViewController.swift */,
 				C20000000000000000000007 /* NativeMineViewController.swift */,
@@ -439,7 +436,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C10000000000000000000011 /* NativeDiagnosticsController.swift in Sources */,
 				C10000000000000000000010 /* NativeChatExtras.swift in Sources */,
 				C1000000000000000000000F /* NativeForwardTasks.swift in Sources */,
 				C1000000000000000000000E /* NativeGroupExtras.swift in Sources */,
@@ -447,7 +443,7 @@
 				C1000000000000000000000D /* NativeAccountDeletionController.swift in Sources */,
 				C1000000000000000000000C /* NativeReportAndFeedback.swift in Sources */,
 				C1000000000000000000000B /* NativeQRScannerController.swift in Sources */,
-				C1000000000000000000000A /* NativeMassAndEmotions.swift in Sources */,
+				C1000000000000000000000A /* NativeEmotionsController.swift in Sources */,
 				C10000000000000000000009 /* NativeSearchViewController.swift in Sources */,
 				C10000000000000000000008 /* NativeSettingsViewController.swift in Sources */,
 				C10000000000000000000007 /* NativeMineViewController.swift in Sources */,

@@ -2,6 +2,7 @@ package com.im.nativebootstrap
 
 import com.im.nativebootstrap.chat.*
 import com.im.nativebootstrap.core.AccountIdentity
+import com.im.nativebootstrap.data.APIException
 import com.im.nativebootstrap.media.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -171,6 +172,31 @@ class ChatFeaturesTest {
         val late=h.deferred.poll(5,TimeUnit.SECONDS)
         assertNotNull(late);late!!.invoke()
         assertEquals(conversation,h.state.active);assertNull(h.state.sendBlockedReason)
+    }
+    @Test fun removedGroupReplacesInputInsteadOfShowingPermissionToast() {
+        val h=Harness(true,serialCallbacks=true)
+        h.controller.open(h.gateway.peerResult)
+        h.controller.attachBusiness(object:ChatBusiness {
+            override val baseUrl="https://service.invalid/api/v1"
+            override fun request(method:String,path:String,body:JsonObject?,query:Map<String,String>):JsonElement {
+                if(path.startsWith("/im/groups/by-im/")) throw APIException("群聊不存在或无权访问",404)
+                return JsonParser.parseString("""{"items":[]}""")
+            }
+        })
+        h.controller.refreshSendPermission()
+        val removed=h.awaitState { it.sendBlockedReason=="你已被移出群聊" }
+        assertNull(removed.error)
+        assertFalse(removed.permissionLoading)
+        h.controller.attachBusiness(object:ChatBusiness {
+            override val baseUrl="https://service.invalid/api/v1"
+            override fun request(method:String,path:String,body:JsonObject?,query:Map<String,String>):JsonElement {
+                if(path.startsWith("/im/groups/by-im/")) return JsonParser.parseString("""{"canChat":false,"denyReason":"not_member","businessGroupId":"qun_x"}""")
+                return JsonParser.parseString("""{"items":[]}""")
+            }
+        })
+        h.controller.refreshSendPermission()
+        val stated=h.awaitState { it.sendBlockedReason=="你已被移出群聊"&&it.permissionLoading==false }
+        assertNull(stated.error)
     }
     @Test fun visibleMemberLookupBatchesOnlyVisibleIdsAndDoesNotRefetchCachedSenders() {
         val h=Harness(true);h.controller.open(h.gateway.peerResult)

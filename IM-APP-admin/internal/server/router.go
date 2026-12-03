@@ -93,6 +93,7 @@ func BuildRouter(d Deps) *gin.Engine {
 
 			// 模块 03：用户管理
 			auth.GET("/users", middleware.RequirePermission(rbacRepo, "users.read"), d.DataH.ListUsers)
+			auth.POST("/users/password/reset", middleware.RequireActiveAdmin(rbacRepo.ActiveAdmin), middleware.RequirePermission(rbacRepo, "users.password.reset"), d.DataH.ResetUserPassword)
 			auth.GET("/users/:id", middleware.RequirePermission(rbacRepo, "users.read"), d.DataH.GetUser)
 			auth.POST("/users/:id/phone/reveal", middleware.RequirePermission(rbacRepo, "users.phone.reveal"), d.DataH.RevealPhone)
 			auth.GET("/users/:id/groups", middleware.RequirePermission(rbacRepo, "users.groups.read"), d.DataH.ListUserGroups)
@@ -164,6 +165,7 @@ func BuildRouter(d Deps) *gin.Engine {
 			auth.PUT("/app-versions/:id/status", middleware.RequirePermission(rbacRepo, "app-versions.write"), d.OpsH.SetAppVersionStatus)
 			auth.GET("/official-announcements", middleware.RequirePermission(rbacRepo, "official-announcements.read"), d.OpsH.ListOfficialAnnouncements)
 			auth.POST("/official-announcements/publish", middleware.RequirePermission(rbacRepo, "official-announcements.write"), d.OpsH.PublishOfficialAnnouncement)
+			auth.POST("/official-announcements/pin", middleware.RequirePermission(rbacRepo, "official-announcements.write"), d.OpsH.SetOfficialAnnouncementsPinned)
 			auth.POST("/official-announcements/withdraw", middleware.RequirePermission(rbacRepo, "official-announcements.write"), d.OpsH.WithdrawOfficialAnnouncement)
 			auth.GET("/legal-documents", middleware.RequirePermission(rbacRepo, "legal.read"), d.OpsH.ListLegalDocuments)
 			auth.POST("/legal-documents", middleware.RequirePermission(rbacRepo, "legal.write"), d.OpsH.CreateLegalDocument)

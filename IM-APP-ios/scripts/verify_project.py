@@ -132,7 +132,7 @@ class IOSProjectStaticTests(unittest.TestCase):
             self.assertEqual(action.attrib["buildConfiguration"], configuration)
         endpoints = json.loads((ROOT / "contracts/native-bootstrap/v1/runtime-endpoints.json").read_text(encoding="utf-8"))
         login = (IOS / "IMNative/LoginViewController.swift").read_text(encoding="utf-8")
-        self.assertIn('private var serverAddress = "' + endpoints["api_base_url"] + '"', login)
+        self.assertIn('private let serverAddress = "' + endpoints["api_base_url"] + '"', login)
         self.assertIn("api.businessPasswordLogin", login)
         self.assertNotIn("api.imToken", login)
         self.assertNotIn("authenticationSucceeded", login)

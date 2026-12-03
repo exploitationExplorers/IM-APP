@@ -4,7 +4,7 @@ import PhotosUI
 
 @MainActor
 final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
-    enum Mode { case register, resetPassword, smsLogin }
+    enum Mode { case register, resetPassword }
     private let configuration: APIConfiguration; private let deviceID: String; private let mode: Mode
     private let onAuthenticated: ((BusinessAccountSession) -> Void)?
     private let scroll = NativeAuthFormScrollView(); private let country = UIButton(type: .system)
@@ -23,7 +23,7 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
     private var operationTask: Task<Void, Never>?
     init(configuration: APIConfiguration, deviceID: String, mode: Mode, onAuthenticated: ((BusinessAccountSession) -> Void)? = nil) {
         self.configuration = configuration; self.deviceID = deviceID; self.mode = mode; self.onAuthenticated = onAuthenticated; super.init(nibName: nil, bundle: nil)
-        title = mode == .register ? "注册" : mode == .resetPassword ? "忘记密码" : "验证码登录"
+        title = mode == .register ? "注册" : "忘记密码"
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated); updateCountdown() }
@@ -71,8 +71,6 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
         }
         phone.keyboardType = .numberPad; phone.textContentType = .telephoneNumber; code.keyboardType = .numberPad; code.textContentType = .oneTimeCode
         password.isSecureTextEntry = true; confirmation.isSecureTextEntry = true; password.textContentType = .newPassword; confirmation.textContentType = .newPassword
-        passwordRow.isHidden = mode == .smsLogin
-        confirmationRow.isHidden = mode == .smsLogin
         sendCode.setTitle("获取验证码", for: .normal); sendCode.setTitleColor(NativeUITheme.accent, for: .normal); sendCode.backgroundColor = NativeUITheme.authField; sendCode.layer.cornerRadius = 12; sendCode.titleLabel?.font = .systemFont(ofSize: 13); sendCode.addTarget(self, action: #selector(requestCode), for: .touchUpInside)
         consent.isHidden = mode == .resetPassword
         submit.backgroundColor = NativeUITheme.surface; submit.layer.cornerRadius = 12; submit.setTitle(title, for: .normal); submit.setTitleColor(NativeUITheme.accent, for: .normal); submit.addTarget(self, action: #selector(submitForm), for: .touchUpInside)
@@ -101,7 +99,7 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
             if resetStep == 2 { passwordRow.frame.origin.y = form }
             heading.text = resetStep == 1 ? "忘记密码" : "设置新密码"; submit.setTitle(resetStep == 1 ? "下一步" : "确认", for: .normal)
         }
-        let bottom = mode == .smsLogin ? code.frame.maxY : mode == .resetPassword ? (resetStep == 1 ? code.frame.maxY : passwordRow.frame.maxY) : confirmationRow.frame.maxY
+        let bottom = mode == .resetPassword ? (resetStep == 1 ? code.frame.maxY : passwordRow.frame.maxY) : confirmationRow.frame.maxY
         let legalHeight = consent.height(forWidth: width)
         consent.frame = CGRect(x: x, y: bottom + 24, width: width, height: legalHeight)
         let submitY = consent.isHidden ? bottom + 66 : consent.frame.maxY + 20
@@ -126,7 +124,7 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
         do {
             let number = try validatedPhone(), countryCode = countries[selected].1, id = UUID(); operation = id; setBusy(true)
             operationTask = Task { defer { if operation == id { setBusy(false); operationTask = nil } }; do {
-                let result = try await APIClient(configuration: configuration).sendSMS(SendSMSRequest(countryCode: countryCode, phone: number, scene: mode == .register ? "register" : mode == .resetPassword ? "reset" : "login", deviceId: deviceID))
+                let result = try await APIClient(configuration: configuration).sendSMS(SendSMSRequest(countryCode: countryCode, phone: number, scene: mode == .register ? "register" : "reset", deviceId: deviceID))
                 try require(id); deadline = Date().addingTimeInterval(TimeInterval(max(1, result.retryAfterSec))); timer?.invalidate(); timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.updateCountdown() } }; updateCountdown()
             } catch { if operation == id && !Task.isCancelled { showNativeNotice(error.localizedDescription) } } }
         } catch { showNativeNotice(error.localizedDescription) }
@@ -158,24 +156,21 @@ final class NativeAuthFlowController: UIViewController, UITextViewDelegate {
             let number = try validatedPhone(), code = self.code.text ?? "", secret = password.text ?? "", countryCode = countries[selected].1
             guard !code.isEmpty else { throw APIError.business(code: -1, message: "请输入验证码。") }
             if mode == .resetPassword && resetStep == 1 { resetStep = 2; view.setNeedsLayout(); return }
-            if mode != .smsLogin { guard secret.count >= 6, mode == .resetPassword || secret == confirmation.text else { throw APIError.business(code: -1, message: "密码至少 6 位，且两次输入必须一致。") } }
+            guard secret.count >= 6, mode == .resetPassword || secret == confirmation.text else { throw APIError.business(code: -1, message: "密码至少 6 位，且两次输入必须一致。") }
             let id = UUID(); operation = id; setBusy(true)
             operationTask = Task { defer { if operation == id { setBusy(false); operationTask = nil } }; do {
                 let api = APIClient(configuration: configuration)
                 if mode == .resetPassword { try await api.resetPassword(countryCode: countryCode, phone: number, code: code, password: secret); try require(id); password.text = ""; confirmation.text = ""; navigationController?.popViewController(animated: true); return }
-                let auth: AuthResult
-                if mode == .register { auth = try await api.register(countryCode: countryCode, phone: number, code: code, password: secret, deviceID: deviceID) }
-                else { auth = try await api.smsLogin(SMSLoginRequest(countryCode: countryCode, phone: number, code: code, deviceId: deviceID)) }
+                let auth = try await api.register(countryCode: countryCode, phone: number, code: code, password: secret, deviceID: deviceID)
                 try require(id)
                 let profile = try await api.currentUser(accessToken: auth.accessToken, expectedUserID: auth.user.id)
                 try require(id)
                 password.text = ""; confirmation.text = ""
                 let account = BusinessAccountSession(authentication: auth, profile: profile, profileLoadWarning: nil)
-                if mode == .register {
-                    let onboarding = NativeOnboardingController(account: account, configuration: configuration) { [weak self] account in
-                        guard let self = self else { return }; self.onAuthenticated?(account)
-                    }; navigationController?.pushViewController(onboarding, animated: true)
-                } else { onAuthenticated?(account) }
+                let onboarding = NativeOnboardingController(account: account, configuration: configuration) { [weak self] account in
+                    self?.onAuthenticated?(account)
+                }
+                navigationController?.pushViewController(onboarding, animated: true)
             } catch { if operation == id && !Task.isCancelled { showFormFeedback(error.localizedDescription) } } }
         } catch { showFormFeedback(error.localizedDescription) }
     }

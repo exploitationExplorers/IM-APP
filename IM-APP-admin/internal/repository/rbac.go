@@ -321,6 +321,12 @@ func (r *RBACRepo) ListPermissions(ctx context.Context) ([]models.AdminPermissio
 
 // ===== 权限校验（实现 middleware.PermissionChecker） =====
 
+func (r *RBACRepo) ActiveAdmin(ctx context.Context, adminID string) (bool, error) {
+	var active bool
+	err := r.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM admin_users WHERE id=$1::uuid AND status='active')`, adminID).Scan(&active)
+	return active, err
+}
+
 // IsSuperAdmin 超级管理员（super_admin 角色）放行所有
 func (r *RBACRepo) IsSuperAdmin(ctx context.Context, adminID string) (bool, error) {
 	var one int

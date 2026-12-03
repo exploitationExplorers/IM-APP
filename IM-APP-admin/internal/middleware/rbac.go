@@ -16,6 +16,24 @@ type PermissionChecker interface {
 	IsSuperAdmin(ctx context.Context, adminID string) (bool, error)
 }
 
+func RequireActiveAdmin(active func(context.Context, string) (bool, error)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ok, err := active(c.Request.Context(), AdminID(c))
+		if err != nil {
+			response.FailErr(c, 500, "无法验证管理员状态", err)
+			c.Abort()
+			return
+		}
+		if !ok {
+			c.Set("auditDenied", true)
+			response.Forbidden(c, "管理员账号不可用")
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
 // RequirePermission 权限校验中间件（清单 3.2：所有越权请求返回 403）
 // 校验失败会记录权限拒绝审计（由 Audit 中间件统一处理 denied 结果）
 func RequirePermission(checker PermissionChecker, permission string) gin.HandlerFunc {

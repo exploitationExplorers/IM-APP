@@ -27,6 +27,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -800,6 +803,8 @@ fun NativeChatArchive(title:String,media:Boolean,onBack:()->Unit,search:(String,
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var keyword by remember { mutableStateOf("") }
+    var tab by remember { mutableIntStateOf(0) }
+    val searchTabs=listOf("全部" to emptyList<Int>(),"图片" to listOf(102),"文件" to listOf(105),"链接" to listOf(101,106,114),"音乐与音频" to listOf(103,105))
     var browse by remember { mutableStateOf<List<Int>>(emptyList()) }
     var category by remember { mutableIntStateOf(102) }
     var page by remember { mutableIntStateOf(0) }
@@ -823,7 +828,7 @@ fun NativeChatArchive(title:String,media:Boolean,onBack:()->Unit,search:(String,
         }
     }
     fun load(reset:Boolean=false,typesOverride:List<Int>?=null) {
-        val types=typesOverride ?: if(media)listOf(category) else if(keyword.isNotBlank())emptyList() else browse
+        val types=typesOverride ?: if(media)listOf(category) else if(keyword.isNotBlank())searchTabs[tab].second else browse
         if(loading&&!reset)return
         if(!media&&keyword.isBlank()&&types.isEmpty())return
         if(reset) { generation++;items=emptyList();page=0;end=false }
@@ -867,22 +872,45 @@ fun NativeChatArchive(title:String,media:Boolean,onBack:()->Unit,search:(String,
         if(keyword.isBlank()) { browse=emptyList();generation++;items=emptyList();page=0;end=false;loading=false;return@LaunchedEffect }
         browse=emptyList();load(true)
     }
-    Column(Modifier.fillMaxSize().background(ChatGray).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().height(52.dp).background(C.card).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.uni_icon_back),"返回",Modifier.size(24.dp).clickable(onClick=onBack))
-            Text(if(media)"群媒体" else "搜索聊天记录",Modifier.weight(1f).padding(horizontal=16.dp),fontWeight=FontWeight.Medium,fontSize=17.sp)
-        }
-        Text(title,Modifier.fillMaxWidth().background(C.card).padding(horizontal=16.dp,vertical=6.dp),fontSize=13.sp,color=ChatHint,maxLines=1)
-        if(media)Row(Modifier.fillMaxWidth().background(C.card).padding(10.dp),horizontalArrangement=Arrangement.SpaceAround) {
-            listOf(102 to "图片",104 to "视频",105 to "文件",103 to "语音").forEach { (type,label) -> Text(label,Modifier.clickable { category=type }.padding(8.dp),color=if(category==type)ChatBlue else C.hint) }
-        }
-        Row(Modifier.fillMaxWidth().background(C.card).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-            BasicTextField(keyword,{ keyword=it.take(200);if(it.isNotBlank())browse=emptyList() },Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(C.field).padding(12.dp),singleLine=true,keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={ browse=emptyList();load(true) }),decorationBox={ inner -> if(keyword.isBlank())Text(if(media)"搜索文件名或内容" else "搜索",color=ChatHint,fontSize=14.sp);inner() })
-            if(media)TextButton(onClick={ load(true) }) { Text("搜索") }
+    val focus=remember { FocusRequester() }
+    LaunchedEffect(media) { if(!media)focus.requestFocus() }
+    Column(Modifier.fillMaxSize().background(ChatGray).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        if(media) {
+            Row(Modifier.fillMaxWidth().height(52.dp).background(C.card).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.uni_icon_back),"返回",Modifier.size(24.dp).clickable(onClick=onBack))
+                Text("群媒体",Modifier.weight(1f).padding(horizontal=16.dp),fontWeight=FontWeight.Medium,fontSize=17.sp)
+            }
+            Text(title,Modifier.fillMaxWidth().background(C.card).padding(horizontal=16.dp,vertical=6.dp),fontSize=13.sp,color=ChatHint,maxLines=1)
+            Row(Modifier.fillMaxWidth().background(C.card).padding(10.dp),horizontalArrangement=Arrangement.SpaceAround) {
+                listOf(102 to "图片",104 to "视频",105 to "文件",103 to "语音").forEach { (type,label) -> Text(label,Modifier.clickable { category=type }.padding(8.dp),color=if(category==type)ChatBlue else C.hint) }
+            }
+            Row(Modifier.fillMaxWidth().background(C.card).padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                BasicTextField(keyword,{ keyword=it.take(200) },Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(C.field).padding(12.dp),singleLine=true,keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={ load(true) }),decorationBox={ inner -> if(keyword.isBlank())Text("搜索文件名或内容",color=ChatHint,fontSize=14.sp);inner() })
+                TextButton(onClick={ load(true) }) { Text("搜索") }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().background(C.card).padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                BasicTextField(keyword,{ keyword=it.take(200);if(it.isNotBlank())browse=emptyList() },Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(6.dp)).background(C.field).focusRequester(focus),singleLine=true,textStyle=TextStyle(color=C.text,fontSize=16.sp),cursorBrush=SolidColor(C.text),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={ browse=emptyList();load(true) }),decorationBox={ inner ->
+                    Row(Modifier.fillMaxSize().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { if(keyword.isBlank())Text("搜索",color=ChatHint,fontSize=16.sp);inner() }
+                        if(keyword.isNotEmpty())Box(Modifier.padding(start=6.dp).size(16.dp).clip(CircleShape).background(ChatHint).clickable { keyword="" },contentAlignment=Alignment.Center) { Text("×",color=C.card,fontSize=12.sp,lineHeight=12.sp) }
+                    }
+                })
+                Text("取消",Modifier.padding(start=12.dp).clickable(onClick=onBack),color=C.text,fontSize=16.sp)
+            }
+            if(keyword.isNotBlank())Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).background(C.card)) {
+                searchTabs.forEachIndexed { index,entry ->
+                    Column(Modifier.clickable { tab=index;browse=emptyList();load(true,entry.second) }.padding(horizontal=14.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                        Text(entry.first,Modifier.padding(top=8.dp,bottom=6.dp),color=if(tab==index)C.text else ChatHint,fontSize=15.sp,fontWeight=if(tab==index)FontWeight.Medium else FontWeight.Normal)
+                        Box(Modifier.width(24.dp).height(2.dp).background(if(tab==index)C.text else Color.Transparent))
+                    }
+                }
+            }
         }
         if(error!=null)Text(error.orEmpty()+" · 点按重试",Modifier.fillMaxWidth().background(C.warnBg).clickable(enabled=!loading) { load(page==0) }.padding(12.dp),fontSize=13.sp,color=C.warnText)
         if(download)Text("正在下载附件…",Modifier.padding(12.dp),fontSize=13.sp,color=ChatHint)
-        val showCards=media||browse.isNotEmpty()
+        val showCards=media||(browse.isNotEmpty()&&keyword.isBlank())
+        val shown=when { media||keyword.isBlank() -> items;tab==3 -> items.filter(ConversationSearch::isLink);tab==4 -> items.filter(ConversationSearch::isAudio);else -> items }
         if(!showCards&&keyword.isBlank()&&items.isEmpty()) {
             Column(Modifier.weight(1f).fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                 Text("搜索指定内容",color=ChatHint,fontSize=14.sp)
@@ -893,7 +921,7 @@ fun NativeChatArchive(title:String,media:Boolean,onBack:()->Unit,search:(String,
                 }
             }
         } else LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(if(showCards)12.dp else 0.dp),verticalArrangement=Arrangement.spacedBy(if(showCards)10.dp else 0.dp)) {
-            items(items,key={ it.id }) { message ->
+            items(shown,key={ it.id }) { message ->
                 val content=remember(message.serialized,message.text) { MessageContents.parse(message.serialized,message.text) }
                 if(!showCards) {
                     Row(Modifier.fillMaxWidth().background(C.card).clickable { openMessage(message) }.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -901,12 +929,12 @@ fun NativeChatArchive(title:String,media:Boolean,onBack:()->Unit,search:(String,
                         Column(Modifier.weight(1f).padding(start=12.dp)) {
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                                 Text(message.sender.ifBlank { if(message.mine)"我" else "群成员" },Modifier.weight(1f),fontSize=14.sp,color=C.hint,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                Text(ConversationListTime.label(message.time),fontSize=12.sp,color=ChatHint)
+                                Text(ConversationListTime.searchLabel(message.time),fontSize=12.sp,color=ChatHint)
                             }
-                            Text(highlighted(content.text.ifBlank { message.text },keyword),Modifier.padding(top=4.dp),fontSize=15.sp,color=C.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(highlighted(content.text.ifBlank { message.text },keyword),Modifier.padding(top=4.dp),fontSize=16.sp,color=C.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
                     }
-                    Box(Modifier.fillMaxWidth().padding(start=68.dp).height(0.5.dp).background(ChatGray))
+                    Box(Modifier.fillMaxWidth().padding(start=68.dp).height(0.5.dp).background(C.line))
                     return@items
                 }
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(C.card).clickable { openContent(message,content) }.padding(12.dp)) {
@@ -932,7 +960,7 @@ fun NativeChatArchive(title:String,media:Boolean,onBack:()->Unit,search:(String,
             }
             item {
                 Box(Modifier.fillMaxWidth().padding(18.dp),contentAlignment=Alignment.Center) {
-                    Text(if(loading)"读取中…" else if(end)if(items.isEmpty())"没有找到聊天记录" else "没有更多记录" else "加载更多",Modifier.clickable(enabled=!loading&&!end) { load() },color=ChatHint,fontSize=13.sp)
+                    Text(if(loading)"读取中…" else if(!end&&shown.isEmpty())"加载更多" else if(end)if(shown.isEmpty())"没有找到聊天记录" else "没有更多记录" else "加载更多",Modifier.clickable(enabled=!loading&&!end) { load() },color=ChatHint,fontSize=13.sp)
                 }
             }
         }
@@ -1160,6 +1188,7 @@ fun NativeGlobalChatSearch(
     onBack:()->Unit,
     search:(String,Int,Int,(Result<ChatGlobalSearchPage>)->Unit)->Unit,
     open:(ChatGlobalHit)->Unit,
+    remarks:Map<String,String> = emptyMap(),
 ) {
     var keyword by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<ChatGlobalHit>>(emptyList()) }
@@ -1191,7 +1220,7 @@ fun NativeGlobalChatSearch(
             items(hits,key={ it.conversation.target.conversationId+"\u0000"+it.message.id }) { hit ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(C.card).clickable { open(hit) }.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
                     SharedAvatar(hit.conversation.avatar,Modifier.size(44.dp),hit.conversation.target.sessionType==3)
-                    Column(Modifier.weight(1f).padding(start=12.dp)) { Text(hit.conversation.title,fontSize=15.sp,fontWeight=FontWeight.Medium);Text(hit.message.text,Modifier.padding(top=5.dp),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp,color=ChatHint) }
+                    Column(Modifier.weight(1f).padding(start=12.dp)) { Text(hit.conversation.shownTitle(remarks),fontSize=15.sp,fontWeight=FontWeight.Medium);Text(hit.message.text,Modifier.padding(top=5.dp),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp,color=ChatHint) }
                     Text(ConversationListTime.label(hit.message.time),fontSize=11.sp,color=ChatHint)
                 }
             }

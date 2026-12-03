@@ -72,11 +72,12 @@ func (r *IMAccessRepo) ResolveGroup(ctx context.Context, userID, groupID string)
 			gm.role, gm.muted_until
 		FROM groups g
 		JOIN group_members gm ON gm.group_id=g.id AND gm.user_id=$1::uuid
+			AND COALESCE(gm.status,'active')='active'
 		JOIN users u ON u.id=gm.user_id AND COALESCE(u.status,'active')='active'
 		WHERE g.id=$2::uuid`, userID, groupID,
 	).Scan(&result.BusinessGroupID, &result.Name, &result.Avatar, &status, &allMuted, &result.Role, &result.MutedUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return result, ErrIMTargetNotFound
+		return r.resolveAbsentGroupMember(ctx, groupID)
 	}
 	if err != nil {
 		return result, err
@@ -91,6 +92,28 @@ func (r *IMAccessRepo) ResolveGroup(ctx context.Context, userID, groupID string)
 		result.DenyReason = "group_muted"
 	default:
 		result.CanChat = true
+	}
+	return result, nil
+}
+
+// resolveAbsentGroupMember 群还在、但调用者已不是在群成员。退群会删掉成员行，
+// 不能再报「目标不存在」，否则客户端只能当成网络失败。
+func (r *IMAccessRepo) resolveAbsentGroupMember(ctx context.Context, groupID string) (models.IMGroupTarget, error) {
+	var result models.IMGroupTarget
+	var status string
+	err := r.DB.QueryRow(ctx, `
+		SELECT id::text, name, COALESCE(avatar,''), COALESCE(status,'active')
+		FROM groups WHERE id=$1::uuid`, groupID).Scan(&result.BusinessGroupID, &result.Name, &result.Avatar, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return models.IMGroupTarget{}, ErrIMTargetNotFound
+	}
+	if err != nil {
+		return models.IMGroupTarget{}, err
+	}
+	if status != "active" {
+		result.DenyReason = "group_inactive"
+	} else {
+		result.DenyReason = "not_member"
 	}
 	return result, nil
 }

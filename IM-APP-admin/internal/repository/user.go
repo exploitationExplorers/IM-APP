@@ -38,8 +38,8 @@ func scanUser(row pgx.Row) (models.AppUser, error) {
 }
 
 // ListUsers 用户列表（关键字 + 状态筛选；手机号走独立 SearchByPhone 权限）
-func (r *DataRepo) ListUsers(ctx context.Context, keyword, status string, limit, offset int) ([]models.AppUser, int64, error) {
-	where, args := userWhere(keyword, status)
+func (r *DataRepo) ListUsers(ctx context.Context, keyword, searchType, status string, limit, offset int) ([]models.AppUser, int64, error) {
+	where, args := userWhere(keyword, searchType, status)
 	var total int64
 	if err := r.DB.QueryRow(ctx, "SELECT COUNT(*) FROM users u WHERE 1=1"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -88,14 +88,26 @@ func (r *DataRepo) SearchByPhone(ctx context.Context, phone string, limit, offse
 	return out, total, nil
 }
 
-func userWhere(keyword, status string) (string, []any) {
+func userWhere(keyword, searchType, status string) (string, []any) {
 	w := ""
 	args := make([]any, 0)
 	if keyword != "" {
 		args = append(args, "%"+keyword+"%")
-		w += " AND (u.nickname ILIKE $" + itoa(len(args)) +
-			" OR u.public_id ILIKE $" + itoa(len(args)) +
-			" OR u.id::text=$" + itoa(len(args)) + ")"
+		n := itoa(len(args))
+		switch searchType {
+		case "publicId":
+			w += " AND u.public_id ILIKE $" + n
+		case "internalId":
+			w += " AND u.id::text ILIKE $" + n
+		case "nickname":
+			// 聊天列表标题可能是账号昵称，也可能是对方设置的好友备注。
+			w += " AND (u.nickname ILIKE $" + n +
+				" OR EXISTS (SELECT 1 FROM friendships f WHERE f.friend_id=u.id AND f.remark ILIKE $" + n + "))"
+		default:
+			w += " AND (u.nickname ILIKE $" + n +
+				" OR u.public_id ILIKE $" + n +
+				" OR u.id::text ILIKE $" + n + ")"
+		}
 	}
 	if status != "" {
 		args = append(args, status)

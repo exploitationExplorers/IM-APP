@@ -35,7 +35,7 @@ func (r *IMSessionRepo) WithMobileSession(ctx context.Context, userID, sessionID
 	if sessionID == "" {
 		return ErrMobileSessionInactive
 	}
-	if err := r.withAccountLock(ctx, userID, func(tx pgx.Tx) error {
+	if err := r.WithAccountLock(ctx, userID, func(tx pgx.Tx) error {
 		existing, _, err := readMobileOwner(ctx, tx, userID, sessionID, platform)
 		if err != nil || existing != 0 {
 			return err
@@ -50,7 +50,7 @@ func (r *IMSessionRepo) WithMobileSession(ctx context.Context, userID, sessionID
 	}); err != nil {
 		return err
 	}
-	return r.withAccountLock(ctx, userID, func(tx pgx.Tx) error {
+	return r.WithAccountLock(ctx, userID, func(tx pgx.Tx) error {
 		_, epoch, err := readMobileOwner(ctx, tx, userID, sessionID, platform)
 		if err != nil {
 			return err
@@ -85,7 +85,7 @@ func readMobileOwner(ctx context.Context, tx pgx.Tx, userID, sessionID string, p
 	return existing, epoch, err
 }
 
-func (r *IMSessionRepo) withAccountLock(ctx context.Context, userID string, work func(pgx.Tx) error) error {
+func (r *IMSessionRepo) WithAccountLock(ctx context.Context, userID string, work func(pgx.Tx) error) error {
 	tx, err := r.DB.Begin(ctx)
 	if err != nil {
 		return err

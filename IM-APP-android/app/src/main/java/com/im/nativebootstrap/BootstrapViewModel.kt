@@ -463,6 +463,13 @@ class BootstrapViewModel(application: Application) : AndroidViewModel(applicatio
         if(groupId.isBlank()||name.isBlank())return
         chatAction{chatController.noteGroupRenamed(groupId,name)}
     }
+    fun noteFriendRemark(userId:String,remark:String) {
+        if(userId.isBlank())return
+        chatAction{chatController.noteFriendRemark(userId,remark)}
+    }
+    fun refreshFriendRemarks() {
+        if(mutableState.value.authenticated)chatAction{chatController.refreshFriendRemarks()}
+    }
     fun openBusinessGroupFromChat(groupId:String) {
         if(groupId.isBlank())return
         closeChat();openBusinessChat(groupId,true,"","")

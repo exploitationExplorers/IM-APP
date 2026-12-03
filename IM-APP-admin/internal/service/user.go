@@ -16,8 +16,8 @@ type DataService struct {
 
 // ===== 用户 =====
 
-func (s *DataService) ListUsers(ctx context.Context, keyword, status string, page, size int) ([]models.AppUser, int64, error) {
-	return s.Repo.ListUsers(ctx, keyword, status, size, (page-1)*size)
+func (s *DataService) ListUsers(ctx context.Context, keyword, searchType, status string, page, size int) ([]models.AppUser, int64, error) {
+	return s.Repo.ListUsers(ctx, keyword, searchType, status, size, (page-1)*size)
 }
 
 func (s *DataService) GetUserDetail(ctx context.Context, id string) (*models.AppUserDetail, error) {

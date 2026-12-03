@@ -41,4 +41,17 @@ class ConversationSearchTest {
         assertFalse(ConversationSearch.matches(text, "", setOf(102, 104)))
         assertTrue(ConversationSearch.matches(ChatMessage("file", "", false, 8, serialized = """{"contentType":105,"fileElem":{"fileName":"纪要.pdf"}}"""), "纪要", emptySet()))
     }
+
+    @Test fun linkAndAudioTabsKeepOnlyThoseMessages() {
+        val link = ChatMessage("link", "看这个 https://example.com/a", false, 3, contentType = 101)
+        val plain = ChatMessage("plain", "没有地址", false, 2, contentType = 101)
+        val voice = ChatMessage("voice", "[语音]", false, 4, contentType = 103)
+        val song = ChatMessage("song", "", false, 5, contentType = 105, serialized = """{"contentType":105,"fileElem":{"fileName":"夜曲.mp3"}}""")
+        val pdf = ChatMessage("pdf", "", false, 6, contentType = 105, serialized = """{"contentType":105,"fileElem":{"fileName":"纪要.pdf"}}""")
+        assertTrue(ConversationSearch.isLink(link))
+        assertFalse(ConversationSearch.isLink(plain))
+        assertTrue(ConversationSearch.isAudio(voice))
+        assertTrue(ConversationSearch.isAudio(song))
+        assertFalse(ConversationSearch.isAudio(pdf))
+    }
 }

@@ -116,6 +116,9 @@ export namespace AdminUsers {
 
 const USERS_BASE = "/admin/v1/users";
 
+export const resetAdminUserPassword = (body: { userId: string; newPassword: string; reason: string }) =>
+  http.post<{ ok: boolean; imLoggedOut: boolean }>(`${USERS_BASE}/password/reset`, body, { loading: false, cancel: false });
+
 export const getAdminUsersApi = (params?: AdminUsers.ReqUsersParams) => {
   return http.get<AdminPage<AdminUsers.UserItem>>(USERS_BASE, params, { loading: false });
 };

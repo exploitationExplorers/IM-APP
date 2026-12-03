@@ -41,7 +41,7 @@ func (h *DataHandler) ListUsers(c *gin.Context) {
 		return
 	}
 
-	list, total, err := h.Data.ListUsers(c.Request.Context(), keyword, status, page, size)
+	list, total, err := h.Data.ListUsers(c.Request.Context(), keyword, searchType, status, page, size)
 	if err != nil {
 		response.FailErr(c, 500, "查询失败", err)
 		return

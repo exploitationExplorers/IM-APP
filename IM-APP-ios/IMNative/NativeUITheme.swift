@@ -13,7 +13,6 @@ enum NativeUITheme {
     static let field = adaptive(0xf3f4f7, 0x252933)
     static let line = adaptive(0xf0f1f4, 0x2e3240)
     static let groupSurface = adaptive(0xf3f4f7, 0x171a22)
-    static let sampleNotice = "本地样例 · 不联网 · 不送达"
     static let uiRevision = "20261117-ui8"
 
     /// Vue 的 rpx 按实际窗口逻辑宽度换算，px 保持逻辑尺寸。

@@ -77,3 +77,30 @@ func (r *OpsRepo) WithdrawOfficialAnnouncement(ctx context.Context, id int64, au
 	}
 	return true, tx.Commit(ctx)
 }
+
+const officialAnnouncementsPinnedKey = "official-announcements.pinned"
+
+func (r *OpsRepo) OfficialAnnouncementsPinned(ctx context.Context) (bool, error) {
+	var pinned bool
+	err := r.DB.QueryRow(ctx, `SELECT COALESCE((SELECT value = 'true' FROM app_configs WHERE key = $1), false)`, officialAnnouncementsPinnedKey).Scan(&pinned)
+	return pinned, err
+}
+
+func (r *OpsRepo) SetOfficialAnnouncementsPinned(ctx context.Context, pinned bool, audit middleware.AuditLog) error {
+	tx, err := r.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	value := strconv.FormatBool(pinned)
+	if _, err := tx.Exec(ctx, `INSERT INTO app_configs (key, value) VALUES ($1, $2)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()`, officialAnnouncementsPinnedKey, value); err != nil {
+		return err
+	}
+	audit.ResourceID = officialAnnouncementsPinnedKey
+	audit.After = `{"pinned":` + value + `}`
+	if err := insertAudit(ctx, tx, &audit); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}

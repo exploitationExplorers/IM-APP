@@ -30,6 +30,13 @@ class ConversationListTimeTest {
         assertEquals("2025年11月16日", ConversationListTime.label(at(2025, 11, 16, 8, 0), now, zone))
     }
 
+    @Test fun searchResultsUsePeriodClockForToday() {
+        assertEquals("晚上8:04", ConversationListTime.searchLabel(at(2026, 11, 27, 20, 4), now, zone))
+        assertEquals("下午4:40", ConversationListTime.searchLabel(at(2026, 11, 27, 16, 40), now, zone))
+        assertEquals("凌晨12:10", ConversationListTime.searchLabel(at(2026, 11, 27, 0, 10), now, zone))
+        assertEquals("昨天 17:31", ConversationListTime.searchLabel(at(2026, 11, 26, 17, 31), now, zone))
+    }
+
     @Test fun secondsTimestampsAndEmptyValues() {
         assertEquals("", ConversationListTime.label(0, now, zone))
         assertEquals("20:51", ConversationListTime.label(at(2026, 11, 27, 20, 51) / 1000, now, zone))

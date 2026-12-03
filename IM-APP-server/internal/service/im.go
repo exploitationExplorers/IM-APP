@@ -107,6 +107,7 @@ type imTokenKeyLock struct {
 
 type mobileIMSessions interface {
 	WithMobileSession(ctx context.Context, userID, sessionID string, platform int, takeover func() error, issue func(epoch string) error) error
+	WithAccountLock(ctx context.Context, userID string, work func(pgx.Tx) error) error
 }
 
 type IMService struct {
@@ -154,6 +155,10 @@ func (s *IMService) ResolveGroup(ctx context.Context, userID, groupID string) (m
 	}
 	group.BusinessGroupID = publicID
 	group.IMGroupID = imGroupID
+	// 已退群或群已解散时不能补建 OpenIM 成员，否则会把人重新拉回去。
+	if group.DenyReason == "not_member" || group.DenyReason == "group_inactive" {
+		return group, nil
+	}
 	if err := s.ensureOpenIMGroup(ctx, userID, internalID, imGroupID); err != nil {
 		return models.IMGroupTarget{}, err
 	}
@@ -233,7 +238,7 @@ func (s *IMService) recentMessages(ctx context.Context, callerUserID string, ite
 				continue
 			}
 			target, resolveErr := s.Access.ResolveGroup(ctx, callerUserID, groupID)
-			if resolveErr != nil || (previewOnly && target.DenyReason == "group_inactive") {
+			if resolveErr != nil || target.DenyReason == "not_member" || (previewOnly && target.DenyReason == "group_inactive") {
 				continue
 			}
 			if previewOnly {
@@ -343,7 +348,7 @@ func recentGroupPreviewMessages(item im.SeqRange, rawMessages []json.RawMessage,
 	return messages
 }
 
-func (s *IMService) Token(ctx context.Context, userID string, platformID int, sessionID string) (IMToken, error) {
+func (s *IMService) Token(ctx context.Context, userID string, platformID int, sessionID, credentialVersion string) (IMToken, error) {
 	if s.Client == nil || !s.Client.Available() || s.Config.PublicAPIURL == "" || s.Config.PublicWSURL == "" {
 		return IMToken{}, ErrIMUnavailable
 	}
@@ -363,6 +368,9 @@ func (s *IMService) Token(ctx context.Context, userID string, platformID int, se
 	}
 
 	cacheKey := fmt.Sprintf("%s%s:%s:%d", imTokenCachePrefix, s.tokenCacheNamespace(), openIMUserID, platformID)
+	if credentialVersion != "" {
+		cacheKey += ":" + credentialVersion
+	}
 	issue := func() (IMToken, error) {
 		if err := s.Client.EnsureUser(ctx, im.User{
 			UserID: openIMUserID, Nickname: user.Nickname, FaceURL: user.Avatar,
@@ -378,11 +386,28 @@ func (s *IMService) Token(ctx context.Context, userID string, platformID int, se
 			ExpireSec: token.ExpireSec, APIAddr: s.Config.PublicAPIURL, WSAddr: s.Config.PublicWSURL,
 		}, nil
 	}
-	if !s.Config.MobileSeatEnabledFor(user.ID) || (platformID != 1 && platformID != 2) {
-		return s.getOrIssueToken(ctx, cacheKey, issue)
-	}
 	if s.MobileSessions == nil {
 		return IMToken{}, ErrIMUnavailable
+	}
+	if !s.Config.MobileSeatEnabledFor(user.ID) || (platformID != 1 && platformID != 2) {
+		var result IMToken
+		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		err := s.MobileSessions.WithAccountLock(ctx, userID, func(tx pgx.Tx) error {
+			var active bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=$1::uuid
+				AND status='active' AND canceled_at IS NULL AND COALESCE(credential_version::text,'')=$2)`,
+				userID, credentialVersion).Scan(&active); err != nil {
+				return err
+			}
+			if !active {
+				return ErrIMAccountInactive
+			}
+			var issueErr error
+			result, issueErr = s.getOrIssueToken(ctx, cacheKey, issue)
+			return issueErr
+		})
+		return result, err
 	}
 	if sessionID == "" {
 		return IMToken{}, repository.ErrMobileSessionInactive
@@ -943,7 +968,7 @@ func (s *IMService) RecallMessage(ctx context.Context, userID string, req models
 			return result, err
 		}
 		group, err := s.Access.ResolveGroup(ctx, userID, internalID)
-		if errors.Is(err, repository.ErrIMTargetNotFound) || group.DenyReason == "group_inactive" {
+		if errors.Is(err, repository.ErrIMTargetNotFound) || group.DenyReason == "group_inactive" || group.DenyReason == "not_member" {
 			return result, ErrIMRecallForbidden
 		}
 		if err != nil {

@@ -4,6 +4,8 @@ import com.google.gson.JsonParser
 import com.google.gson.Gson
 import com.im.nativebootstrap.chat.ForwardSnapshots
 import com.im.nativebootstrap.chat.businessUserId
+import com.im.nativebootstrap.chat.conversationListMatches
+import com.im.nativebootstrap.chat.friendDisplayTitle
 import com.im.nativebootstrap.media.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -208,6 +210,14 @@ class MediaCompatibilityTest {
     @Test fun businessUserIdsRoundTripWithoutAcceptingArbitraryPeerNames() {
         assertEquals("12345678-1234-1234-1234-123456789abc",businessUserId("12345678123412341234123456789abc"))
         assertEquals("",businessUserId("../../user"))
+    }
+    @Test fun friendRemarkReplacesNicknameWhileSearchStillFindsBoth() {
+        assertEquals("技术",friendDisplayTitle("技术","用户7728"))
+        assertEquals("用户7728",friendDisplayTitle("  ","用户7728"))
+        assertTrue(conversationListMatches("技术","技术","用户7728","[撤回]"))
+        assertTrue(conversationListMatches("7728","技术","用户7728","[撤回]"))
+        assertTrue(conversationListMatches("撤回","技术","用户7728","[撤回]"))
+        assertFalse(conversationListMatches("钱包充值","技术","用户7728","[撤回]"))
     }
     @Test fun oldFavoriteMediaSnapshotsRenderWithoutExposingRawJson() {
         val voice=FavoriteContents.parse("voice","""{"path":"https://cdn.invalid/a.m4a","duration":7}""")

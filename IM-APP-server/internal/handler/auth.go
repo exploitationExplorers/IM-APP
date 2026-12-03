@@ -22,6 +22,7 @@ import (
 	"im-app-server/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -335,7 +336,7 @@ func (h *AuthHandler) RefreshToken(c *gin.Context) {
 		response.Unauthorized(c, "登录已失效，请重新登录")
 		return
 	}
-	access, err := h.issueAccessToken(user.ID, sessionID)
+	access, err := h.issueAccessToken(user.ID, sessionID, user.CredentialVersion)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, "签发令牌失败")
 		return
@@ -421,7 +422,6 @@ func (h *AuthHandler) ResetPassword(c *gin.Context) {
 
 // respondAuth 签发绑定到业务会话的凭证，手机席位在 IM 登录时认领。
 func (h *AuthHandler) respondAuth(c *gin.Context, user models.User, deviceID string) {
-	user.PasswordHash = ""
 	refresh, err := randomRefreshToken()
 	if err != nil {
 		log.Printf("gen refresh token failed: %v", err)
@@ -439,11 +439,21 @@ func (h *AuthHandler) respondAuth(c *gin.Context, user models.User, deviceID str
 		platform = infra.ParsePlatform(userAgent)
 	}
 	var sessionID string
+	// Lock the matching credential row until the session exists. A login that
+	// checked the old password cannot create a session after an admin reset.
 	err = h.DB.QueryRow(c.Request.Context(), `
+		WITH account AS (
+			SELECT id FROM users WHERE id=$1::uuid AND status='active' AND canceled_at IS NULL
+			AND COALESCE(password_hash,'')=$8 AND COALESCE(credential_version::text,'')=$9 FOR SHARE
+		)
 		INSERT INTO auth_sessions(user_id, device_id, refresh_token_hash, ip, user_agent, expires_at, platform)
-		VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id::text`,
-		user.ID, deviceID, hashHex(refresh), c.ClientIP(), userAgent, time.Now().Add(refreshTokenTTL), platform,
+		SELECT id,$2,$3,$4,$5,$6,$7 FROM account RETURNING id::text`,
+		user.ID, deviceID, hashHex(refresh), c.ClientIP(), userAgent, time.Now().Add(refreshTokenTTL), platform, user.PasswordHash, user.CredentialVersion,
 	).Scan(&sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		response.Unauthorized(c, "账号凭证已更新，请重新登录")
+		return
+	}
 	if err != nil {
 		log.Printf("create auth session failed: %v", err)
 		response.Fail(c, http.StatusInternalServerError, "签发令牌失败")
@@ -452,11 +462,12 @@ func (h *AuthHandler) respondAuth(c *gin.Context, user models.User, deviceID str
 	if !mobileSeat && infra.IsMobilePlatform(platform) {
 		if _, err := h.DB.Exec(c.Request.Context(), `UPDATE auth_sessions SET revoked_at=now()
 			WHERE user_id=$1::uuid AND id<>$2::uuid AND platform IN ('ios','android')
-			AND revoked_at IS NULL AND expires_at > now()`, user.ID, sessionID); err != nil {
+			AND revoked_at IS NULL AND expires_at > now()
+			AND created_at <= (SELECT created_at FROM auth_sessions WHERE id=$2::uuid AND revoked_at IS NULL)`, user.ID, sessionID); err != nil {
 			log.Printf("revoke old mobile sessions failed: %v", err)
 		}
 	}
-	access, err := h.issueAccessToken(user.ID, sessionID)
+	access, err := h.issueAccessToken(user.ID, sessionID, user.CredentialVersion)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, "签发令牌失败")
 		return
@@ -471,11 +482,11 @@ func (h *AuthHandler) respondAuth(c *gin.Context, user models.User, deviceID str
 	})
 }
 
-func (h *AuthHandler) issueAccessToken(userID, sessionID string) (string, error) {
+func (h *AuthHandler) issueAccessToken(userID, sessionID, version string) (string, error) {
 	if !h.Cfg.OpenIM.MobileSeatEnabledFor(userID) {
 		sessionID = ""
 	}
-	return middleware.IssueSessionToken(h.Cfg.JWTSecret, userID, sessionID, accessTokenTTL)
+	return middleware.IssueCredentialToken(h.Cfg.JWTSecret, userID, sessionID, version, accessTokenTTL)
 }
 
 // smsRateAllow 多维度验证码发送节流。
@@ -536,10 +547,10 @@ func (h *AuthHandler) findUserByE164(ctx context.Context, e164 string) (models.U
 	var u models.User
 	err := h.DB.QueryRow(ctx, `
 		SELECT id::text, phone, country_code, COALESCE(public_id,''), password_hash,
-		nickname, avatar, bio, COALESCE(status,'active'), created_at, COALESCE(password_set, false)
-		FROM users WHERE phone_e164=$1 AND status='active'`, e164,
+		nickname, avatar, bio, COALESCE(status,'active'), created_at, COALESCE(password_set, false),
+		COALESCE(credential_version::text,'') FROM users WHERE phone_e164=$1 AND status='active'`, e164,
 	).Scan(&u.ID, &u.Phone, &u.CountryCode, &u.PublicID, &u.PasswordHash,
-		&u.Nickname, &u.Avatar, &u.Bio, &u.Status, &u.CreatedAt, &u.PasswordSet)
+		&u.Nickname, &u.Avatar, &u.Bio, &u.Status, &u.CreatedAt, &u.PasswordSet, &u.CredentialVersion)
 	return u, err
 }
 
@@ -547,10 +558,10 @@ func (h *AuthHandler) findUserByID(ctx context.Context, id string) (models.User,
 	var u models.User
 	err := h.DB.QueryRow(ctx, `
 		SELECT id::text, phone, country_code, COALESCE(public_id,''), password_hash,
-		nickname, avatar, bio, COALESCE(status,'active'), created_at, COALESCE(password_set, false)
-		FROM users WHERE id=$1 AND status='active'`, id,
+		nickname, avatar, bio, COALESCE(status,'active'), created_at, COALESCE(password_set, false),
+		COALESCE(credential_version::text,'') FROM users WHERE id=$1 AND status='active'`, id,
 	).Scan(&u.ID, &u.Phone, &u.CountryCode, &u.PublicID, &u.PasswordHash,
-		&u.Nickname, &u.Avatar, &u.Bio, &u.Status, &u.CreatedAt, &u.PasswordSet)
+		&u.Nickname, &u.Avatar, &u.Bio, &u.Status, &u.CreatedAt, &u.PasswordSet, &u.CredentialVersion)
 	return u, err
 }
 
@@ -624,7 +635,6 @@ func (h *AuthHandler) insertRegisteredUser(ctx context.Context, local, cc, e164,
 	if err := tx.Commit(ctx); err != nil {
 		return models.User{}, err
 	}
-	u.PasswordHash = ""
 	return u, nil
 }
 

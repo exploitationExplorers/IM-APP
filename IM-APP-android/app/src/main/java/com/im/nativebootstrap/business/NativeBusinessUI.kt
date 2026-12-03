@@ -415,7 +415,7 @@ internal fun <T> orderByRecentConversations(items:List<T>,chatOrder:List<String>
                 }
                 "friend-remark" -> {
                     var value by remember(r,d){mutableStateOf(d.text("remark"))};Input("备注名",value,{value=it})
-                    Action("保存",!state.loading){controller.mutate("PATCH","/contacts/${encoded(r.id)}",obj("remark" to value),true)}
+                    Action("保存",!state.loading){controller.mutate("PATCH","/contacts/${encoded(r.id)}",obj("remark" to value),true){ model.noteFriendRemark(r.id,value) }}
                 }
                 "tags","tag-members","friend-tags" -> {
                     if(r.page=="tags") {

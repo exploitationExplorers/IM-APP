@@ -30,7 +30,8 @@
           "name": "查询公告与未读数",
           "request": {
             "method": "GET",
-            "url": "{{baseUrl}}/official-announcements?limit=20"
+            "url": "{{baseUrl}}/official-announcements?limit=20",
+            "description": "响应 data.pinned 表示官方公告入口是否在聊天列表置顶。"
           }
         },
         {

@@ -12,13 +12,15 @@ import (
 func TestOfficialAnnouncementsKeepReadProgressPerAccount(t *testing.T) {
 	pool := friendTestPool(t) // This fixture supplies two active accounts in an isolated schema.
 	ctx := context.Background()
-	migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", "074_official_announcements.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if _, err := pool.Exec(ctx, string(migration)); err != nil {
+	for _, name := range []string{"059_app_configs_table.sql", "074_official_announcements.sql"} {
+		migration, err := os.ReadFile(filepath.Join("..", "..", "migrations", name))
+		if err != nil {
 			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := pool.Exec(ctx, string(migration)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	repo := repository.OfficialAnnouncementsRepo{DB: pool}
@@ -46,13 +48,19 @@ func TestOfficialAnnouncementsKeepReadProgressPerAccount(t *testing.T) {
 			t.Fatalf("mark read %d: got %v, %v, want %v", id, result, err, want)
 		}
 	}
-	if page := list(friendCaller, 0, 1); page.Items == nil || len(page.Items) != 0 || page.Unread != 0 {
+	if page := list(friendCaller, 0, 1); page.Items == nil || len(page.Items) != 0 || page.Unread != 0 || page.Pinned {
 		t.Fatalf("empty channel: %+v", page)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO app_configs (key, value) VALUES ('official-announcements.pinned', 'true')`); err != nil {
+		t.Fatal(err)
+	}
+	if page := list(friendTarget, 0, 1); !page.Pinned {
+		t.Fatalf("channel pin not returned without announcements: %+v", page)
 	}
 	first := publish("维护通知")
 	second := publish("升级通知")
 	page := list(friendCaller, 0, 1)
-	if len(page.Items) != 1 || page.Items[0].ID != second || page.NextBeforeID != second || page.Unread != 2 {
+	if len(page.Items) != 1 || page.Items[0].ID != second || page.NextBeforeID != second || page.Unread != 2 || !page.Pinned {
 		t.Fatalf("first page: %+v", page)
 	}
 	page = list(friendCaller, page.NextBeforeID, 1)
@@ -69,8 +77,11 @@ func TestOfficialAnnouncementsKeepReadProgressPerAccount(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE official_announcements SET withdrawn_at = now() WHERE id = $1`, third); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE app_configs SET value = 'false' WHERE key = 'official-announcements.pinned'`); err != nil {
+		t.Fatal(err)
+	}
 	page = list(friendCaller, 0, 3)
-	if page.Unread != 0 || len(page.Items) != 2 || page.Items[0].ID != second {
+	if page.Pinned || page.Unread != 0 || len(page.Items) != 2 || page.Items[0].ID != second {
 		t.Fatalf("withdrawn announcement visible: %+v", page)
 	}
 }

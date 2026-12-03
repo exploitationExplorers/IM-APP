@@ -136,7 +136,7 @@ fun UniParityApp(model: BootstrapViewModel = viewModel()) {
         login && authRoute != null -> NativeAuthPage(authRoute!!,model,endpoint,{authRoute=null},{legal=it})
         login -> UniLogin(state, endpoint, model, onDebug = { debugOpen = true }, onLegal = { legal = it }, onAuth = { authRoute=it }, toast = toast)
         officialAnnouncementsOpen -> OfficialAnnouncementsScreen(model, state.chat.sessionTag) { officialAnnouncementsOpen = false }
-        globalSearch -> NativeGlobalChatSearch({globalSearch=false},model::searchAllMessages){hit->globalSearch=false;model.openSearchHit(hit)}
+        globalSearch -> NativeGlobalChatSearch({globalSearch=false},model::searchAllMessages,{hit->globalSearch=false;model.openSearchHit(hit)},state.chat.friendRemarks)
         chatPicker != null && state.chat.active != null -> {
             val mode=chatPicker!!
             NativeChatPicker(mode,state.chat.active!!.title,{chatPicker=null},
@@ -415,6 +415,7 @@ private fun ConversationList(state: BootstrapState, model: BootstrapViewModel, s
     }
     LifecycleResumeEffect(announcementSession) {
         refreshOfficialSummary()
+        model.refreshFriendRemarks()
         onPauseOrDispose { summaryRequest?.cancel() }
     }
     var query by remember { mutableStateOf("") }
@@ -422,8 +423,27 @@ private fun ConversationList(state: BootstrapState, model: BootstrapViewModel, s
     var filters by remember{mutableStateOf(false)}
     var swipe by remember{mutableStateOf<String?>(null)}
     var hits by remember{mutableStateOf(emptyList<ChatGlobalHit>())};var searchPage by remember{mutableIntStateOf(0)};var searchEnd by remember{mutableStateOf(false)};var searching by remember{mutableStateOf(false)};var searchError by remember{mutableStateOf("")};var searchVersion by remember{mutableIntStateOf(0)}
-    val visibleRows=remember(state.chat.conversations,filterUnread,query) {
-        if(!filterUnread&&query.isBlank())state.chat.conversations else state.chat.conversations.filter {(!filterUnread||it.unread>0)&&(query.isBlank()||it.title.contains(query,true)||it.preview.contains(query,true))}
+    val remarks=state.chat.friendRemarks
+    val visibleRows=remember(state.chat.conversations,filterUnread,query,remarks) {
+        if(!filterUnread&&query.isBlank())state.chat.conversations else state.chat.conversations.filter {(!filterUnread||it.unread>0)&&it.matchesListSearch(query,remarks)}
+    }
+    val summary = officialSummary
+    val latest = summary?.items?.firstOrNull()
+    val showOfficial = summary != null && (!filterUnread || summary.unread > 0) &&
+        (query.isBlank() || OFFICIAL_CHANNEL.contains(query, true) || latest?.title?.contains(query, true) == true)
+    val rows = remember(visibleRows, summary, showOfficial) {
+        if (!showOfficial) visibleRows else {
+            val published = latest?.timestamp()
+            val index = if (summary?.pinned == true) 0 else visibleRows.indexOfFirst { row ->
+                val time = if (row.time < 10_000_000_000L) row.time * 1000 else row.time
+                !row.pinned && published != null && time < published
+            }.takeIf { it >= 0 } ?: visibleRows.size
+            buildList<ChatConversation?> {
+                addAll(visibleRows.subList(0, index))
+                add(null)
+                addAll(visibleRows.subList(index, visibleRows.size))
+            }
+        }
     }
     val loadingEmpty=!state.sample&&state.chat.conversations.isEmpty()&&state.chat.error==null&&
         (state.chat.conversationsLoading||state.chat.sync==SyncStatus.RUNNING)
@@ -438,7 +458,7 @@ private fun ConversationList(state: BootstrapState, model: BootstrapViewModel, s
     LaunchedEffect(query){searchVersion++;searching=false;hits=emptyList();searchPage=0;searchEnd=false;if(query.isNotBlank()&&!state.sample){kotlinx.coroutines.delay(300);searchMore(true)}}
     var selected by remember{mutableStateOf<ChatConversation?>(null)}
     val result:(Result<Unit>)->Unit={it.fold({},{error->toast(error.message?:"操作未完成")})}
-    selected?.let{item->AlertDialog(onDismissRequest={selected=null},title={Text(item.title)},text={Column {
+    selected?.let{item->AlertDialog(onDismissRequest={selected=null},title={Text(item.shownTitle(remarks))},text={Column {
         TextButton(onClick={selected=null;model.updateConversation(item,pinned=!item.pinned,done=result)}){Text(if(item.pinned)"取消置顶" else "置顶")}
         TextButton(onClick={selected=null;model.updateConversation(item,muted=!item.muted,done=result)}){Text(if(item.muted)"取消免打扰" else "消息免打扰")}
         TextButton(onClick={selected=null;model.markConversationRead(item,result)}){Text("标为已读")}
@@ -456,19 +476,17 @@ private fun ConversationList(state: BootstrapState, model: BootstrapViewModel, s
         }
         if(!state.sample) {
             NativePullRefresh(state.chat.conversationsLoading, { model.loadConversations(true); refreshOfficialSummary() }, Modifier.weight(1f)) { LazyColumn(Modifier.fillMaxSize()) {
-                val summary = officialSummary
-                val latest = summary?.items?.firstOrNull()
-                if (summary != null && (!filterUnread || summary.unread > 0) &&
-                    (query.isBlank() || OFFICIAL_CHANNEL.contains(query, true) || latest?.title?.contains(query, true) == true)) {
-                    item(key = "official-announcements") { OfficialAnnouncementRow(latest, summary.unread, s, openOfficialAnnouncements) }
-                }
-                items(visibleRows,key={ it.target.conversationId }) { item ->
+                items(rows, key = { it?.target?.conversationId ?: "official-announcements" }) { item ->
+                    if (item == null) {
+                        OfficialAnnouncementRow(latest, summary?.unread ?: 0, s, openOfficialAnnouncements)
+                        return@items
+                    }
                     NativeConversationSwipe(swipe==item.target.conversationId,{swipe=item.target.conversationId},{swipe=null},item.pinned,s.dp(140),{model.updateConversation(item,pinned=!item.pinned,done=result)},{model.hideConversation(item,result)}) {
                     Row(Modifier.fillMaxWidth().background(if(item.pinned)C.field else C.card).combinedClickable(onClick={if(swipe!=null)swipe=null else model.openRealChat(item)},onLongClick={selected=item}).padding(horizontal=s.dp(40),vertical=s.dp(24)),verticalAlignment=Alignment.CenterVertically) {
                         SharedAvatar(item.avatar,Modifier.size(s.dp(96)).clip(CircleShape),item.target.sessionType==3)
                         Column(Modifier.weight(1f).padding(start=s.dp(24))) {
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                                Text(item.title,Modifier.weight(1f),fontSize=s.text(32),fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis,color=Ink)
+                                Text(item.shownTitle(remarks),Modifier.weight(1f),fontSize=s.text(32),fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis,color=Ink)
                                 val timeLabel=remember(item.time) { com.im.nativebootstrap.chat.ConversationListTime.label(item.time) }
                                 if(timeLabel.isNotEmpty())Text(timeLabel,fontSize=s.text(22),color=C.faint)
                             }
@@ -487,7 +505,7 @@ private fun ConversationList(state: BootstrapState, model: BootstrapViewModel, s
                 if(query.isNotBlank()) {
                     items(searchGroups,key={"search:"+it.first().conversation.target.conversationId}){matches->
                         val hit=matches.first()
-                        Row(Modifier.fillMaxWidth().clickable{model.openSearchHit(hit)}.padding(horizontal=s.dp(40),vertical=s.dp(20)),verticalAlignment=Alignment.CenterVertically){SharedAvatar(hit.conversation.avatar,Modifier.size(s.dp(96)),hit.conversation.target.sessionType==3);Column(Modifier.weight(1f).padding(start=s.dp(24))){Text(hit.conversation.title,fontSize=s.text(32),color=Ink);Text("${matches.size} 条相关聊天记录",fontSize=s.text(24),color=Hint);Text(hit.message.text,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=s.text(26),color=Hint)}}
+                        Row(Modifier.fillMaxWidth().clickable{model.openSearchHit(hit)}.padding(horizontal=s.dp(40),vertical=s.dp(20)),verticalAlignment=Alignment.CenterVertically){SharedAvatar(hit.conversation.avatar,Modifier.size(s.dp(96)),hit.conversation.target.sessionType==3);Column(Modifier.weight(1f).padding(start=s.dp(24))){Text(hit.conversation.shownTitle(remarks),fontSize=s.text(32),color=Ink);Text("${matches.size} 条相关聊天记录",fontSize=s.text(24),color=Hint);Text(hit.message.text,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=s.text(26),color=Hint)}}
                     }
                     item{Text(if(searching)"搜索中…" else if(searchError.isNotBlank())searchError+" · 重试" else if(searchEnd)"没有更多了" else "点击查找更早的聊天记录",Modifier.fillMaxWidth().clickable(enabled=!searching){searchMore()}.padding(s.dp(28)).wrapContentWidth(),fontSize=s.text(24),color=Hint)}
                 }

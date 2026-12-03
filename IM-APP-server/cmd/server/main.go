@@ -115,7 +115,7 @@ func main() {
 
 	var hub *ws.Hub
 	if cfg.LegacyChatEnabled {
-		hub = ws.NewHub(cfg.JWTSecret)
+		hub = ws.NewHub(cfg.JWTSecret, (&repository.UserRepo{DB: pool}).ActiveCredential)
 	}
 
 	redisClient, err := infra.NewRedis(cfg.RedisURL)
@@ -307,7 +307,7 @@ func main() {
 				if err != nil {
 					return false, err
 				}
-				if membership.DenyReason == "group_inactive" {
+				if membership.DenyReason == "group_inactive" || membership.DenyReason == "not_member" {
 					return false, nil
 				}
 				// A member forbidden to send is still allowed to receive messages.
@@ -353,7 +353,7 @@ func main() {
 	openIMWebhookH.AccountActive = userRepo.Active
 	forwardH := &handler.ForwardHandler{Svc: forwardSvc}
 	adminForwardH := &handler.AdminForwardHandler{Forward: forwardSvc}
-	adminUserH := &handler.AdminUserHandler{Restrictions: &repository.RestrictionRepo{DB: pool}, Client: imClient}
+	adminUserH := &handler.AdminUserHandler{Restrictions: &repository.RestrictionRepo{DB: pool}, Client: imClient, Sessions: imSessions, LegacyHub: hub}
 	adminMessageH := &handler.AdminMessageHandler{Client: imClient, DB: pool, IMAccess: imAccessRepo}
 	favH := &handler.FavoriteHandler{Svc: favSvc}
 	stickerH := &handler.StickerHandler{Svc: stickerSvc}
@@ -440,6 +440,7 @@ func main() {
 		internalAdmin.POST("/users/:id/restriction", adminUserH.SetRestriction)
 		internalAdmin.POST("/users/:id/status", adminUserH.SetUserStatus)
 		internalAdmin.POST("/users/:id/sessions/revoke", adminUserH.RevokeSessions)
+		internalAdmin.POST("/users/password/reset", adminUserH.ResetPassword)
 		internalAdmin.POST("/users/:id/reset-profile", adminUserH.ResetProfile)
 		internalAdmin.POST("/messages/:id/recall", adminMessageH.RecallMessage)
 		internalAdmin.POST("/app-releases/uploads", appReleaseH.CreateUpload)
@@ -483,7 +484,7 @@ func main() {
 			delivery.POST("/ack", mobileDelivery.Acknowledge)
 		}
 		auth := api.Group("")
-		auth.Use(apiAuth, middleware.ActiveAccount(userRepo.Active), middleware.TouchLastSeen(userRepo.TouchLastSeen), middleware.NoStore())
+		auth.Use(apiAuth, middleware.ActiveCredential(userRepo.ActiveCredential), middleware.TouchLastSeen(userRepo.TouchLastSeen), middleware.NoStore())
 		if mediaProtection != nil {
 			auth.Use(middleware.ProtectMedia(mediaProtection))
 		}

@@ -72,6 +72,7 @@ if [[ "$BUNDLE_ID" != "$PROFILE_BUNDLE_ID" ]]; then
   exit 1
 fi
 
+cp "$PROFILE" "$APP_PATH/embedded.mobileprovision"
 /usr/bin/codesign --force \
   --sign "$SIGNING_IDENTITY" \
   --entitlements "$WORK_DIR/entitlements.plist" \

@@ -40,7 +40,7 @@ interface AppUser {
 
 interface UserFilters {
   keyword: string;
-  searchType: "internalId" | "publicId" | "phone";
+  searchType: "internalId" | "publicId" | "nickname" | "phone";
   status: "" | AppUserStatus;
 }
 
@@ -413,6 +413,19 @@ async function fetchReports(id: string): Promise<void> {
   }
 }
 
+function keywordPlaceholder(searchType: UserFilters["searchType"]): string {
+  switch (searchType) {
+    case "phone":
+      return "请输入手机号（需管理员权限）";
+    case "publicId":
+      return "请输入聊天号";
+    case "nickname":
+      return "请输入昵称";
+    default:
+      return "请输入内部ID";
+  }
+}
+
 function queryUsers(): void {
   currentPage.value = 1;
   fetchUsers();
@@ -506,7 +519,7 @@ watch(detailVisible, (visible) => {
               <el-input
                 v-model="filters.keyword"
                 clearable
-                :placeholder="filters.searchType === 'phone' ? '请输入手机号（需管理员权限）' : filters.searchType === 'publicId' ? '请输入公开ID' : '请输入内部ID'"
+                :placeholder="keywordPlaceholder(filters.searchType)"
                 :prefix-icon="Search"
                 @keyup.enter="queryUsers"
               />
@@ -516,7 +529,8 @@ watch(detailVisible, (visible) => {
             <el-form-item>
               <el-select v-model="filters.searchType" placeholder="查询方式">
                 <el-option label="内部ID" value="internalId" />
-                <el-option label="公开ID" value="publicId" />
+                <el-option label="聊天号" value="publicId" />
+                <el-option label="昵称" value="nickname" />
                 <el-option label="手机号" value="phone" />
               </el-select>
             </el-form-item>

@@ -4,14 +4,28 @@ import IMCore
 
 @MainActor
 final class NativeSearchController: NativeBusinessListController, UISearchResultsUpdating {
-    private let service: NativeIMService; private let conversation: NativeConversation?; private let initialQuery: String
+    private let service: NativeIMService
+    private let conversation: NativeConversation?
+    private let announcement: NativeOfficialAnnouncementPage?
+    private var startsEditing: Bool
     private let search = UISearchController(searchResultsController: nil); private var types: [Int] = []; private var page = 1
     private var localPosition = 0
     private var hits: [NativeSearchHit] = []; private var task: Task<Void, Never>?; private var operation = UUID()
-    init(service: NativeIMService, conversation: NativeConversation? = nil, initialTypes: [Int] = [], initialQuery: String = "") { self.service = service; self.conversation = conversation; self.types = initialTypes; self.initialQuery = initialQuery; super.init(title: "查找聊天记录", context: service.business) }
+    init(service: NativeIMService, conversation: NativeConversation? = nil, initialTypes: [Int] = [],
+         startsEditing: Bool = false, announcement: NativeOfficialAnnouncementPage? = nil) {
+        self.service = service
+        self.conversation = conversation
+        self.types = initialTypes
+        self.startsEditing = startsEditing
+        self.announcement = announcement
+        super.init(title: conversation == nil ? "搜索聊天" : "查找聊天记录", context: service.business)
+    }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
-        super.viewDidLoad(); search.searchBar.text = initialQuery; search.searchResultsUpdater = self; search.obscuresBackgroundDuringPresentation = false; search.searchBar.placeholder = "搜索聊天记录"
+        super.viewDidLoad()
+        search.searchResultsUpdater = self
+        search.obscuresBackgroundDuringPresentation = false
+        search.searchBar.placeholder = conversation == nil ? "搜索会话或聊天记录" : "搜索聊天记录"
         placeSearchBelowTitle(search)
         let filter = UISegmentedControl(items: ["全部", "图片", "视频", "文件", "语音"])
         filter.selectedSegmentIndex = [[], [102], [104], [105], [103]].firstIndex(of: types) ?? UISegmentedControl.noSegment
@@ -27,27 +41,75 @@ final class NativeSearchController: NativeBusinessListController, UISearchResult
         ])
         tableView.tableHeaderView = header
     }
-    override func reloadContent() { page = 1; load(reset: true) }
-    func updateSearchResults(for searchController: UISearchController) { task?.cancel(); task = Task { do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }; page = 1; load(reset: true) } }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard startsEditing else { return }
+        startsEditing = false
+        search.isActive = true
+        search.searchBar.searchTextField.becomeFirstResponder()
+    }
+    override func reloadContent() { load(reset: true) }
+    func updateSearchResults(for searchController: UISearchController) { load(reset: true, debounce: true) }
     @objc private func filterChanged(_ sender: UISegmentedControl) { types = sender.selectedSegmentIndex == 0 ? [] : [[102], [104], [105], [103]][sender.selectedSegmentIndex - 1]; reloadContent() }
-    private func load(reset: Bool) {
+    private func matchingConversations(_ query: String) -> [NativeBusinessRow] {
+        guard conversation == nil, types.isEmpty, !query.isEmpty else { return [] }
+        var rows = service.conversationsWithForwardPreviews.filter {
+            service.conversationMatchesListSearch($0, keyword: query)
+        }.map { item in
+            let title = service.conversationTitle(item)
+            return NativeBusinessRow(title: title.isEmpty ? "聊天" : title,
+                                     detail: service.conversationPreview(item), avatar: item.avatar,
+                                     avatarStyle: item.type == 3 ? .group : .person, action: { [weak self] in
+                guard let self else { return }
+                guard item.canOpen else { self.showNativeNotice("此类型会话尚未接入。"); return }
+                self.push(NativeConversationViewController(service: self.service, conversation: item))
+            })
+        }
+        let channelTitle = NativeOfficialAnnouncementsViewController.channelTitle
+        if let announcement, channelTitle.localizedCaseInsensitiveContains(query) ||
+            announcement.items.first?.title.localizedCaseInsensitiveContains(query) == true {
+            rows.append(NativeBusinessRow(title: channelTitle, detail: announcement.items.first?.title ?? "", icon: "uni_logo", action: { [weak self] in
+                guard let self else { return }
+                self.push(NativeOfficialAnnouncementsViewController(business: self.context))
+            }))
+        }
+        return rows
+    }
+    private func showResults(conversations: [NativeBusinessRow], messages: [NativeBusinessRow]) {
+        if conversations.isEmpty { setRows([messages], titles: conversation == nil ? ["聊天记录"] : []) }
+        else { setRows([conversations, messages], titles: ["会话", "聊天记录"]) }
+    }
+    private func load(reset: Bool, debounce: Bool = false) {
         task?.cancel(); let id = UUID(); operation = id
         let query = (search.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty || !types.isEmpty else { hits = []; setRows([]); refreshControl?.endRefreshing(); return }
+        let conversations = matchingConversations(query)
         if reset {
             localPosition = Int(Date().timeIntervalSince1970) + 1
             hits = []
-            setRows([[NativeBusinessRow(title: "正在搜索本机聊天记录…")]])
+            showResults(conversations: conversations, messages: [NativeBusinessRow(title: "正在搜索本机聊天记录…")])
         }
         let requestedPage = reset ? 1 : page
         let position = localPosition
-        task = Task { do {
+        task = Task { [weak self, service, conversation, types] in do {
+            if debounce { try await Task.sleep(nanoseconds: 300_000_000) }
             let result = try await service.searchPage(query, conversation: conversation, types: types,
                                                       page: requestedPage, localPosition: position)
-            guard operation == id, !Task.isCancelled else { return }
+            guard let self, self.operation == id, !Task.isCancelled else { return }
             var seen = Set(hits.map { [$0.conversationID, $0.message.id] })
             hits += result.items.filter { seen.insert([$0.conversationID, $0.message.id]).inserted }
-            hits.sort { $0.message.timestamp > $1.message.timestamp }
+            if conversation == nil, !query.isEmpty {
+                let exactIDs = Set(hits.lazy.filter {
+                    $0.message.text.trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveCompare(query) == .orderedSame
+                }.map { $0.message.id })
+                hits.sort {
+                    let leftExact = exactIDs.contains($0.message.id)
+                    let rightExact = exactIDs.contains($1.message.id)
+                    return leftExact == rightExact ? $0.message.timestamp > $1.message.timestamp : leftExact
+                }
+            } else {
+                hits.sort { $0.message.timestamp > $1.message.timestamp }
+            }
             page = result.nextPage ?? requestedPage
             let scoped = conversation != nil
             var rows = hits.map { hit in
@@ -61,13 +123,13 @@ final class NativeSearchController: NativeBusinessListController, UISearchResult
             } else if rows.isEmpty {
                 rows = [NativeBusinessRow(title: "本机没有匹配的聊天记录")]
             }
-            setRows([rows])
+            showResults(conversations: conversations, messages: rows)
         } catch {
-            guard operation == id, !Task.isCancelled else { return }
-            if reset { setRows([[NativeBusinessRow(title: error.localizedDescription, action: { [weak self] in self?.reloadContent() })]]) }
+            guard let self, self.operation == id, !Task.isCancelled else { return }
+            if reset { showResults(conversations: conversations, messages: [NativeBusinessRow(title: error.localizedDescription, action: { [weak self] in self?.reloadContent() })]) }
             else { showNativeNotice(error.localizedDescription) }
         }
-        if operation == id { refreshControl?.endRefreshing() }
+        if let self, self.operation == id { self.refreshControl?.endRefreshing() }
         }
 
     }

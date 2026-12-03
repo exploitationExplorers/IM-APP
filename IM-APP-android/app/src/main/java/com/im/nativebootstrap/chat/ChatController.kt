@@ -2,6 +2,7 @@ package com.im.nativebootstrap.chat
 
 import com.im.nativebootstrap.core.*
 import com.im.nativebootstrap.PerfLog
+import com.im.nativebootstrap.data.APIException
 import android.util.Log
 import java.io.File
 import com.google.gson.JsonArray
@@ -15,6 +16,23 @@ private const val PAGE_SIZE=20
 private const val PREFETCH_CONVERSATIONS=50
 private const val PREFETCH_MESSAGE_COUNT=30
 private const val TOMBSTONE_WINDOW=4_096
+private const val removedGroupReason="你已被移出群聊"
+private const val dismissedGroupReason="群聊已解散"
+
+private fun groupSendBlockReason(reason:String)=when(reason) {
+    "group_muted" -> "全群禁言中"
+    "member_muted" -> "您已被禁言"
+    "blocked" -> "当前会话无法发送消息"
+    "not_member" -> removedGroupReason
+    "group_inactive" -> dismissedGroupReason
+    else -> "当前暂不能发送，请检查好友或群成员状态"
+}
+
+private fun removedFromGroup(error:Throwable):Boolean {
+    val api=error as? APIException
+    val message=error.message.orEmpty()
+    return api?.httpStatus==404 || message.contains("群聊不存在") || message.contains("无权访问")
+}
 
 // 控制器所有入口及 SDK 回调经同一串行调度器执行，UI 仅接收不可变快照。
 data class ChatState(
@@ -63,6 +81,8 @@ data class ChatState(
     val forwardFailureId:String="",
     /** 群邀请卡片已处理标记：token → 展示文案（只能点击一次，点击即视为消耗/过期）。 */
     val inviteHandled:Map<String,String> = emptyMap(),
+    /** 业务用户 ID → 好友备注。会话行仍保留 OpenIM 昵称，展示和搜索再套这层。 */
+    val friendRemarks:Map<String,String> = emptyMap(),
     val revision:Long=0,
 ) {
     // 只用于 StateFlow 快速发布；大列表不在主线程做深度 equals。
@@ -178,6 +198,10 @@ class ChatController(
     private val priorityIO=Executors.newSingleThreadExecutor { runnable -> Thread(runnable,"chat-priority").apply { isDaemon=true } }
     private val priorityRetention=linkedSetOf<String>()
     private val serverGroupNames=mutableMapOf<String,String>()
+    private val friendRemarks=mutableMapOf<String,String>()
+    private val remarkWrites=mutableMapOf<String,Int>()
+    private var remarkWriteSeq=0
+    private var remarkLoad=0
     @Volatile private var groupCacheSync:Boolean?=null
     @Volatile private var groupCacheSyncAt=0L
     private var permissionOperation=0L
@@ -332,7 +356,7 @@ class ChatController(
             if(patched.indices.all {patched[it]===visible[it]})visible else patched
         }
         conversationVisibilityDirty=false
-        snapshot = next.copy(active=active,pendingForwards=pendingForwards?.all().orEmpty(),mediaUploads=uploads,localSentMedia=sentVideos?.all().orEmpty(),mediaOwnerDirectory=mediaUploads?.ownerDirectory().orEmpty(),messages=shownMessages,store=core.store,sync=core.sync,outbox=outbox?.all().orEmpty(),showPinnedBanner=active?.pinnedMessage?.let { presentation?.dismissed(id,"pin",pinPresentationKey(it))!=true } ?: true,showAnnouncementBanner=presentation?.dismissed(id,"announcement",next.groupAnnouncement)!=true,conversations=conversations,revision=snapshot.revision+1)
+        snapshot = next.copy(active=active,pendingForwards=pendingForwards?.all().orEmpty(),mediaUploads=uploads,localSentMedia=sentVideos?.all().orEmpty(),mediaOwnerDirectory=mediaUploads?.ownerDirectory().orEmpty(),messages=shownMessages,store=core.store,sync=core.sync,outbox=outbox?.all().orEmpty(),showPinnedBanner=active?.pinnedMessage?.let { presentation?.dismissed(id,"pin",pinPresentationKey(it))!=true } ?: true,showAnnouncementBanner=presentation?.dismissed(id,"announcement",next.groupAnnouncement)!=true,conversations=conversations,friendRemarks=friendRemarks.toMap(),revision=snapshot.revision+1)
         if(conversationsDirty) {
             conversationDiagnostics.changed(source,previousConversations,snapshot.conversations)
             snapshot=snapshot.copy(conversationDiagnostics=conversationDiagnostics.report())
@@ -556,6 +580,7 @@ class ChatController(
                 initialConversationSnapshotLoaded=true
                 conversationChangesDuringRequest.clear()
                 emit(snapshot.copy(ready=!authRevoked&&snapshot.loggedIn,conversations=merged,conversationsLoading=false,conversationsEnd=response.end),if(refresh)"local-snapshot" else "local-page")
+                if(refresh)refreshFriendRemarks()
                 if(merged.isNotEmpty())cancelConversationRecovery()
                 refreshRetention(page)
                 prefetchRecentMessages(merged)
@@ -751,6 +776,57 @@ class ChatController(
                 } else row
             }
             emit(snapshot.copy(conversations=rows))
+        }
+    }
+    fun noteFriendRemark(userId:String,remark:String) {
+        val key=businessUserId(userId)
+        val t=ticket ?: return
+        if(key.isBlank())return
+        dispatch { if(!current(t))return@dispatch
+            remarkWriteSeq++
+            remarkWrites[key]=remarkWriteSeq
+            val value=remark.trim()
+            if(value.isEmpty())friendRemarks.remove(key) else friendRemarks[key]=value
+            emit(snapshot)
+        }
+    }
+    fun refreshFriendRemarks() {
+        val t=ticket ?: return
+        val api=business ?: return
+        if(!snapshot.loggedIn)return
+        val generation=++remarkLoad
+        val startSeq=remarkWriteSeq
+        businessIO.execute {
+            val collected=linkedMapOf<String,String>()
+            val seen=mutableSetOf<String>()
+            var cursor=""
+            runCatching {
+                repeat(40) {
+                    val page=api.request("GET","/contacts",query=buildMap {
+                        put("limit","50");put("sort","recent")
+                        if(cursor.isNotEmpty())put("cursor",cursor)
+                    }).asJsonObject
+                    val items=page.getAsJsonArray("items") ?: return@runCatching
+                    for(element in items) {
+                        val raw=element.asJsonObject
+                        val key=businessUserId(raw.string("id","ID"))
+                        val remark=raw.string("remark","Remark").trim()
+                        if(key.isNotBlank()&&remark.isNotEmpty())collected[key]=remark
+                    }
+                    val next=page.string("nextCursor")
+                    if(page.field("hasMore")?.asBoolean!=true||next.isBlank()||!seen.add(next))return@runCatching
+                    cursor=next
+                }
+            }
+            dispatch { if(!current(t)||generation!=remarkLoad)return@dispatch
+                for((key,seq) in remarkWrites) if(seq>startSeq) {
+                    val local=friendRemarks[key]
+                    if(local.isNullOrBlank())collected.remove(key) else collected[key]=local
+                }
+                if(collected!=friendRemarks) {
+                    friendRemarks.clear();friendRemarks.putAll(collected);emit(snapshot)
+                }
+            }
         }
     }
     fun markInviteHandled(token:String,label:String) {
@@ -1242,7 +1318,7 @@ class ChatController(
         api ?: return
         val value=if(target.sessionType==3) api.request("GET","/im/groups/by-im/${target.groupId}") else api.request("GET","/im/peers/${businessUserId(target.userId)}")
         val info=value.asJsonObject
-        check(info.field("canChat")?.asBoolean==true) { when(info.string("denyReason")) { "group_muted" -> "全群禁言中";"member_muted" -> "您已被禁言";"blocked" -> "当前会话无法发送消息";else -> "当前暂不能发送，请检查好友或群成员状态" } }
+        check(info.field("canChat")?.asBoolean==true) { groupSendBlockReason(info.string("denyReason")) }
     }
     fun refreshSendPermission() {
         val t=ticket ?: return
@@ -1258,14 +1334,12 @@ class ChatController(
             dispatch {
                 if(!current(t)||operation!=permissionOperation||snapshot.active?.target!=active.target) { return@dispatch }
                 result.fold(onSuccess={ info ->
-                    val reason=if(info.field("canChat")?.asBoolean==true)null else when(info.string("denyReason")) {
-                        "group_muted" -> "全群禁言中";"member_muted" -> "您已被禁言";"blocked" -> "当前会话无法发送消息";"not_member" -> "您已不在该群聊";"group_inactive" -> "群聊已解散";else -> "当前暂不能发送，请检查好友或群成员状态"
-                    }
-                    emit(snapshot.copy(sendBlockedReason=reason,permissionLoading=false,groupRole=info.string("role")))
+                    val reason=if(info.field("canChat")?.asBoolean==true)null else groupSendBlockReason(info.string("denyReason"))
+                    emit(snapshot.copy(sendBlockedReason=reason,permissionLoading=false,groupRole=info.string("role"),error=if(reason==null) snapshot.error else null))
                     val until=runCatching { java.time.OffsetDateTime.parse(info.string("mutedUntil")).toInstant().toEpochMilli() }.getOrNull()
                     if(reason!=null&&until!=null&&until>System.currentTimeMillis())after((until-System.currentTimeMillis()+1000).coerceIn(1000,43_200_000)) { dispatch { if(current(t)&&operation==permissionOperation&&snapshot.active?.target==active.target)refreshSendPermission() } }
                     val groupId=info.string("businessGroupId")
-                    if(active.target.sessionType==3&&groupId.isNotBlank()) {
+                    if(active.target.sessionType==3&&groupId.isNotBlank()&&reason!=removedGroupReason&&reason!=dismissedGroupReason) {
                         emit(snapshot.copy(groupBusinessId=groupId))
                         businessIO.execute {
                             val detail=runCatching { api.request("GET","/groups/${java.net.URLEncoder.encode(groupId,"UTF-8")}").asJsonObject }
@@ -1285,7 +1359,10 @@ class ChatController(
                             } }
                         }
                     }
-                },onFailure={ emit(snapshot.copy(permissionLoading=false,error="聊天权限暂未更新，发送前会重新校验。")) })
+                },onFailure={ error ->
+                    if(active.target.sessionType==3&&removedFromGroup(error)) emit(snapshot.copy(permissionLoading=false,error=null,sendBlockedReason=removedGroupReason))
+                    else emit(snapshot.copy(permissionLoading=false,error="发言权限暂时没有确认，请稍后重试。"))
+                })
             }
         }
     }
@@ -1534,8 +1611,8 @@ class ChatController(
         if(tab=="recent") {
             gateway.conversations(offset,80) { result -> dispatch {
                 if(!current(t))return@dispatch
-                done(result.map { values -> ChatForwardPage(values.filter { it.target.supported()&&it.title.contains(keyword,true) }.map { item ->
-                    ChatForwardTarget("r_${item.target.conversationId}",item.title,if(item.target.sessionType==3)"group" else "contact",item.avatar,businessUserId=if(item.target.sessionType==1)businessUserId(item.target.userId) else "",imGroupId=item.target.groupId)
+                done(result.map { values -> ChatForwardPage(values.filter { it.target.supported()&&it.matchesListSearch(keyword,friendRemarks) }.map { item ->
+                    ChatForwardTarget("r_${item.target.conversationId}",item.shownTitle(friendRemarks),if(item.target.sessionType==3)"group" else "contact",item.avatar,businessUserId=if(item.target.sessionType==1)businessUserId(item.target.userId) else "",imGroupId=item.target.groupId)
                 },nextOffset=offset+values.size,end=values.size<80) })
             } };return
         }
@@ -2525,7 +2602,7 @@ class ChatController(
         coordinator.logout();ticket=null;syncAttempt=null;outbox=null;mediaUploads=null;sentVideos=null;pendingForwards=null;runningForwards.clear();announcedForwards.clear();uploadAttempts.clear();retention=null;historyChecks=null;purges=null;purgeFresh.clear();purgeInFlight.clear();retentionFresh.clear();retentionInFlight.clear();retentionChecked.clear();readReporting.clear();readReported.clear();readMarkedAt.clear();clearing.clear();uploadingTargets.clear();notified.clear();ownIMId="";pageGeneration+=1;roomGeneration+=1;remoteHistoryOperation++;remoteHistoryLoading=false;cursor=null;offset=0
         gateway.shutdown()
         authRevoked=false;syncFinishedBeforeStore=false;tombstones.clear();sendAttempts.clear();sendCompletions.clear()
-        recallBy.clear();recallById.clear();convLatest.clear();recalledConversation.clear();convOfMessage.clear();inviteHandled.clear();localNotices.clear();recentMessages.clear();recentPrefetching.clear();recentPrefetchDone.clear();recentPrefetchAttempts.clear();serverRecentInFlight.clear();serverRecentDone.clear();serverRecentFailures=0;serverRecentUnavailable=false;priorityRetention.clear();serverGroupNames.clear();groupCacheSync=null;groupCacheSyncAt=0L;roomFirstPageRetry=false
+        recallBy.clear();recallById.clear();convLatest.clear();recalledConversation.clear();convOfMessage.clear();inviteHandled.clear();localNotices.clear();recentMessages.clear();recentPrefetching.clear();recentPrefetchDone.clear();recentPrefetchAttempts.clear();serverRecentInFlight.clear();serverRecentDone.clear();serverRecentFailures=0;serverRecentUnavailable=false;priorityRetention.clear();serverGroupNames.clear();friendRemarks.clear();remarkWrites.clear();remarkWriteSeq=0;remarkLoad++;groupCacheSync=null;groupCacheSyncAt=0L;roomFirstPageRetry=false
         snapshot=ChatState();changed(snapshot)
     }
 }

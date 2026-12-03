@@ -97,27 +97,13 @@ public struct PasswordLoginRequest: Encodable, Sendable {
     }
 }
 
-public struct SMSLoginRequest: Encodable, Sendable {
-    public let countryCode: String
-    public let phone: String
-    public let code: String
-    public let deviceId: String
-
-    public init(countryCode: String, phone: String, code: String, deviceId: String) {
-        self.countryCode = countryCode
-        self.phone = phone
-        self.code = code
-        self.deviceId = deviceId
-    }
-}
-
 public struct SendSMSRequest: Encodable, Sendable {
     public let countryCode: String
     public let phone: String
     public let scene: String
     public let deviceId: String
 
-    public init(countryCode: String, phone: String, scene: String = "login", deviceId: String) {
+    public init(countryCode: String, phone: String, scene: String, deviceId: String) {
         self.countryCode = countryCode
         self.phone = phone
         self.scene = scene

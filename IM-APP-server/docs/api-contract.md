@@ -1021,7 +1021,9 @@ OSS 模式要求 `size` 为 1～20 MiB（含边界，单位 byte）；签名有�
 
 ### GET `/api/v1/im/groups/:businessGroupId`
 
-把业务群号（`qun_xxx` 或遗留数字）、内部 UUID 或 OpenIM 群 ID 解析为稳定的 OpenIM groupID，响应里的 `businessGroupId` 始终是业务群号。校验群状态、成员资格、单人禁言及全员禁言。若 OpenIM 尚无该群（历史数据未同步），会按业务库补创建并把当前用户邀请进群后再返回；全量成员对账仍由 Outbox 负责。
+把业务群号（`qun_xxx` 或遗留数字）、内部 UUID 或 OpenIM 群 ID 解析为稳定的 OpenIM groupID，响应里的 `businessGroupId` 始终是业务群号。校验群状态、成员资格、单人禁言及全员禁言。群还在但调用者已不是在群成员时返回 `canChat=false`、`denyReason=not_member`，不返回 404；群已解散且调用者已不在成员表时返回 `denyReason=group_inactive`。只有群本身不存在才 404。若 OpenIM 尚无该群（历史数据未同步），仅对仍在群内的成员按业务库补创建并邀请；已退群不会被重新拉入。全量成员对账仍由 Outbox 负责。
+
+`GET /api/v1/im/groups/by-im/:imGroupId` 先把 OpenIM 群 ID 还原成业务群，再走同一套校验。
 
 ### GET `/api/v1/im/conversations/:peerType/:peerId`
 

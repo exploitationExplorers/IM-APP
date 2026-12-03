@@ -207,7 +207,8 @@ var queryParamSpecs = map[string][]queryParamSpec{
 	"GET /api/admin/v1/users": {
 		{"page", "integer", false, "页码（默认1）"},
 		{"size", "integer", false, "每页条数（默认20，最大100）"},
-		{"keyword", "string", false, "关键字（按昵称/公共ID/手机号匹配）"},
+		{"keyword", "string", false, "关键字。配合 searchType：nickname=昵称或好友备注，publicId=聊天号，internalId=内部ID；不传 searchType 时同时匹配昵称、聊天号、内部ID。手机号用 searchType=phone"},
+		{"searchType", "string", false, "查询方式：nickname|publicId|internalId|phone"},
 		{"status", "string", false, "状态筛选：active|banned|cancelled"},
 	},
 	"GET /api/admin/v1/users/phone-search": {

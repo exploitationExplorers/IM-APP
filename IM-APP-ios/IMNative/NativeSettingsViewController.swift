@@ -111,11 +111,11 @@ final class NativeSettingsController: NativeBusinessListController {
         case .chat:
             let media = [mediaSwitch("自动缓存最近聊天媒体", preference: .automatic),
                          mediaSwitch("仅 Wi-Fi 自动缓存", preference: .wifiOnly)]
-            setRows([[localSwitch("回车键送出消息", key: "enterToSend", defaultValue: true), NativeBusinessRow(title: "群发助手", action: { [weak self] in guard let self = self else { return }; self.push(NativeMassAssistantController(service: self.service)) }), NativeBusinessRow(title: "我的表情", action: { [weak self] in guard let self = self else { return }; self.push(NativeEmotionsController(context: self.context)) }), NativeBusinessRow(title: "清除聊天记录", action: { [weak self] in self?.clearAllHistory() })], media])
+            setRows([[localSwitch("回车键送出消息", key: "enterToSend", defaultValue: true), NativeBusinessRow(title: "我的表情", action: { [weak self] in guard let self = self else { return }; self.push(NativeEmotionsController(context: self.context)) }), NativeBusinessRow(title: "清除聊天记录", action: { [weak self] in self?.clearAllHistory() })], media])
         case .security:
             setRows([[NativeBusinessRow(title: "手机号码", detail: context.profile.phoneMasked)], [NativeBusinessRow(title: context.profile.hasPassword ? "修改密码" : "设置密码", action: { [weak self] in self?.changePassword() })], [NativeBusinessRow(title: "注销账号", destructive: true, action: { [weak self] in guard let self = self else { return }; self.push(NativeAccountDeletionController(service: self.service)) })]])
         case .general:
-            var rows = [[
+            let rows = [[
                 NativeBusinessRow(title: "切换语言", detail: "简体中文", action: { [weak self] in self?.showNativeNotice("暂仅支持简体中文") }),
                 NativeBusinessRow(title: "显示模式", detail: "行动版", action: { [weak self] in self?.showNativeNotice("暂仅支持行动版") }),
                 NativeBusinessRow(title: "意见反馈", action: { [weak self] in self?.openFeedback() }),
@@ -131,12 +131,6 @@ final class NativeSettingsController: NativeBusinessListController {
                     }
                 })
             ]]
-#if DEBUG
-            rows[0].append(NativeBusinessRow(title: "调试资讯", action: { [weak self] in
-                guard let self = self else { return }
-                self.push(NativeDiagnosticsController(service: self.service))
-            }))
-#endif
             setRows(rows)
         case .about:
             let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""

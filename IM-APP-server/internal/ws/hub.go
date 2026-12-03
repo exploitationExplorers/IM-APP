@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"sync"
@@ -26,12 +27,14 @@ type Hub struct {
 	mu      sync.RWMutex
 	clients map[string]map[*client]struct{}
 	secret  string
+	active  func(context.Context, string, string) (bool, error)
 }
 
-func NewHub(secret string) *Hub {
+func NewHub(secret string, active func(context.Context, string, string) (bool, error)) *Hub {
 	return &Hub{
 		clients: make(map[string]map[*client]struct{}),
 		secret:  secret,
+		active:  active,
 	}
 }
 
@@ -50,6 +53,10 @@ func (h *Hub) HandleWS(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"message": "invalid token"})
 		return
 	}
+	if active, err := h.active(c.Request.Context(), claims.UserID, claims.CredentialVersion); err != nil || !active {
+		c.JSON(http.StatusUnauthorized, gin.H{"message": "invalid session"})
+		return
+	}
 
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
@@ -61,9 +68,22 @@ func (h *Hub) HandleWS(c *gin.Context) {
 		send:   make(chan []byte, 32),
 	}
 	h.add(cl)
+	// A reset may have committed between validation and registration.
+	if active, err := h.active(c.Request.Context(), claims.UserID, claims.CredentialVersion); err != nil || !active {
+		h.remove(cl)
+		return
+	}
 
 	go cl.writePump()
 	cl.readPump(h)
+}
+
+func (h *Hub) DisconnectUser(userID string) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for cl := range h.clients[userID] {
+		_ = cl.conn.Close()
+	}
 }
 
 func (h *Hub) add(cl *client) {

@@ -20,6 +20,9 @@ struct NativeOfficialAnnouncementPage: Decodable, Equatable {
     let items: [NativeOfficialAnnouncement]
     let nextBeforeId: Int64
     let unread: Int
+    private let pinned: Bool?
+
+    var isPinned: Bool { pinned ?? false }
 
     @MainActor static func fetch(_ business: NativeBusinessContext, before: Int64 = 0, limit: Int = 20) async throws -> Self {
         try await business.request("official-announcements", query: [

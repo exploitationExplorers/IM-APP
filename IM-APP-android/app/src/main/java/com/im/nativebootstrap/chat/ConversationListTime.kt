@@ -22,6 +22,26 @@ internal object ConversationListTime {
         return "${calendar.get(Calendar.YEAR)}年$monthDay"
     }
 
+    /** 聊天记录搜索的当天时间，和微信结果行一致：晚上8:04、下午4:40。更早的日期仍用列表规则。 */
+    fun searchLabel(raw: Long, now: Long = System.currentTimeMillis(), zone: TimeZone = TimeZone.getDefault()): String {
+        if (raw <= 0L) return ""
+        val millis = if (raw < 10_000_000_000L) raw * 1000 else raw
+        val calendar = Calendar.getInstance(zone)
+        val today = Calendar.getInstance(zone).apply { timeInMillis = now }
+        calendar.timeInMillis = millis
+        if (!sameDay(calendar, today)) return label(raw, now, zone)
+        val hour = calendar.get(Calendar.HOUR_OF_DAY)
+        val minute = calendar.get(Calendar.MINUTE)
+        val period = when (hour) {
+            in 0..5 -> "凌晨"
+            in 6..11 -> "上午"
+            in 12..17 -> "下午"
+            else -> "晚上"
+        }
+        val clockHour = if (hour % 12 == 0) 12 else hour % 12
+        return "$period$clockHour:${minute.toString().padStart(2, '0')}"
+    }
+
     private fun sameDay(left: Calendar, right: Calendar) =
         left.get(Calendar.YEAR) == right.get(Calendar.YEAR) && left.get(Calendar.DAY_OF_YEAR) == right.get(Calendar.DAY_OF_YEAR)
 }

@@ -10645,11 +10645,26 @@
             }
           },
           {
-            "description": "关键字（按昵称/公共ID/手机号匹配）",
+            "description": "关键字。配合 searchType：nickname=昵称或好友备注，publicId=聊天号，internalId=内部ID；不传 searchType 时同时匹配昵称、聊天号、内部ID。手机号用 searchType=phone",
             "in": "query",
             "name": "keyword",
             "required": false,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "查询方式：nickname|publicId|internalId|phone",
+            "in": "query",
+            "name": "searchType",
+            "required": false,
+            "schema": {
+              "enum": [
+                "nickname",
+                "publicId",
+                "internalId",
+                "phone"
+              ],
               "type": "string"
             }
           },

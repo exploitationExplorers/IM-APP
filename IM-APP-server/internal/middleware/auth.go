@@ -14,11 +14,13 @@ import (
 
 const ContextUserID = "userId"
 const contextSessionID = "authSessionId"
+const contextCredentialVersion = "authCredentialVersion"
 
 type SessionActive func(ctx context.Context, userID, sessionID string) (bool, error)
 
 type Claims struct {
-	UserID string `json:"uid"`
+	UserID            string `json:"uid"`
+	CredentialVersion string `json:"cv,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -27,8 +29,13 @@ func IssueToken(secret, userID string, ttl time.Duration) (string, error) {
 }
 
 func IssueSessionToken(secret, userID, sessionID string, ttl time.Duration) (string, error) {
+	return IssueCredentialToken(secret, userID, sessionID, "", ttl)
+}
+
+func IssueCredentialToken(secret, userID, sessionID, version string, ttl time.Duration) (string, error) {
 	claims := Claims{
-		UserID: userID,
+		UserID:            userID,
+		CredentialVersion: version,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        sessionID,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
@@ -82,6 +89,7 @@ func AuthRequired(secret string, sessionActive ...SessionActive) gin.HandlerFunc
 			}
 		}
 		c.Set(contextSessionID, claims.ID)
+		c.Set(contextCredentialVersion, claims.CredentialVersion)
 		c.Set(ContextUserID, claims.UserID)
 		c.Next()
 	}
@@ -94,3 +102,5 @@ func UserID(c *gin.Context) string {
 }
 
 func SessionID(c *gin.Context) string { return c.GetString(contextSessionID) }
+
+func CredentialVersion(c *gin.Context) string { return c.GetString(contextCredentialVersion) }

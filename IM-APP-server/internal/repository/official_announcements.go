@@ -20,6 +20,7 @@ type OfficialAnnouncementPage struct {
 	Items        []OfficialAnnouncement `json:"items"`
 	NextBeforeID int64                  `json:"nextBeforeId"`
 	Unread       int                    `json:"unread"`
+	Pinned       bool                   `json:"pinned"`
 }
 
 func (r OfficialAnnouncementsRepo) List(ctx context.Context, userID string, before int64, limit int) (OfficialAnnouncementPage, error) {
@@ -28,7 +29,9 @@ func (r OfficialAnnouncementsRepo) List(ctx context.Context, userID string, befo
 		SELECT count(*) AS count FROM official_announcements WHERE withdrawn_at IS NULL AND id >
 		COALESCE((SELECT through_id FROM official_announcement_reads WHERE user_id = $1), 0)
 	)
-	SELECT item.id, item.title, item.body, item.published_at, unread.count FROM unread
+	SELECT item.id, item.title, item.body, item.published_at, unread.count,
+ COALESCE((SELECT value = 'true' FROM app_configs WHERE key = 'official-announcements.pinned'), false)
+ FROM unread
 	LEFT JOIN LATERAL (
 		SELECT id, title, body, published_at FROM official_announcements
 		WHERE withdrawn_at IS NULL AND ($2::bigint = 0 OR id < $2) ORDER BY id DESC LIMIT $3
@@ -41,7 +44,7 @@ func (r OfficialAnnouncementsRepo) List(ctx context.Context, userID string, befo
 		var id *int64
 		var title, body *string
 		var publishedAt *time.Time
-		if err := rows.Scan(&id, &title, &body, &publishedAt, &page.Unread); err != nil {
+		if err := rows.Scan(&id, &title, &body, &publishedAt, &page.Unread, &page.Pinned); err != nil {
 			return page, err
 		}
 		if id != nil {

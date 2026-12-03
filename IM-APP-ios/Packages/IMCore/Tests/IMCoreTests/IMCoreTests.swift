@@ -132,27 +132,25 @@ final class APIClientTests: XCTestCase {
         XCTAssertTrue(requests.isEmpty)
     }
 
-    func testOtherFourRoutesAndIOSPlatformHeader() async throws {
+    func testSMSTokenRefreshAndIMTokenRoutes() async throws {
         var imObject = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("im-token-success")) as? [String: Any])
         var imData = try XCTUnwrap(imObject["data"] as? [String: Any])
         imData["platform"] = 1
         imObject["data"] = imData
         let transport = FakeTransport([
-            .success(HTTPResponse(status: 200, body: try fixture("auth-success"))),
             .success(HTTPResponse(status: 200, body: try fixture("sms-success"))),
             .success(HTTPResponse(status: 200, body: try fixture("refresh-success"))),
             .success(HTTPResponse(status: 200, body: try JSONSerialization.data(withJSONObject: imObject)))
         ])
         let api = try client(transport)
-        _ = try await api.smsLogin(SMSLoginRequest(countryCode: "+86", phone: "13000000000", code: "123456", deviceId: "test-device"))
-        let sms = try await api.sendSMS(SendSMSRequest(countryCode: "+86", phone: "13000000000", deviceId: "test-device"))
+        let sms = try await api.sendSMS(SendSMSRequest(countryCode: "+86", phone: "13000000000", scene: "register", deviceId: "test-device"))
         XCTAssertEqual(sms.retryAfterSec, 60)
         let tokens = try await api.refreshToken(RefreshTokenRequest(refreshToken: "synthetic-refresh-token", deviceId: "test-device"))
         XCTAssertEqual(tokens.expiresIn, 86400)
         let im = try await api.imToken(accessToken: tokens.accessToken)
         XCTAssertEqual(im.platform, 1)
         let requests = await transport.capturedRequests()
-        XCTAssertEqual(requests.compactMap { $0.url?.path }, ["/api/v1/auth/login/sms", "/api/v1/auth/sms/send", "/api/v1/auth/token/refresh", "/api/v1/im/token"])
+        XCTAssertEqual(requests.compactMap { $0.url?.path }, ["/api/v1/auth/sms/send", "/api/v1/auth/token/refresh", "/api/v1/im/token"])
         let last = try XCTUnwrap(requests.last)
         XCTAssertEqual(last.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic-refreshed-access")
         let json = try JSONSerialization.jsonObject(with: XCTUnwrap(last.httpBody)) as? [String: Int]
@@ -292,7 +290,7 @@ final class APIClientTests: XCTestCase {
         for expected in [APIError.timedOut, .cancelled] {
             let api = try client(FakeTransport([.failure(expected)]))
             do {
-                _ = try await api.sendSMS(SendSMSRequest(countryCode: "+86", phone: "13000000000", deviceId: "test"))
+                _ = try await api.sendSMS(SendSMSRequest(countryCode: "+86", phone: "13000000000", scene: "reset", deviceId: "test"))
                 XCTFail("网络失败不能变为成功")
             } catch let error as APIError { XCTAssertEqual(error, expected) }
         }
@@ -462,17 +460,4 @@ final class SessionCoordinatorTests: XCTestCase {
         XCTAssertTrue(stillAcceptsCurrent)
     }
 
-    func testLocalSampleHasStableKeysAndNoNetworkDeliveryState() async {
-        let sample = LocalSampleConversation()
-        let original = await sample.snapshot()
-        let messages = await sample.append("  本地文字  ")
-        XCTAssertEqual(messages.count, original.count + 1)
-        XCTAssertEqual(messages.first?.id, original.first?.id)
-        XCTAssertEqual(messages.last?.text, "本地文字")
-        let afterBlank = await sample.append("  ")
-        XCTAssertEqual(afterBlank.count, messages.count)
-        await sample.clear()
-        let cleared = await sample.snapshot()
-        XCTAssertTrue(cleared.isEmpty)
-    }
 }

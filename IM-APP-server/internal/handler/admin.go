@@ -11,6 +11,7 @@ import (
 	"im-app-server/internal/repository"
 	"im-app-server/internal/response"
 	"im-app-server/internal/service"
+	"im-app-server/internal/ws"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -70,6 +71,8 @@ func (h *AdminForwardHandler) UpdateForwardSettings(c *gin.Context) {
 type AdminUserHandler struct {
 	Restrictions *repository.RestrictionRepo
 	Client       *im.Client
+	Sessions     *repository.IMSessionRepo
+	LegacyHub    *ws.Hub
 }
 
 // ResetProfile 管理端强制重置用户头像/昵称（更新 users + 同步 OpenIM）

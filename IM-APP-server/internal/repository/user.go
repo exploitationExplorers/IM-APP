@@ -22,17 +22,26 @@ type UserRepo struct {
 // Active 同时覆盖注销、停用，以及管理端「禁止登录」后旧 access token 继续调接口。
 // 登录限制到期（until 已过）后恢复为可访问，不要求先改回 banned=false。
 func (r *UserRepo) Active(ctx context.Context, userID string) (bool, error) {
+	return r.active(ctx, userID, nil)
+}
+
+func (r *UserRepo) ActiveCredential(ctx context.Context, userID, version string) (bool, error) {
+	return r.active(ctx, userID, &version)
+}
+
+func (r *UserRepo) active(ctx context.Context, userID string, version *string) (bool, error) {
 	var active bool
 	err := r.DB.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM users u
 			WHERE u.id=$1::uuid AND u.status='active' AND u.canceled_at IS NULL
+			  AND ($2::text IS NULL OR COALESCE(u.credential_version::text, '')=$2)
 			  AND NOT EXISTS (
 				SELECT 1 FROM user_restrictions ur
 				WHERE ur.user_id=u.id AND ur.type='login' AND ur.banned
 				  AND (ur.until IS NULL OR ur.until > NOW())
 			  )
-		)`, userID).Scan(&active)
+		)`, userID, version).Scan(&active)
 	return active, err
 }
 
@@ -295,9 +304,10 @@ func (r *UserRepo) TouchLastSeen(ctx context.Context, userID string) error {
 }
 
 // UpdatePassword 更新登录密码
-func (r *UserRepo) UpdatePassword(ctx context.Context, userID, passwordHash string) error {
+func (r *UserRepo) UpdatePassword(ctx context.Context, userID, passwordHash, expectedHash string) error {
 	tag, err := r.DB.Exec(ctx, `
-		UPDATE users SET password_hash=$1, password_set=true, updated_at=NOW() WHERE id=$2::uuid`, passwordHash, userID)
+		UPDATE users SET password_hash=$1, password_set=true, updated_at=NOW()
+		WHERE id=$2::uuid AND COALESCE(password_hash,'')=$3`, passwordHash, userID, expectedHash)
 	if err != nil {
 		return err
 	}

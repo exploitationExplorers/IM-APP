@@ -256,7 +256,7 @@ internal fun ChatRoomDialogs(dlg:ChatDialogScope) {
                 pinTarget=null
                 callbacks.onAction(message,action) { result -> onUI { notice=if(result.isSuccess)"已置顶" else result.exceptionOrNull()?.message ?: "置顶失败" } }
             }
-            ActionButton(if(state.active?.target?.sessionType==3)"为全员置顶" else "为我和 ${state.active?.title.orEmpty().ifBlank { "对方" }} 置顶") { pin(ChatAction.PIN_SHARED) }
+            ActionButton(if(state.active?.target?.sessionType==3)"为全员置顶" else "为我和 ${state.active?.shownTitle(state.friendRemarks).orEmpty().ifBlank { "对方" }} 置顶") { pin(ChatAction.PIN_SHARED) }
             ActionButton("仅为我置顶") { pin(ChatAction.PIN_SELF) }
         } },confirmButton={ TextButton(onClick={ pinTarget=null }) { Text("取消") } })
     }

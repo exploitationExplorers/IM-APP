@@ -3,17 +3,18 @@ package models
 import "time"
 
 type User struct {
-	ID           string    `json:"id"`
-	Phone        string    `json:"phone"`
-	CountryCode  string    `json:"countryCode"`
-	PublicID     string    `json:"publicId"`
-	PasswordHash string    `json:"-"`
-	PasswordSet  bool      `json:"-"`
-	Nickname     string    `json:"nickname"`
-	Avatar       string    `json:"avatar"`
-	Bio          string    `json:"bio"`
-	Status       string    `json:"status,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
+	ID                string    `json:"id"`
+	Phone             string    `json:"phone"`
+	CountryCode       string    `json:"countryCode"`
+	PublicID          string    `json:"publicId"`
+	PasswordHash      string    `json:"-"`
+	CredentialVersion string    `json:"-"`
+	PasswordSet       bool      `json:"-"`
+	Nickname          string    `json:"nickname"`
+	Avatar            string    `json:"avatar"`
+	Bio               string    `json:"bio"`
+	Status            string    `json:"status,omitempty"`
+	CreatedAt         time.Time `json:"createdAt"`
 }
 
 type QrcodePayload struct {

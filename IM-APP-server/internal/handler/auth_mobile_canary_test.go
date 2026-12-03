@@ -15,7 +15,7 @@ func TestIssueAccessTokenKeepsLegacyShapeOutsideMobileCanary(t *testing.T) {
 		MobileSessionTakeover: true, MobileSeatScoped: true, MobileSeatUser: "11111111222243338444555555555555",
 	}}}
 	for _, tc := range []struct{ user, wantSession string }{{user, session}, {other, ""}} {
-		token, err := h.issueAccessToken(tc.user, session)
+		token, err := h.issueAccessToken(tc.user, session, "version-1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -23,7 +23,7 @@ func TestIssueAccessTokenKeepsLegacyShapeOutsideMobileCanary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if claims.UserID != tc.user || claims.ID != tc.wantSession {
+		if claims.UserID != tc.user || claims.ID != tc.wantSession || claims.CredentialVersion != "version-1" {
 			t.Fatal("unexpected user or session binding")
 		}
 	}

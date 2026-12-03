@@ -149,12 +149,6 @@ public struct APIClient: Sendable {
         return profile
     }
 
-    public func smsLogin(_ input: SMSLoginRequest) async throws -> AuthResult {
-        let result: AuthResult = try await post("auth/login/sms", body: input)
-        try validate(result)
-        return result
-    }
-
     public func sendSMS(_ input: SendSMSRequest) async throws -> SMSResult {
         try await post("auth/sms/send", body: input)
     }

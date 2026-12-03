@@ -21,6 +21,22 @@ internal object ConversationSearch {
         return listOf(parsed.text, parsed.quoteText, parsed.fileName, message.text, message.sender).filter { it.isNotBlank() }.joinToString("\n")
     }
 
+    private val linkPattern = Regex("""(?i)(?:https?://|www\.)\S+""")
+    private val audioExtensions = setOf("mp3", "m4a", "aac", "wav", "flac", "amr", "ogg", "wma", "aiff")
+
+    fun isLink(message: ChatMessage): Boolean {
+        if (resolvedType(message) !in setOf(101, 106, 114)) return false
+        return linkPattern.containsMatchIn(searchableText(message))
+    }
+
+    fun isAudio(message: ChatMessage): Boolean {
+        val type = resolvedType(message)
+        if (type == 103) return true
+        if (type != 105) return false
+        val name = MessageContents.parse(message.serialized, message.text).fileName
+        return name.substringAfterLast('.', "").lowercase() in audioExtensions
+    }
+
     private fun resolvedType(message: ChatMessage): Int =
         message.contentType.takeIf { it > 0 } ?: MessageContents.parse(message.serialized, message.text).type
 

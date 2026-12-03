@@ -262,7 +262,7 @@ func (s *UserService) ChangePassword(ctx context.Context, uid, newPassword, oldP
 	if err != nil {
 		return err
 	}
-	return s.Users.UpdatePassword(ctx, uid, hash)
+	return s.Users.UpdatePassword(ctx, uid, hash, u.PasswordHash)
 }
 
 func (s *UserService) ResolveUserQRCode(ctx context.Context, uid, token string) (models.UserQRCodeResolveResult, error) {

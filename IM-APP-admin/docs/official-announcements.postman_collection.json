@@ -54,6 +54,23 @@
       }
     },
     {
+      "name": "设置官方公告置顶",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"pinned\": false\n}"
+        },
+        "url": "{{adminBaseUrl}}/official-announcements/pin"
+      }
+    },
+    {
       "name": "撤回公告",
       "request": {
         "method": "POST",

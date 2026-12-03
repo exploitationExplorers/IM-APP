@@ -2,8 +2,10 @@ package middleware
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"im-app-admin/internal/response"
@@ -56,9 +58,19 @@ func Audit(store AuditStore) gin.HandlerFunc {
 		if reason == "" {
 			reason = extractReason(c)
 		}
-		log := NewRequestAudit(c, reason)
-		log.Result = result
-		_ = store.InsertAudit(c.Request.Context(), &log)
+		entry := NewRequestAudit(c, reason)
+		entry.Result = result
+		ctx := c.Request.Context()
+		if entry.Resource == "user.password.reset" {
+			// A sensitive operation can complete after the browser disconnects.
+			auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			if err := store.InsertAudit(auditCtx, &entry); err != nil {
+				log.Printf("password reset audit write failed requestId=%q", entry.RequestID)
+			}
+			return
+		}
+		_ = store.InsertAudit(ctx, &entry)
 	}
 }
 
@@ -81,6 +93,9 @@ func ConfirmAuditLogged(c *gin.Context) { c.Set("auditPersisted", true) }
 
 // parseResource 从路由路径解析资源与资源 ID：/users/:id/ban -> (user.ban, :id)
 func parseResource(c *gin.Context) (string, string) {
+	if c.FullPath() == "/api/admin/v1/users/password/reset" {
+		return "user.password.reset", c.GetString("auditUserID")
+	}
 	segments := splitPath(c.FullPath())
 	if len(segments) == 0 {
 		return "unknown", ""
