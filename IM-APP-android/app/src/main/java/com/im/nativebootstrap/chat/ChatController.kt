@@ -1844,7 +1844,10 @@ class ChatController(
                         if(store.all().firstOrNull { it.id==id }?.status in setOf("completed","failed","uncertain"))runningForwards.remove(id)
                         emit()
                         store.all().firstOrNull { it.id==id }?.let(::notifyForward)
-                        if(result.isSuccess)next()
+                        // A failed or uncertain message must not prevent later
+                        // image/recipient pairs from being attempted. Each item
+                        // has its own durable outbox ID and can be reconciled alone.
+                        next()
                     }
                 }
                 next()

@@ -740,6 +740,27 @@ class ChatFeaturesTest {
         h.gateway.sendCallbacks[0](Result.success(plan[0].message.copy(status=2,seq=8)))
         h.awaitState { it.pendingForwards.singleOrNull()?.status=="completed" }
     }
+    @Test fun oneFailedImageDoesNotBlockLaterImagesInSameForwardTarget() {
+        val h=Harness();h.controller.open(conversation)
+        h.controller.attachBusiness(object:ChatBusiness {
+            override val baseUrl="https://service.invalid/api/v1"
+            override fun request(method:String,path:String,body:JsonObject?,query:Map<String,String>):JsonElement {
+                if(path.startsWith("/im/peers/"))return JsonParser.parseString("""{"canChat":true,"imUserId":"${path.substringAfterLast('/')}"}""")
+                assertEquals("/forward-media/preserve",path)
+                return archiveImageSnapshot(body)
+            }
+        })
+        h.controller.submitForward(listOf(imageSource("source-one"),imageSource("source-two")),ChatForwardSelection(listOf(ChatForwardTarget("peer","peer","contact",businessUserId="peer"))),done={ assertTrue(it.isSuccess) })
+        h.awaitState { h.gateway.sendCallbacks.size==1 }
+        h.gateway.sendCallbacks[0](Result.failure(ChatFailure(10001)))
+        h.awaitState { h.gateway.sendCallbacks.size==2 }
+        val second=h.state.pendingForwards.single().plan[1].message
+        h.gateway.sendCallbacks[1](Result.success(second.copy(status=2,seq=9)))
+        h.awaitState { it.pendingForwards.singleOrNull()?.plan?.all { entry -> entry.attempted }==true }
+        assertEquals(2,h.gateway.sendCount)
+        assertEquals(1,h.state.pendingForwards.single().plan.count { it.accepted })
+        assertTrue(h.state.pendingForwards.single().plan.first().attempted)
+    }
     @Test fun resumedUnsubmittedImageSendsImmediatelyWithoutPreserve() {
         val h=Harness()
         val owner=AccountStorage.key("https://service.invalid/api/v1","business","im")

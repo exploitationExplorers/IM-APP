@@ -182,6 +182,13 @@ class MediaCompatibilityTest {
         assertEquals("https://cdn.invalid/thumb.jpg",sdk.getAsJsonObject("snapshotPicture")["url"].asString)
         assertEquals(300,sdk.getAsJsonObject("snapshotPicture")["width"].asInt)
     }
+    @Test fun frozenPicturePreservesOpenIMUuidCasingVariants() {
+        val raw="""{"contentType":102,"pictureElem":{"sourcePicture":{"uuID":"source-id","url":"https://cdn.invalid/source.jpg"},"bigPicture":{"UUID":"big-id","url":"https://cdn.invalid/big.jpg"},"snapshotPicture":{"uuid":"thumb-id","url":"https://cdn.invalid/thumb.jpg"}}}"""
+        val body=ForwardSnapshots.freeze(raw).getAsJsonObject("content")
+        assertEquals("source-id",body.getAsJsonObject("sourcePicture")["uuid"].asString)
+        assertEquals("big-id",body.getAsJsonObject("bigPicture")["uuid"].asString)
+        assertEquals("thumb-id",body.getAsJsonObject("snapshotPicture")["uuid"].asString)
+    }
     @Test fun missingPictureTypesAreFilledForAllSdkSpecificationsIncludingLegacyContent() {
         val raw="""{"contentType":102,"pictureElem":{},"content":"{\"SourcePicture\":{\"URL\":\"https://cdn.invalid/original.jpg\"},\"SnapshotPicture\":{\"URL\":\"/data/private.jpg\"}}"}"""
         val snapshot=ForwardSnapshots.freeze(raw)

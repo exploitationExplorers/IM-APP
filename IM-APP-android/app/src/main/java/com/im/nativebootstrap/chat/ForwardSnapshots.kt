@@ -30,7 +30,7 @@ object ForwardSnapshots {
                 fun picture(box:JsonObject,fallback:JsonObject?=null):JsonObject {
                     val url=remote(box)
                     if(url==null&&fallback!=null)return fallback.deepCopy()
-                    return jsonBody("uuid" to box.string("uuid","UUID"),"url" to (url ?: parsed.url),
+                    return jsonBody("uuid" to box.string("uuid","UUID","uuID"),"url" to (url ?: parsed.url),
                         "width" to box.number("width","Width").takeIf { it>0 }.let { it ?: parsed.width.toLong() },
                         "height" to box.number("height","Height").takeIf { it>0 }.let { it ?: parsed.height.toLong() },
                         "size" to box.number("size","Size").takeIf { it>0 }.let { it ?: parsed.size },
