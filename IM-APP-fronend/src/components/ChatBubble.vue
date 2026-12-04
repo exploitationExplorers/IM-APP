@@ -1218,7 +1218,7 @@ function openLink(url: string) {
         <view
           v-if="message.type === 'image'"
           class="bubble image-bubble"
-          @click="onImageBubbleClick"
+          @tap.stop="onImageBubbleClick"
           @longpress="onLongPress"
           @contextmenu.prevent="onContextMenu"
         >
@@ -1249,7 +1249,7 @@ function openLink(url: string) {
         <view
           v-else-if="message.type === 'video'"
           class="bubble image-bubble video-bubble"
-          @click="onVideoClick"
+          @tap.stop="onVideoClick"
           @longpress="onLongPress"
           @contextmenu.prevent="onContextMenu"
         >

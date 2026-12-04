@@ -2765,16 +2765,21 @@ function pickFavorite() {
           :key="`${myId || 'pending'}-${m.id}`"
           class="msg-row"
           :class="{ selecting: actions.selecting.value, focused: focusedMsgId === m.id }"
-          @click="actions.selecting.value ? actions.toggleSelect(m) : undefined"
+          @tap="actions.selecting.value && m.type !== 'system' ? actions.toggleSelect(m) : undefined"
         >
           <view
             v-if="actions.selecting.value && m.type !== 'system'"
-            class="msg-check"
-            :class="{ on: actions.selectedIds.value.has(m.id) }"
+            class="msg-check-hit"
+            @tap.stop="actions.toggleSelect(m)"
           >
-            <text v-if="actions.selectedIds.value.has(m.id)">
-              ✓
-            </text>
+            <view
+              class="msg-check"
+              :class="{ on: actions.selectedIds.value.has(m.id) }"
+            >
+              <text v-if="actions.selectedIds.value.has(m.id)">
+                ✓
+              </text>
+            </view>
           </view>
           <view
             v-if="dayLabelOf(m, msgIndex)"
@@ -3393,10 +3398,17 @@ function pickFavorite() {
   min-width: 0;
 }
 
+.msg-check-hit {
+  width: 88rpx;
+  height: 96rpx;
+  padding: 28rpx 0 0 16rpx;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
 .msg-check {
   width: 40rpx;
   height: 40rpx;
-  margin: 28rpx 8rpx 0 16rpx;
   border-radius: 50%;
   border: 3rpx solid #c8ccd6;
   box-sizing: border-box;
