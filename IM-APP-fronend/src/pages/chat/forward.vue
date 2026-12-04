@@ -136,7 +136,7 @@ watch(keyword, () => {
 })
 
 function isTargetDisabled(item: ForwardTarget) {
-  return !isForwardTargetSelectable(item, contactStore.friendIndexReady, (id) => contactStore.isFriend(id))
+  return !isForwardTargetSelectable(item, (id) => contactStore.isFriend(id))
 }
 
 function unavailableReason(item: ForwardTarget) {
@@ -167,7 +167,9 @@ const listRecent = computed<ForwardTarget[]>(() =>
       conversationId: c.id,
       conversationType: c.type,
       businessUserId: c.type === 'private'
-        ? businessUserIdFromIM(c.peerUserId || peerIdFromSingleConversation(c.id, imUserId.value)) || undefined
+        ? businessUserIdFromIM(c.peerUserId || '')
+          || businessUserIdFromIM(peerIdFromSingleConversation(c.id, imUserId.value))
+          || undefined
         : undefined,
     })),
 )
@@ -689,7 +691,7 @@ function goBack() {
         :key="item.id"
         class="row"
         :class="{ unavailable: isTargetDisabled(item) }"
-        @click="toggle(item)"
+        @tap.stop="toggle(item)"
       >
         <image
           class="avatar"
