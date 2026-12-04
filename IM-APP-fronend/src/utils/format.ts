@@ -126,6 +126,28 @@ export function formatRelativeTime(iso: string): string {
   return `${m}/${d}`
 }
 
+/** 会话列表时间，按微信习惯显示今天的时段、近期开周几和完整日期。 */
+export function formatConversationTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+
+  const now = new Date()
+  const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime()
+  const dayDiff = Math.round((start(now) - start(date)) / 86400000)
+
+  if (dayDiff === 0) {
+    const hour = date.getHours()
+    const period = hour < 6 ? '凌晨' : hour < 12 ? '上午' : hour < 19 ? '下午' : '晚上'
+    const hour12 = hour % 12 || 12
+    const minute = String(date.getMinutes()).padStart(2, '0')
+    return `${period}${hour12}:${minute}`
+  }
+  if (dayDiff > 0 && dayDiff < 7) return `周${'日一二三四五六'[date.getDay()]}`
+
+  const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`
+  return date.getFullYear() === now.getFullYear() ? monthDay : `${date.getFullYear()}年${monthDay}`
+}
+
 /** 收藏列表日期：今日 / 昨日 / 8月15日 */
 export function formatFavoriteDay(iso: string): string {
   const date = new Date(iso)
@@ -144,6 +166,12 @@ export function formatClock(iso: string): string {
   return `${hh}:${mm}`
 }
 
+/** 聊天气泡和系统消息只显示 24 小时制钟点，例如「14:50」。 */
+export function formatChatClock(iso: string): string {
+  if (Number.isNaN(new Date(iso).getTime())) return ''
+  return formatClock(iso)
+}
+
 /** 聊天气泡 / 系统提示用的上午下午时间，例如「上午 11:29」「下午 9:08」 */
 export function formatMeridiemClock(iso: string): string {
   const date = new Date(iso)
@@ -156,7 +184,7 @@ export function formatMeridiemClock(iso: string): string {
 }
 
 /**
- * 消息列表按天分隔。今天不单独出日期条（只看具体钟点）；
+ * 消息列表按天分隔。今天、昨天和更早日期分别显示日期条；
  * 昨天 / 近 7 天星期 / 更早的月日，和参考聊天记录一致。
  */
 export function formatChatDayLabel(iso: string): string {
@@ -165,7 +193,8 @@ export function formatChatDayLabel(iso: string): string {
   const now = new Date()
   const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
   const diff = Math.round((start(now) - start(date)) / 86400000)
-  if (diff <= 0) return ''
+  if (diff === 0) return '今天'
+  if (diff < 0) return ''
   if (diff === 1) return '昨天'
   if (diff < 7) return `星期${'日一二三四五六'[date.getDay()]}`
   const monthDay = `${date.getMonth() + 1}月${date.getDate()}日`
