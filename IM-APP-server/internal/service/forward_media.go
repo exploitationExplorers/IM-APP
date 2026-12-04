@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,13 @@ import (
 type ForwardMediaRepository interface {
 	Get(context.Context, string, string) (models.ForwardMessageSnapshot, error)
 	Save(context.Context, string, string, models.ForwardMessageSnapshot) (models.ForwardMessageSnapshot, error)
+}
+
+// ForwardMediaAssetRepository resolves files created by the business upload
+// flow.  Those files already have a stable URL and must not be copied again
+// merely because a message is being forwarded.
+type ForwardMediaAssetRepository interface {
+	FindReadyByID(context.Context, string) (models.FileObject, error)
 }
 
 type ForwardMediaArchiver interface {
@@ -33,6 +41,7 @@ type ForwardMediaService struct {
 	Repo  ForwardMediaRepository
 	Media ForwardMediaArchiver
 	Guard FavoriteGuard
+	Files ForwardMediaAssetRepository
 }
 
 var ErrForwardMedia = errors.New("转发媒体副本保存失败，请稍后重试")
@@ -45,6 +54,13 @@ func (s *ForwardMediaService) Preserve(ctx context.Context, uid string, snapshot
 	}
 	if err := media.ValidateForwardContent(ctx, snapshot.ContentType, string(snapshot.Content)); err != nil {
 		return models.ForwardMessageSnapshot{}, fmt.Errorf("%w: incomplete media snapshot", ErrForwardInvalidRequest)
+	}
+	// Newer clients put the business upload file ID in PictureInfo.uuid.  The
+	// corresponding object is already durable, so forwarding can reuse its URL
+	// directly.  Older OpenIM messages have no such ID and continue through the
+	// legacy copy path below.
+	if reused, ok := s.reuseUploadedImage(ctx, uid, snapshot); ok {
+		return reused, nil
 	}
 	urls, err := forwardMediaURLs(ctx, snapshot)
 	if err != nil {
@@ -108,6 +124,87 @@ func (s *ForwardMediaService) Preserve(ctx context.Context, uid string, snapshot
 		return models.ForwardMessageSnapshot{}, ErrForwardMedia
 	}
 	return result, nil
+}
+
+func (s *ForwardMediaService) reuseUploadedImage(ctx context.Context, uid string, snapshot models.ForwardMessageSnapshot) (models.ForwardMessageSnapshot, bool) {
+	if s == nil || s.Files == nil || snapshot.ContentType != 102 {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	var body map[string]any
+	if err := json.Unmarshal(snapshot.Content, &body); err != nil {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	source, ok := objectField(body, "sourcePicture", "SourcePicture")
+	if !ok {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	assetID := stringField(source, "uuid", "UUID", "uuID")
+	if assetID == "" {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	sourceURL := stringField(source, "url", "URL")
+	if sourceURL == "" {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	// A forwarded message may reference an image uploaded by another member.
+	// The opaque ID comes from the source message; only a completed image asset
+	// can be reused, and the URL always comes from the server-side file record.
+	// Requiring the message URL to match prevents a forged ID from exposing an
+	// unrelated file's canonical URL.
+	file, err := s.Files.FindReadyByID(ctx, assetID)
+	if err != nil || file.Status != "ready" || file.Purpose != "image" || file.URL == "" || sourceURL != file.URL {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	for _, name := range []string{"sourcePicture", "SourcePicture", "bigPicture", "BigPicture", "snapshotPicture", "SnapshotPicture"} {
+		if picture, exists := objectField(body, name); exists {
+			wroteURL := false
+			for key := range picture {
+				if strings.EqualFold(key, "url") {
+					picture[key] = file.URL
+					wroteURL = true
+				}
+			}
+			if !wroteURL {
+				picture["url"] = file.URL
+			}
+			if _, hasUUID := picture["uuid"]; !hasUUID {
+				picture["uuid"] = assetID
+			}
+			body[name] = picture
+		}
+	}
+	content, err := json.Marshal(body)
+	if err != nil || media.ValidateForwardContent(ctx, snapshot.ContentType, string(content)) != nil {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	return models.ForwardMessageSnapshot{ContentType: snapshot.ContentType, Content: content}, true
+}
+
+func objectField(body map[string]any, names ...string) (map[string]any, bool) {
+	for key, value := range body {
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
+				obj, ok := value.(map[string]any)
+				if ok {
+					return obj, true
+				}
+			}
+		}
+	}
+	return nil, false
+}
+
+func stringField(body map[string]any, names ...string) string {
+	for key, value := range body {
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
+				if text, ok := value.(string); ok {
+					return strings.TrimSpace(text)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func forwardMediaURLs(ctx context.Context, snapshot models.ForwardMessageSnapshot) ([]string, error) {

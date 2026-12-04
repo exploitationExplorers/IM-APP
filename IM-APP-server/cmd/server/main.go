@@ -208,7 +208,7 @@ func main() {
 	favSvc := &service.FavoriteService{Fav: favRepo, Guard: mediaGuard,
 		Media: mediaArchive}
 	forwardMedia := &service.ForwardMediaService{
-		Repo: &repository.ForwardMediaRepo{DB: pool}, Media: mediaArchive, Guard: mediaGuard}
+		Repo: &repository.ForwardMediaRepo{DB: pool}, Media: mediaArchive, Guard: mediaGuard, Files: fileRepo}
 	stickerRepo := &repository.StickerRepo{DB: pool}
 	stickerSvc := &service.StickerService{Stickers: stickerRepo, Files: fileRepo}
 	countryRepo := &repository.CountryRepo{DB: pool}

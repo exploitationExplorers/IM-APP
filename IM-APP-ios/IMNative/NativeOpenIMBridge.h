@@ -23,6 +23,7 @@ typedef void (^NativeIMEvent)(NSString *name, NSDictionary<NSString *, id> *payl
 - (nullable NSDictionary<NSString *, id> *)createText:(NSString *)text NS_SWIFT_NAME(createText(_:));
 - (nullable NSDictionary<NSString *, id> *)unpack:(NSString *)serialized NS_SWIFT_NAME(unpack(_:));
 - (nullable NSDictionary<NSString *, id> *)createMedia:(NSInteger)kind path:(NSString *)path filename:(NSString *)filename duration:(NSInteger)duration snapshot:(NSString *)snapshot NS_SWIFT_NAME(createMedia(kind:path:filename:duration:snapshot:));
+- (nullable NSDictionary<NSString *, id> *)createImageByURL:(NSString *)url uuid:(NSString *)uuid type:(NSString *)type width:(NSInteger)width height:(NSInteger)height size:(NSInteger)size NS_SWIFT_NAME(createImageByURL(_:uuid:type:width:height:size:));
 - (nullable NSDictionary<NSString *, id> *)createQuote:(NSString *)text serialized:(NSString *)serialized NS_SWIFT_NAME(createQuote(_:serialized:));
 - (nullable NSDictionary<NSString *, id> *)createForward:(NSString *)serialized NS_SWIFT_NAME(createForward(_:));
 - (nullable NSDictionary<NSString *, id> *)createCard:(NSString *)user nickname:(NSString *)nickname avatar:(NSString *)avatar businessUser:(NSString *)businessUser NS_SWIFT_NAME(createCard(_:nickname:avatar:businessUser:));

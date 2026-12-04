@@ -41,6 +41,17 @@ type forwardMediaCopy struct {
 	fail  bool
 }
 
+type forwardMediaFiles struct {
+	file models.FileObject
+}
+
+func (f forwardMediaFiles) FindReadyByID(_ context.Context, id string) (models.FileObject, error) {
+	if id != f.file.ID {
+		return models.FileObject{}, pgx.ErrNoRows
+	}
+	return f.file, nil
+}
+
 func (a *forwardMediaCopy) PreserveForward(_ context.Context, uid, hash, content string) (string, error) {
 	a.calls++
 	if a.fail {
@@ -70,6 +81,45 @@ func TestForwardMediaCanonicalCacheAndOwnerIsolation(t *testing.T) {
 	other, err := s.Preserve(context.Background(), "other", first)
 	if err != nil || string(other.Content) == string(got.Content) || a.calls != 2 {
 		t.Fatal("owners share saved snapshot")
+	}
+}
+
+func TestForwardMediaReusesReadyUploadedImage(t *testing.T) {
+	s, _, a := newForwardMediaTest()
+	s.Files = forwardMediaFiles{file: models.FileObject{
+		ID: "00000000-0000-4000-8000-000000000001", Purpose: "image", Status: "ready", URL: "https://cdn.example/uploads/asset-1.jpg",
+	}}
+	snapshot := models.ForwardMessageSnapshot{ContentType: 102, Content: json.RawMessage(`{
+		"sourcePicture":{"uuid":"00000000-0000-4000-8000-000000000001","url":"https://cdn.example/uploads/asset-1.jpg","type":"image/jpeg"},
+		"bigPicture":{"uuid":"00000000-0000-4000-8000-000000000001","url":"https://cdn.example/uploads/asset-1.jpg","type":"image/jpeg"},
+		"snapshotPicture":{"uuid":"00000000-0000-4000-8000-000000000001","url":"https://cdn.example/uploads/asset-1.jpg","type":"image/jpeg"}
+	}`)}
+	got, err := s.Preserve(context.Background(), "owner", snapshot)
+	if err != nil || !strings.Contains(string(got.Content), "https://cdn.example/uploads/asset-1.jpg") || a.calls != 0 {
+		t.Fatalf("uploaded asset was copied again: err=%v calls=%d content=%s", err, a.calls, got.Content)
+	}
+}
+
+func TestForwardMediaReusesImageUploadedByAnotherParticipant(t *testing.T) {
+	s, _, a := newForwardMediaTest()
+	s.Files = forwardMediaFiles{file: models.FileObject{
+		ID: "00000000-0000-4000-8000-000000000001", Purpose: "image", Status: "ready", URL: "https://cdn.example/uploads/asset-1.jpg",
+	}}
+	snapshot := models.ForwardMessageSnapshot{ContentType: 102, Content: json.RawMessage(`{"sourcePicture":{"uuid":"00000000-0000-4000-8000-000000000001","url":"https://cdn.example/uploads/asset-1.jpg"}}`)}
+	got, err := s.Preserve(context.Background(), "recipient", snapshot)
+	if err != nil || !strings.Contains(string(got.Content), "https://cdn.example/uploads/asset-1.jpg") || a.calls != 0 {
+		t.Fatalf("received image was copied instead of reused: err=%v calls=%d content=%s", err, a.calls, got.Content)
+	}
+}
+
+func TestForwardMediaDoesNotResolveMismatchedAssetURL(t *testing.T) {
+	s, _, a := newForwardMediaTest()
+	s.Files = forwardMediaFiles{file: models.FileObject{
+		ID: "00000000-0000-4000-8000-000000000001", Purpose: "image", Status: "ready", URL: "https://cdn.example/uploads/private.jpg",
+	}}
+	snapshot := models.ForwardMessageSnapshot{ContentType: 102, Content: json.RawMessage(`{"sourcePicture":{"uuid":"00000000-0000-4000-8000-000000000001","url":"https://cdn.example/uploads/different.jpg"}}`)}
+	if _, err := s.Preserve(context.Background(), "recipient", snapshot); err != nil || a.calls != 1 {
+		t.Fatalf("mismatched asset URL was reused: err=%v archive calls=%d", err, a.calls)
 	}
 }
 

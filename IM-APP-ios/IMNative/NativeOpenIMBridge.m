@@ -114,6 +114,10 @@ static NSDictionary *MessageData(OIMMessageInfo *message) {
              @"status": @(message.status), @"contentType": @(message.contentType),
              @"seq": @(message.seq), @"isRead": @(message.isRead), @"avatar": message.senderFaceUrl ?: @"", @"senderName": message.senderNickname ?: @"",
              @"mediaURL": url, @"thumbnail": thumbnail, @"localPath": local, @"filename": filename, @"duration": @(duration), @"mediaBytes": @(mediaBytes),
+             @"mediaUUID": message.contentType == OIMMessageContentTypeImage ? (message.pictureElem.sourcePicture.uuID ?: @"") :
+                 message.contentType == OIMMessageContentTypeVideo ? (message.videoElem.videoUUID ?: @"") :
+                 message.contentType == OIMMessageContentTypeAudio ? (message.soundElem.uuID ?: @"") :
+                 message.contentType == OIMMessageContentTypeFile ? (message.fileElem.uuID ?: @"") : @"",
              @"videoType": videoType, @"serialized": message.mj_JSONString ?: @""};
 }
 
@@ -419,6 +423,13 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
         case 105: message = [OIMMessageInfo createFileMessageFromFullPath:path fileName:filename]; break;
         default: return nil;
     }
+    return message.clientMsgID.length ? MessageData(message) : nil;
+}
+- (NSDictionary *)createImageByURL:(NSString *)url uuid:(NSString *)uuid type:(NSString *)type width:(NSInteger)width height:(NSInteger)height size:(NSInteger)size {
+    if (!url.length || !uuid.length) return nil;
+    OIMPictureInfo *picture = [OIMPictureInfo new]; picture.uuID = uuid; picture.type = type.length ? type : @"image/jpeg";
+    picture.width = width; picture.height = height; picture.size = size; picture.url = url;
+    OIMMessageInfo *message = [OIMMessageInfo createImageMessageByURL:@"" sourcePicture:picture bigPicture:picture snapshotPicture:picture];
     return message.clientMsgID.length ? MessageData(message) : nil;
 }
 - (NSDictionary *)createQuote:(NSString *)text serialized:(NSString *)serialized {

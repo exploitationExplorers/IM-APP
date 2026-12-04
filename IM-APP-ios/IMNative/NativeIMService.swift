@@ -1075,7 +1075,7 @@ final class NativeIMService {
         try await sendPrepared(data, to: conversation, onPersisted: onPersisted)
     }
 
-    private func sendPrepared(_ data: [String: Any], to conversation: NativeConversation, onPersisted: (() -> Void)? = nil) async throws {
+    private func sendPrepared(_ data: [String: Any], to conversation: NativeConversation, onPersisted: (() -> Void)? = nil, ownedMedia: URL? = nil) async throws {
         guard canSend, conversation.canOpen, let outbox = outbox else { throw NativeChatError.unavailable }
         let current = generation
         guard let message = Self.item(data),
@@ -1083,7 +1083,7 @@ final class NativeIMService {
         let entry = OutboxEntry(clientMsgID: message.id, conversationID: conversation.id, targetID: conversation.target,
             sessionType: conversation.type, text: message.text, serializedMessage: serialized, createdAt: message.timestamp)
         do { try await outbox.prepare(entry) } catch { throw NativeChatError.persistence }
-        if let media = message.media, let file = ownedMediaURL(media.localPath), let root = storageDirectory {
+        if let file = ownedMedia ?? message.media.flatMap({ ownedMediaURL($0.localPath) }), let root = storageDirectory {
             imagePaths[entry.clientMsgID] = file.lastPathComponent
             if imagePaths.count > 500 { let keep = Set(outboxEntries.map(\.clientMsgID) + [entry.clientMsgID]); for key in imagePaths.keys.sorted() where imagePaths.count > 500 && !keep.contains(key) { imagePaths.removeValue(forKey: key) } }
             try? JSONEncoder().encode(imagePaths).write(to: root.appendingPathComponent("outbox/image-paths.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -1356,9 +1356,43 @@ final class NativeIMService {
               let root = storageDirectory else { return nil }
         return ownedMediaURL(root.appendingPathComponent("media").appendingPathComponent(name).path)
     }
+
+    private func imageUploadContentType(filename: String, data: Data) -> String {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let identifier = CGImageSourceGetType(source) as String?,
+           let type = UTType(identifier),
+           let mime = type.preferredMIMEType,
+           mime.hasPrefix("image/") {
+            return mime
+        }
+        let extensionName = URL(fileURLWithPath: filename).pathExtension
+        if let mime = UTType(filenameExtension: extensionName, conformingTo: .image)?.preferredMIMEType,
+           mime.hasPrefix("image/") {
+            return mime
+        }
+        return "image/jpeg"
+    }
+
     func sendMedia(kind: Int, file: URL, filename: String, duration: Int = 0, snapshot: URL? = nil, to conversation: NativeConversation, onPersisted: (() -> Void)? = nil) async throws {
         guard let owned = ownedMediaURL(file.path) else { throw NativeChatError.invalidMessage }
         if let snapshot = snapshot, ownedMediaURL(snapshot.path) == nil { throw NativeChatError.invalidMessage }
+        // Business-upload images get a durable file ID before the OpenIM send.
+        // Forwarding can then reuse that ID/URL instead of copying the object
+        // through /forward-media/preserve for every request.
+        if kind == 102 {
+            let data = try Data(contentsOf: owned, options: .mappedIfSafe)
+            if data.count <= 20 * 1024 * 1024,
+               let image = UIImage(data: data),
+               let uploaded = try? await business.upload(data: data, filename: filename, contentType: imageUploadContentType(filename: filename, data: data), purpose: "image"),
+               let url = uploaded.url, !url.isEmpty {
+                let width = Int(image.size.width.rounded(.down)), height = Int(image.size.height.rounded(.down))
+                if let message = bridge.createImageByURL(url, uuid: uploaded.id, type: uploaded.contentType ?? "image/jpeg",
+                                                         width: width, height: height, size: uploaded.size.map(Int.init) ?? data.count) {
+                    try await sendPrepared(message, to: conversation, onPersisted: onPersisted, ownedMedia: owned)
+                    return
+                }
+            }
+        }
         guard let message = bridge.createMedia(kind: kind, path: owned.path, filename: filename, duration: duration,
                                                snapshot: snapshot?.path ?? "") else { throw NativeChatError.invalidMessage }
         try await sendPrepared(message, to: conversation, onPersisted: onPersisted)

@@ -62,6 +62,19 @@ func (r *FileRepo) FindByID(ctx context.Context, fileID, ownerID string) (models
 	return f, err
 }
 
+// FindReadyByID resolves a stable media ID carried by a message being
+// forwarded. The authenticated user may be forwarding an image uploaded by
+// another participant, so unlike FindByID this lookup is not owner-scoped.
+func (r *FileRepo) FindReadyByID(ctx context.Context, fileID string) (models.FileObject, error) {
+	var f models.FileObject
+	err := r.DB.QueryRow(ctx, `
+		SELECT id::text, purpose, content_type, size, status, url
+		FROM files WHERE id=$1::uuid AND status='ready'`,
+		fileID,
+	).Scan(&f.ID, &f.Purpose, &f.ContentType, &f.Size, &f.Status, &f.URL)
+	return f, err
+}
+
 func (r *FileRepo) FindReadyAvatarByID(ctx context.Context, fileID, ownerID string) (models.FileObject, error) {
 	var f models.FileObject
 	err := r.DB.QueryRow(ctx, `

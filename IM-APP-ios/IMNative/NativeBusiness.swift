@@ -111,7 +111,13 @@ struct NativeAnnouncement: Decodable { let id: String; let content: String; let 
 struct NativeFavorites: Decodable {
     let id: String; let messageId: String; let type: String; let content: String; let senderId: String; let conversationId: String; let createdAt: String
 }
-struct NativeFileObject: Decodable { let id: String; let url: String?; let thumbnailUrl: String? }
+struct NativeFileObject: Decodable {
+    let id: String
+    let url: String?
+    let thumbnailUrl: String?
+    let contentType: String?
+    let size: Int64?
+}
 struct NativeUpload: Decodable {
     let file: NativeFileObject; let uploadUrl: String; let formUrl: String?; let formData: [String: String]?; let headers: [String: String]?
 }
