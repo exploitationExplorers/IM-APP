@@ -20,9 +20,10 @@ import {
   withForwardImageOriginal,
 } from '@/utils/forwardSnapshot'
 import { safeBack } from '@/utils/nav'
-import { businessUserIdFromIM, ensureIMLogin, imUserId, uploadLocalImageForForward, extractVideoCoverForForward } from '@/utils/openim'
+import { businessUserIdFromIM, ensureIMLogin, imUserId, peerIdFromSingleConversation, uploadLocalImageForForward, extractVideoCoverForForward } from '@/utils/openim'
 import { isApp } from '@/utils/platform'
 import { captureVideoPosterFromUrl, listThumbnailUrl, parseVideoMeta } from '@/utils/chatMedia'
+import { isForwardTargetSelectable } from '@/utils/forwardTargets'
 import ImNavBar from '@/components/ImNavBar.vue'
 
 useAuthGuard()
@@ -112,6 +113,7 @@ onLoad(async () => {
   }
   await Promise.all([
     contactStore.reloadContacts({ keyword: '', sort: 'recent' }).catch(() => undefined),
+    contactStore.ensureFriendIndex(),
     refreshDismissedForwardBlocklist(),
   ])
   tags.value = await fetchContactTags().catch(() => [])
@@ -133,6 +135,16 @@ watch(keyword, () => {
   }, 300)
 })
 
+function isTargetDisabled(item: ForwardTarget) {
+  return !isForwardTargetSelectable(item, contactStore.friendIndexReady, (id) => contactStore.isFriend(id))
+}
+
+function unavailableReason(item: ForwardTarget) {
+  if (!isTargetDisabled(item)) return ''
+  if (!contactStore.friendIndexReady) return '好友关系未核实，暂不能转发'
+  return item.businessUserId ? '非好友，不能转发' : '无法确认好友关系'
+}
+
 const selectedCount = computed(() => {
   if (allFriendsSelected.value) {
     let extra = Math.max(0, contactStore.contactTotal - excludedFriendIds.value.size)
@@ -141,7 +153,7 @@ const selectedCount = computed(() => {
     })
     return extra
   }
-  return selected.value.size
+  return [...selected.value.values()].filter((item) => !isTargetDisabled(item)).length
 })
 
 const listRecent = computed<ForwardTarget[]>(() =>
@@ -154,7 +166,9 @@ const listRecent = computed<ForwardTarget[]>(() =>
       avatar: c.avatar || APP_CONFIG.defaultAvatarUrl,
       conversationId: c.id,
       conversationType: c.type,
-      businessUserId: c.type === 'private' ? businessUserIdFromIM(c.peerUserId || '') || undefined : undefined,
+      businessUserId: c.type === 'private'
+        ? businessUserIdFromIM(c.peerUserId || peerIdFromSingleConversation(c.id, imUserId.value)) || undefined
+        : undefined,
     })),
 )
 
@@ -206,6 +220,8 @@ const filteredList = computed(() => {
   return currentRaw.value.filter((i) => i.name.includes(k))
 })
 
+const selectableList = computed(() => filteredList.value.filter((item) => !isTargetDisabled(item)))
+
 const currentList = computed(() => {
   if (active.value === 'contacts') return filteredList.value
   return filteredList.value.slice(0, visibleLimit.value)
@@ -215,11 +231,12 @@ const allSelectedInView = computed(() => {
   if (active.value === 'contacts' && !keyword.value.trim()) {
     return allFriendsSelected.value && excludedFriendIds.value.size === 0 && contactStore.contactTotal > 0
   }
-  const list = filteredList.value
+  const list = selectableList.value
   return !!list.length && list.every((i) => isSelected(i))
 })
 
 function isSelected(item: ForwardTarget) {
+  if (isTargetDisabled(item)) return false
   if (allFriendsSelected.value && item.kind === 'contact' && item.businessUserId) {
     return !excludedFriendIds.value.has(item.businessUserId)
   }
@@ -227,6 +244,10 @@ function isSelected(item: ForwardTarget) {
 }
 
 function toggle(item: ForwardTarget) {
+  if (isTargetDisabled(item)) {
+    uni.showToast({ title: unavailableReason(item), icon: 'none' })
+    return
+  }
   if (allFriendsSelected.value && item.kind === 'contact' && item.businessUserId) {
     const next = new Set(excludedFriendIds.value)
     if (next.has(item.businessUserId)) next.delete(item.businessUserId)
@@ -263,9 +284,9 @@ function toggleSelectAll() {
   }
   const next = new Map(selected.value)
   if (allSelectedInView.value) {
-    filteredList.value.forEach((i) => next.delete(i.id))
+    selectableList.value.forEach((i) => next.delete(i.id))
   } else {
-    filteredList.value.forEach((i) => next.set(i.id, i))
+    selectableList.value.forEach((i) => next.set(i.id, i))
   }
   selected.value = next
 }
@@ -301,6 +322,7 @@ function collectPlan(): { friendPlan: FriendForwardPlan | null; groupTargets: Fo
   const userIds = new Set<string>()
   const tagIds: string[] = []
   selected.value.forEach((item) => {
+    if (isTargetDisabled(item)) return
     if (item.kind === 'group') {
       groupTargets.push(item)
       return
@@ -335,11 +357,13 @@ function selectedPreviewNames() {
       pushName(item.name)
     })
     selected.value.forEach((item) => {
-      if (item.kind !== 'contact') pushName(item.name)
+      if (item.kind !== 'contact' && !isTargetDisabled(item)) pushName(item.name)
     })
     return names
   }
-  selected.value.forEach((item) => pushName(item.name))
+  selected.value.forEach((item) => {
+    if (!isTargetDisabled(item)) pushName(item.name)
+  })
   return names
 }
 
@@ -664,6 +688,7 @@ function goBack() {
         v-for="item in currentList"
         :key="item.id"
         class="row"
+        :class="{ unavailable: isTargetDisabled(item) }"
         @click="toggle(item)"
       >
         <image
@@ -671,9 +696,17 @@ function goBack() {
           :src="item.avatar"
           mode="aspectFill"
         />
-        <text class="name">
-          {{ item.name }}
-        </text>
+        <view class="name-wrap">
+          <text class="name">
+            {{ item.name }}
+          </text>
+          <text
+            v-if="unavailableReason(item)"
+            class="unavailable-hint"
+          >
+            {{ unavailableReason(item) }}
+          </text>
+        </view>
         <view
           class="check"
           :class="{ on: isSelected(item) }"
@@ -802,9 +835,25 @@ function goBack() {
 }
 
 .name {
-  flex: 1;
   font-size: 30rpx;
   color: #212121;
+}
+
+.name-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.row.unavailable {
+  opacity: 0.58;
+}
+
+.unavailable-hint {
+  margin-top: 4rpx;
+  color: #a0a4ad;
+  font-size: 22rpx;
 }
 
 .check {
