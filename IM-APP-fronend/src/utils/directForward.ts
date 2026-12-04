@@ -8,6 +8,7 @@ export function createDirectForward<T>(
   targets: DirectForwardTarget[],
   messages: T[],
   send: (conversationId: string, message: T, clientMsgID: string) => Promise<void>,
+  maxConcurrency = 4,
 ) {
   const deliveries = new Map<string, Array<{ clientMsgID: string; sent: boolean }>>()
   const jobs = targets.map((target) => ({ ...target, conversationId: '' }))
@@ -56,7 +57,8 @@ export function createDirectForward<T>(
       }
     }
 
-    await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, run))
+    const concurrency = Math.max(1, Math.floor(maxConcurrency) || 1)
+    await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, run))
     const sentCount = [...deliveries.values()].reduce(
       (total, entries) => total + entries.filter((entry) => entry.sent).length,
       0,

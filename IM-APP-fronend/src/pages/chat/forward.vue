@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { fetchContactTags } from '@/api/contact'
 import { resolveIMGroup, resolveIMGroupByIM } from '@/api/im'
+import { preserveForwardMedia } from '@/api/forward'
 import { useAuthGuard } from '@/composables/useAuthGuard'
 import { APP_CONFIG } from '@/config'
 import { useChatStore } from '@/stores/chat'
@@ -14,12 +15,13 @@ import {
   mergeVideoSnapshotFromChatContent,
   patchVideoSnapshotCover,
   snapshotFromMessage,
+  forwardPicturePayload,
   videoSnapshotNeedsRemoteCover,
   withForwardImageOriginal,
 } from '@/utils/forwardSnapshot'
 import { safeBack } from '@/utils/nav'
 import { businessUserIdFromIM, ensureIMLogin, imUserId, uploadLocalImageForForward, extractVideoCoverForForward } from '@/utils/openim'
-import { isH5 } from '@/utils/platform'
+import { isApp } from '@/utils/platform'
 import { captureVideoPosterFromUrl, listThumbnailUrl, parseVideoMeta } from '@/utils/chatMedia'
 import ImNavBar from '@/components/ImNavBar.vue'
 
@@ -429,21 +431,6 @@ async function resolveGroupTargetIds(groupTargets: ForwardTarget[]) {
   return [...new Set(ids)]
 }
 
-function pictureUrlOf(content: unknown): string {
-  if (!content || typeof content !== 'object') return ''
-  const obj = content as Record<string, unknown>
-  const keys = ['sourcePicture', 'bigPicture', 'snapshotPicture', 'SourcePicture', 'BigPicture', 'SnapshotPicture']
-  for (const key of keys) {
-    const pic = obj[key]
-    if (!pic || typeof pic !== 'object') continue
-    const { url: lower, Url, URL } = pic as { url?: string; Url?: string; URL?: string }
-    const url = String(lower || Url || URL || '').trim()
-    if (/^https?:\/\//i.test(url)) return url
-  }
-  const direct = String(obj.url || obj.Url || obj.URL || '').trim()
-  return /^https?:\/\//i.test(direct) ? direct : ''
-}
-
 function textOfSnapshot(content: unknown): string {
   if (typeof content === 'string') return content.trim()
   if (!content || typeof content !== 'object') return ''
@@ -459,17 +446,20 @@ async function sendDirectNow(
 ) {
   await ensureIMLogin()
   const senderId = imUserId.value
-  const payloads = sources.map((source) => {
+  const payloads = await Promise.all(sources.map(async (source) => {
     if (source.snapshot.contentType === 102) {
-      const url = pictureUrlOf(source.snapshot.content)
-      return url ? { kind: 'image' as const, url } : null
+      // Archive once before fan-out so every target receives a stable URL.
+      // Newer messages also carry the business file UUID and can reuse the upload.
+      const preserved = await preserveForwardMedia(source.snapshot)
+      const picture = forwardPicturePayload(preserved.content)
+      return picture ? { kind: 'image' as const, ...picture } : null
     }
     if (source.snapshot.contentType === 101) {
       const text = textOfSnapshot(source.snapshot.content)
       return text ? { kind: 'text' as const, text } : null
     }
     return null
-  })
+  }))
   const jobs = [
     ...userIds.map((businessId) => ({
       resolveConversation: async () => (await chatStore.enterConversation({ type: 'private', businessId })).id,
@@ -486,13 +476,15 @@ async function sendDirectNow(
       },
     })),
   ]
-  const web = isH5()
   const sendPending = createDirectForward(jobs, payloads, async (conversationId, item, clientMsgID) => {
     if (imUserId.value !== senderId) throw new Error('登录状态已变化，请重新转发')
     if (!item) throw new Error('有消息内容无效，无法转发')
-    if (item.kind === 'image') await chatStore.sendImageUrl(conversationId, item.url, senderId, web ? clientMsgID : undefined)
-    else await chatStore.sendText(conversationId, item.text, senderId)
-  })
+    if (item.kind === 'image') {
+      await chatStore.sendImageUrl(conversationId, item.url, senderId, clientMsgID, item)
+    } else {
+      await chatStore.sendText(conversationId, item.text, senderId)
+    }
+  }, isApp() ? 1 : 4)
 
   while (true) {
     const { sentCount, failedCount, firstError } = await sendPending()

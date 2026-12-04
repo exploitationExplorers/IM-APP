@@ -46,4 +46,82 @@ describe('direct forwarding', () => {
       ['first', 'image-1'], ['first', 'image-2'],
     ])
   })
+
+  it('limits native forwarding to one target at a time when requested', async () => {
+    let active = 0
+    let maxActive = 0
+    const send = vi.fn(async () => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      active -= 1
+    })
+    const run = createDirectForward(
+      [target('first'), target('second'), target('third')],
+      ['image'],
+      send,
+      1,
+    )
+
+    expect(await run()).toMatchObject({ sentCount: 3, failedCount: 0 })
+    expect(maxActive).toBe(1)
+  })
+
+  it.each([
+    { name: 'one image to ten recipients', imageCount: 1, recipientCount: 10 },
+    { name: 'ten images to one recipient', imageCount: 10, recipientCount: 1 },
+    { name: 'ten images to ten recipients', imageCount: 10, recipientCount: 10 },
+  ])('delivers $name without dropping messages', async ({ imageCount, recipientCount }) => {
+    const images = Array.from({ length: imageCount }, (_, index) => `image-${index + 1}`)
+    const targets = Array.from({ length: recipientCount }, (_, index) => target(`recipient-${index + 1}`))
+    const send = vi.fn(async () => {})
+    const run = createDirectForward(targets, images, send)
+
+    expect(await run()).toMatchObject({
+      sentCount: imageCount * recipientCount,
+      failedCount: 0,
+    })
+    expect(send).toHaveBeenCalledTimes(imageCount * recipientCount)
+    for (const image of images) {
+      expect(send.mock.calls.filter(([, sentImage]) => sentImage === image)).toHaveLength(recipientCount)
+    }
+  })
+
+  it('delivers ten images to ten native recipients serially', async () => {
+    let active = 0
+    let maxActive = 0
+    const targets = Array.from({ length: 10 }, (_, index) => target(`recipient-${index + 1}`))
+    const images = Array.from({ length: 10 }, (_, index) => `image-${index + 1}`)
+    const send = vi.fn(async () => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      await Promise.resolve()
+      active -= 1
+    })
+    const run = createDirectForward(targets, images, send, 1)
+
+    expect(await run()).toMatchObject({ sentCount: 100, failedCount: 0 })
+    expect(send).toHaveBeenCalledTimes(100)
+    expect(maxActive).toBe(1)
+  })
+
+  it('retries only the failed delivery in a ten-by-ten forward', async () => {
+    const error = new Error('单条图片发送失败')
+    let shouldFail = true
+    const images = Array.from({ length: 10 }, (_, index) => `image-${index + 1}`)
+    const targets = Array.from({ length: 10 }, (_, index) => target(`recipient-${index + 1}`))
+    const send = vi.fn(async (id: string, image: string, _clientMsgID: string) => {
+      if (id === 'recipient-5' && image === 'image-7' && shouldFail) {
+        shouldFail = false
+        throw error
+      }
+    })
+    const run = createDirectForward(targets, images, send)
+
+    expect(await run()).toEqual({ sentCount: 99, failedCount: 1, firstError: error })
+    const failedDelivery = send.mock.calls.find(([id, image]) => id === 'recipient-5' && image === 'image-7')
+    expect(await run()).toMatchObject({ sentCount: 100, failedCount: 0 })
+    expect(send.mock.calls.at(-1)).toEqual(failedDelivery)
+    expect(send.mock.calls).toHaveLength(101)
+  })
 })

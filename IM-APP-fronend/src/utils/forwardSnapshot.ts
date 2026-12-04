@@ -56,7 +56,7 @@ function contentFromMessage(item: MessageItem, contentType: number, depth: numbe
     case MESSAGE_TYPE.Voice: {
       const elem = asObject(raw.soundElem ?? raw.SoundElem) ?? asObject(stored()) ?? {}
       return {
-        uuid: stringOf(elem, ['uuid', 'UUID']),
+        uuid: stringOf(elem, ['uuid', 'UUID', 'uuID']),
         soundPath: '',
         sourceUrl: preferHttpUrl(
           stringOf(elem, ['sourceUrl', 'SourceUrl', 'SourceURL']),
@@ -69,7 +69,7 @@ function contentFromMessage(item: MessageItem, contentType: number, depth: numbe
     case MESSAGE_TYPE.File: {
       const elem = asObject(raw.fileElem ?? raw.FileElem) ?? asObject(stored()) ?? {}
       return {
-        uuid: stringOf(elem, ['uuid', 'UUID']),
+        uuid: stringOf(elem, ['uuid', 'UUID', 'uuID']),
         filePath: '',
         sourceUrl: preferHttpUrl(
           stringOf(elem, ['sourceUrl', 'SourceUrl', 'SourceURL']),
@@ -375,7 +375,7 @@ function normalizePictureElem(elem: unknown): unknown {
     const p = asObject(value)
     if (!p) return undefined
     return {
-      uuid: stringOf(p, ['uuid', 'UUID']),
+      uuid: stringOf(p, ['uuid', 'UUID', 'uuID']),
       type: stringOf(p, ['type', 'Type']),
       url: stringOf(p, ['url', 'Url', 'URL']),
       size: numberOf(p, ['size', 'Size']),
@@ -426,6 +426,36 @@ export function withForwardImageOriginal(
       bigPicture: withUrl(bigBase, original),
       snapshotPicture: withUrl(displayBase, String(displayUrl || original).trim() || original),
     },
+  }
+}
+
+export interface ForwardPicturePayload {
+  url: string
+  uuid: string
+  type: string
+  size: number
+  width: number
+  height: number
+}
+
+/** Extract stable uploaded-file identity and dimensions from either SDK casing. */
+export function forwardPicturePayload(content: unknown): ForwardPicturePayload | null {
+  const elem = asObject(normalizePictureElem(content))
+  if (!elem) return null
+  const picture =
+    asObject(elem.sourcePicture) ??
+    asObject(elem.bigPicture) ??
+    asObject(elem.snapshotPicture)
+  if (!picture) return null
+  const url = stringOf(picture, ['url', 'Url', 'URL'])
+  if (!/^https?:\/\//i.test(url)) return null
+  return {
+    url,
+    uuid: stringOf(picture, ['uuid', 'UUID', 'uuID']),
+    type: stringOf(picture, ['type', 'Type']) || DEFAULT_PICTURE_TYPE,
+    size: numberOf(picture, ['size', 'Size']),
+    width: numberOf(picture, ['width', 'Width']),
+    height: numberOf(picture, ['height', 'Height']),
   }
 }
 

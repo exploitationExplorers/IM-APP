@@ -2996,10 +2996,22 @@ function ensureFileSourceUrl(
 }
 
 /** 图片 URL 直发（收藏的图片 / 已上传图片不再二次上传） */
-export async function sendImageUrlMessage(target: IMTarget, url: string, clientMsgID?: string): Promise<MessageItem> {
+export async function sendImageUrlMessage(
+  target: IMTarget,
+  url: string,
+  clientMsgID?: string,
+  uploadedPicture?: { uuid?: string; type?: string; size?: number; width?: number; height?: number },
+): Promise<MessageItem> {
   url = url.trim()
   if (!isSharedChatImageUrl(url)) throw new Error('图片地址已失效，请重新选择原图发送')
-  const picture = { uuid: IMSDK.uuid(), type: 'image/jpeg', size: 0, width: 0, height: 0, url }
+  const picture = {
+    uuid: uploadedPicture?.uuid || IMSDK.uuid(),
+    type: uploadedPicture?.type || 'image/jpeg',
+    size: uploadedPicture?.size || 0,
+    width: uploadedPicture?.width || 0,
+    height: uploadedPicture?.height || 0,
+    url,
+  }
   const message = await imCall<MessageItem>(IMMethods.CreateImageMessageByURL, {
     sourcePath: url,
     sourcePicture: picture,

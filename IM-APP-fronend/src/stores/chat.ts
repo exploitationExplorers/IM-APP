@@ -2014,7 +2014,13 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   /** 发送已有 URL 的图片（收藏转发场景，不再二次上传） */
-  async function sendImageUrl(conversationId: string, url: string, senderId: string, clientMsgID?: string) {
+  async function sendImageUrl(
+    conversationId: string,
+    url: string,
+    senderId: string,
+    clientMsgID?: string,
+    uploadedPicture?: { uuid?: string; type?: string; size?: number; width?: number; height?: number },
+  ) {
     const target = targetOf(requireConversation(conversationId))
     const placeholder = placeholderOf(conversationId, senderId, 'image', url)
     if (clientMsgID) placeholder.id = `local_${clientMsgID}`
@@ -2023,7 +2029,7 @@ export const useChatStore = defineStore('chat', () => {
     await sendWithPlaceholder(
       conversationId,
       placeholder,
-      () => sendImageUrlMessage(target, url, clientMsgID),
+      () => sendImageUrlMessage(target, url, clientMsgID, uploadedPicture),
       alreadyInserted,
     )
   }

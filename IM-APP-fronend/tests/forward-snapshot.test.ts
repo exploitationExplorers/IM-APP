@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  forwardPicturePayload,
   snapshotFromMessage,
   withForwardImageOriginal,
   withForwardSnapshot,
@@ -151,6 +152,28 @@ describe('cross-platform forward snapshots', () => {
         atUsersInfo: [{ atUserID: 'user', groupNickname: 'name' }],
         quoteMessage: { contentType: 105, fileElem: { sourceUrl: url, fileName: 'a.zip' } },
       },
+    })
+  })
+
+  it.each(['uuid', 'UUID', 'uuID'])('keeps uploaded image identity from %s native field casing', (key) => {
+    expect(
+      forwardPicturePayload({
+        SourcePicture: {
+          [key]: 'uploaded-file-id',
+          Url: 'https://cdn.example/image.jpg',
+          Type: 'image/png',
+          Size: 1234,
+          Width: 640,
+          Height: 480,
+        },
+      }),
+    ).toEqual({
+      url: 'https://cdn.example/image.jpg',
+      uuid: 'uploaded-file-id',
+      type: 'image/png',
+      size: 1234,
+      width: 640,
+      height: 480,
     })
   })
 })
