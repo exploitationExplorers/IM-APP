@@ -136,7 +136,7 @@ fun UniParityApp(model: BootstrapViewModel = viewModel()) {
         login && authRoute != null -> NativeAuthPage(authRoute!!,model,endpoint,{authRoute=null},{legal=it})
         login -> UniLogin(state, endpoint, model, onDebug = { debugOpen = true }, onLegal = { legal = it }, onAuth = { authRoute=it }, toast = toast)
         officialAnnouncementsOpen -> OfficialAnnouncementsScreen(model, state.chat.sessionTag) { officialAnnouncementsOpen = false }
-        globalSearch -> NativeGlobalChatSearch({globalSearch=false},model::searchAllMessages,{hit->globalSearch=false;model.openSearchHit(hit)},state.chat.friendRemarks)
+        globalSearch -> NativeGlobalChatSearch({globalSearch=false},model::searchAllMessages,model::searchGroupMemberMatches,model::resolveGroupMatch,{im,group,keyword,page,done->model.searchPeerMessages(im,group,keyword,emptyList(),page,40,{true},done)},{im,group,title,avatar,message->globalSearch=false;model.openPeerMessage(im,group,title,avatar,message)},state.chat.friendRemarks)
         chatPicker != null && state.chat.active != null -> {
             val mode=chatPicker!!
             NativeChatPicker(mode,state.chat.active!!.title,{chatPicker=null},

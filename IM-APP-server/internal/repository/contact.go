@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"im-app-server/internal/models"
@@ -75,6 +76,98 @@ func (r *ContactRepo) ListContacts(ctx context.Context, uid, keyword, sort, curs
 		page.NextCursor = page.Items[len(page.Items)-1].ID
 	}
 	return page, nil
+}
+
+type groupMemberNameRow struct {
+	ID, Name, Avatar, Member string
+}
+
+// SearchGroupMemberNames 只查当前用户仍在的群，匹配成员昵称或群昵称。
+func (r *ContactRepo) SearchGroupMemberNames(ctx context.Context, uid, keyword string) ([]models.GroupMemberMatch, error) {
+	rows, err := r.DB.Query(ctx, `
+		SELECT id, name, avatar, member FROM (
+			SELECT g.public_id AS id, g.name, g.avatar,
+			       COALESCE(NULLIF(TRIM(m.nickname), ''), u.nickname) AS member,
+			       0 AS kind
+			FROM group_members mine
+			JOIN groups g ON g.id = mine.group_id
+			JOIN group_members m ON m.group_id = g.id AND COALESCE(m.status,'active')='active'
+			JOIN users u ON u.id = m.user_id
+			WHERE mine.user_id=$1::uuid
+			  AND COALESCE(mine.status,'active')='active'
+			  AND COALESCE(g.status,'active')='active'
+			  AND COALESCE(NULLIF(TRIM(m.nickname), ''), u.nickname) ILIKE '%'||$2||'%' ESCAPE '\'
+			UNION ALL
+			SELECT g.public_id, g.name, g.avatar, '', 1
+			FROM group_members mine
+			JOIN groups g ON g.id = mine.group_id
+			WHERE mine.user_id=$1::uuid
+			  AND COALESCE(mine.status,'active')='active'
+			  AND COALESCE(g.status,'active')='active'
+			  AND g.name ILIKE '%'||$2||'%' ESCAPE '\'
+		) matched
+		ORDER BY kind, id, member
+		LIMIT 300`, uid, keyword)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []groupMemberNameRow
+	for rows.Next() {
+		var item groupMemberNameRow
+		if err := rows.Scan(&item.ID, &item.Name, &item.Avatar, &item.Member); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return collapseGroupMemberNames(items, 40, 8), nil
+}
+
+func collapseGroupMemberNames(rows []groupMemberNameRow, groupLimit, nameLimit int) []models.GroupMemberMatch {
+	if groupLimit <= 0 {
+		groupLimit = 40
+	}
+	if nameLimit <= 0 {
+		nameLimit = 8
+	}
+	index := map[string]int{}
+	items := make([]models.GroupMemberMatch, 0)
+	for _, row := range rows {
+		if row.ID == "" {
+			continue
+		}
+		name := strings.TrimSpace(row.Member)
+		at, ok := index[row.ID]
+		if !ok {
+			if len(items) >= groupLimit {
+				continue
+			}
+			index[row.ID] = len(items)
+			members := []string{}
+			if name != "" {
+				members = []string{name}
+			}
+			items = append(items, models.GroupMemberMatch{ID: row.ID, Name: row.Name, Avatar: row.Avatar, Members: members})
+			continue
+		}
+		if name == "" || len(items[at].Members) >= nameLimit {
+			continue
+		}
+		dup := false
+		for _, existing := range items[at].Members {
+			if existing == name {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			items[at].Members = append(items[at].Members, name)
+		}
+	}
+	return items
 }
 
 func (r *ContactRepo) ListGroups(ctx context.Context, uid, role, cursor string, limit int) (models.GroupPage, error) {

@@ -62,6 +62,17 @@ func (s *ContactService) ListGroups(ctx context.Context, uid, role, cursor strin
 	return s.Contacts.ListGroups(ctx, uid, role, cursor, limit)
 }
 
+func (s *ContactService) SearchGroupMemberMatches(ctx context.Context, uid, keyword string) ([]models.GroupMemberMatch, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return []models.GroupMemberMatch{}, nil
+	}
+	if utf8.RuneCountInString(keyword) > 32 {
+		return nil, ErrInvalidContactQuery
+	}
+	return s.Contacts.SearchGroupMemberNames(ctx, uid, escapeLike(keyword))
+}
+
 func (s *ContactService) ListFriendRequests(ctx context.Context, uid, direction string) (models.FriendRequestList, error) {
 	if direction == "" {
 		direction = "received"

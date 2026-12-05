@@ -95,6 +95,15 @@ type GroupPreview struct {
 	Status         string `json:"status,omitempty"`
 }
 
+// GroupMemberMatch 是当前用户所在群里，昵称或群昵称命中关键字的群。
+// Members 只放命中的名字，供搜索页显示「包含」。
+type GroupMemberMatch struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Avatar  string   `json:"avatar"`
+	Members []string `json:"members"`
+}
+
 // GroupPage 群列表分页
 type GroupPage struct {
 	Items      []GroupPreview `json:"items"`

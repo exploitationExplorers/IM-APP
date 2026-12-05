@@ -2401,6 +2401,50 @@ class ChatController(
             },onFailure={ done(Result.failure(it)) })
         } }
     }
+    fun searchGroupMemberMatches(keyword:String,done:(Result<List<GroupMemberMatch>>)->Unit) {
+        val api=business ?: return done(Result.failure(IllegalStateException("业务服务尚未就绪")))
+        val t=ticket ?: return done(Result.failure(IllegalStateException("请先登录")))
+        val query=keyword.trim()
+        if(query.isEmpty())return done(Result.success(emptyList()))
+        businessIO.execute {
+            val result=runCatching {
+                val response=api.request("GET","/groups/member-matches",query=mapOf("keyword" to query)).asJsonObject
+                (response.getAsJsonArray("items") ?: JsonArray()).mapNotNull { element ->
+                    val item=element.asJsonObject
+                    val members=(item.getAsJsonArray("members") ?: JsonArray()).mapNotNull { runCatching { it.asString }.getOrNull()?.trim() }.filter { it.isNotEmpty() }
+                    val id=item.string("id")
+                    if(id.isEmpty()||members.isEmpty())null else GroupMemberMatch(id,item.string("name"),item.string("avatar"),members)
+                }
+            }
+            dispatch { if(current(t))done(result) }
+        }
+    }
+    fun resolveGroupMatch(publicId:String,done:(Result<ChatConversation>)->Unit) {
+        val api=business ?: return done(Result.failure(IllegalStateException("业务服务尚未就绪")))
+        val t=ticket ?: return done(Result.failure(IllegalStateException("请先登录")))
+        businessIO.execute {
+            val result=runCatching {
+                val peer=api.request("GET","/im/groups/$publicId").asJsonObject
+                val canChat=peer.get("canChat")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+                check(canChat) { "暂时无法打开这个群" }
+                peer.string("imGroupId").also { check(it.isNotEmpty()) { "群聊暂不可用" } }
+            }
+            dispatch {
+                if(!current(t))return@dispatch
+                result.fold(onSuccess={ im ->
+                    gateway.peer(im,true) { opened -> dispatch {
+                        if(!current(t))return@dispatch
+                        done(opened)
+                    } }
+                },onFailure={ done(Result.failure(it)) })
+            }
+        }
+    }
+    fun openGroupMatch(publicId:String) {
+        resolveGroupMatch(publicId) { result ->
+            result.fold(onSuccess={ open(it) },onFailure={ emit(snapshot.copy(error=it.message ?: "无法打开群聊")) })
+        }
+    }
     fun openSearchHit(hit:ChatGlobalHit) {
         if(!boundaryReady(hit.conversation.target)||!permits(hit.conversation.target,hit.message)||tombstones[hit.message.id]==true) { emit(snapshot.copy(error="该搜索结果已不在可见范围，请重新搜索"));return }
         open(hit.conversation)

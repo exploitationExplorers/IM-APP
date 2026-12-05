@@ -535,6 +535,7 @@ func main() {
 			auth.PUT("/contact-tags/:tagId/members", contactH.SetTagMembers)
 
 			auth.GET("/groups", contactH.ListGroups)
+			auth.GET("/groups/member-matches", contactH.SearchGroupMemberMatches)
 			auth.POST("/groups", groupH.Create)
 			auth.POST("/groups/qrcode/resolve", groupH.ResolveQRCode)
 			auth.POST("/groups/qrcode/join", groupH.JoinByQRCode)

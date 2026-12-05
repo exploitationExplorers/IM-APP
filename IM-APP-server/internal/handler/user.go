@@ -220,6 +220,23 @@ func (h *ContactHandler) ListContacts(c *gin.Context) {
 	response.OK(c, page)
 }
 
+func (h *ContactHandler) SearchGroupMemberMatches(c *gin.Context) {
+	uid := middleware.UserID(c)
+	items, err := h.Svc.SearchGroupMemberMatches(c.Request.Context(), uid, c.Query("keyword"))
+	if err != nil {
+		if errors.Is(err, service.ErrInvalidContactQuery) {
+			response.Fail(c, http.StatusBadRequest, "参数错误")
+			return
+		}
+		response.Fail(c, http.StatusInternalServerError, "查询失败")
+		return
+	}
+	if items == nil {
+		items = []models.GroupMemberMatch{}
+	}
+	response.OK(c, gin.H{"items": items})
+}
+
 func (h *ContactHandler) ListGroups(c *gin.Context) {
 	uid := middleware.UserID(c)
 	role := c.Query("role")

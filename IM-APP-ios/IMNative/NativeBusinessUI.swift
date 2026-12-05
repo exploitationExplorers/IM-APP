@@ -17,6 +17,10 @@ struct NativeBusinessRow {
     var destructive = false
     var checked: Bool? = nil
     var toggle: ((Bool) -> Void)? = nil
+    /// 头像行右侧时间，例如「3天前」。
+    var meta = ""
+    /// 副标题里需要标成主题色的关键字。
+    var highlight = ""
     var action: (() -> Void)? = nil
 }
 
@@ -141,21 +145,23 @@ private final class NativeBusinessCell: UITableViewCell {
     private let name = UILabel(); private let valueLabel = UILabel(); private let icon = UIImageView()
     private let avatarBackground = UIView()
     private let avatar = NativeRemoteImageView(); private let arrow = UIImageView(image: NativeUITheme.image("uni_mine_icon_chevron"))
-    private let check = UILabel(); private let control = NativeParityToggle(); private let line = UIView()
+    private let check = UILabel(); private let control = NativeParityToggle(); private let line = UIView(); private let meta = UILabel()
     private var represented: NativeBusinessRow?
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: .default, reuseIdentifier: reuseIdentifier)
-        [name, valueLabel, icon, avatarBackground, avatar, arrow, check, control, line, badge].forEach { contentView.addSubview($0) }
+        [name, valueLabel, icon, avatarBackground, avatar, arrow, check, control, line, badge, meta].forEach { contentView.addSubview($0) }
         icon.contentMode = .scaleAspectFit; avatar.contentMode = .scaleAspectFill; avatar.clipsToBounds = true
         avatarBackground.backgroundColor = UIColor(hex: 0xe9f2ff)
         arrow.contentMode = .scaleAspectFit; check.text = "✓"; check.textAlignment = .center; check.textColor = NativeUITheme.accent
         name.lineBreakMode = .byTruncatingTail; valueLabel.lineBreakMode = .byTruncatingTail; valueLabel.textColor = NativeUITheme.secondary
+        meta.textAlignment = .right; meta.textColor = NativeUITheme.secondary; meta.lineBreakMode = .byTruncatingTail
         line.backgroundColor = NativeUITheme.line; backgroundColor = NativeUITheme.surface; contentView.backgroundColor = NativeUITheme.surface
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func prepareForReuse() { super.prepareForReuse(); avatar.cancel(); control.change = nil; represented = nil }
     func configure(_ row: NativeBusinessRow, policy: MediaURLPolicy) {
-        represented = row; name.text = row.title; valueLabel.text = row.detail
+        represented = row; name.text = row.title; valueLabel.attributedText = nil; valueLabel.text = row.detail; valueLabel.textColor = NativeUITheme.secondary
+        meta.text = row.meta; meta.isHidden = row.meta.isEmpty
         badge.setCount(row.badgeCount ?? 0)
         badge.accessibilityLabel = "待审核入群申请"
         badge.accessibilityValue = row.badgeCount.map(String.init)
@@ -173,7 +179,7 @@ private final class NativeBusinessCell: UITableViewCell {
         control.change = { [weak self] next in self?.control.value = row.checked ?? false; row.toggle?(next) }
         control.accessibilityLabel = row.title
         check.isHidden = row.toggle != nil || row.checked != true
-        arrow.isHidden = row.action == nil || row.toggle != nil || row.checked != nil
+        arrow.isHidden = row.action == nil || row.toggle != nil || row.checked != nil || !row.meta.isEmpty
         selectionStyle = row.action == nil ? .none : .default; setNeedsLayout()
     }
     override func layoutSubviews() {
@@ -185,6 +191,12 @@ private final class NativeBusinessCell: UITableViewCell {
         if !control.isHidden { control.frame = CGRect(x: right - 72 * r, y: 0, width: 88 * r, height: height); right -= 88 * r }
         else if !check.isHidden { check.frame = CGRect(x: right - 40 * r, y: 0, width: 40 * r, height: height); right -= 52 * r }
         else if !arrow.isHidden { arrow.frame = CGRect(x: right - 40 * r, y: (height - 40 * r) / 2, width: 40 * r, height: 40 * r); right -= 56 * r }
+        if !meta.isHidden {
+            meta.font = .systemFont(ofSize: 24 * r)
+            let metaWidth = min(160 * r, max(72 * r, meta.sizeThatFits(CGSize(width: 200 * r, height: height)).width))
+            meta.frame = CGRect(x: right - metaWidth, y: 0, width: metaWidth, height: height)
+            right -= metaWidth + 16 * r
+        }
         if !badge.isHidden {
             let badgeWidth: CGFloat = (row.badgeCount ?? 0) > 99 ? 56 * r : 36 * r
             badge.frame = CGRect(x: right - badgeWidth, y: (height - 36 * r) / 2, width: badgeWidth, height: 36 * r)
@@ -207,6 +219,21 @@ private final class NativeBusinessCell: UITableViewCell {
             let available = max(0, right - left), detailWidth = row.detail.isEmpty ? 0 : min(available * 0.53, valueLabel.sizeThatFits(CGSize(width: available, height: height)).width)
             name.frame = CGRect(x: left, y: 0, width: max(0, available - detailWidth - (detailWidth > 0 ? 16 * r : 0)), height: height)
             valueLabel.textAlignment = .right; valueLabel.frame = CGRect(x: right - detailWidth, y: 0, width: detailWidth, height: height)
+        }
+        if !row.highlight.isEmpty {
+            func marked(_ label: UILabel, _ text: String, _ color: UIColor) {
+                guard !text.isEmpty, text.range(of: row.highlight, options: [.caseInsensitive, .diacriticInsensitive]) != nil else { return }
+                let font = label.font ?? .systemFont(ofSize: 28 * r)
+                let styled = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+                var search = text.startIndex
+                while search < text.endIndex, let found = text.range(of: row.highlight, options: [.caseInsensitive, .diacriticInsensitive], range: search..<text.endIndex) {
+                    styled.addAttribute(.foregroundColor, value: NativeUITheme.accent, range: NSRange(found, in: text))
+                    search = found.upperBound
+                }
+                label.attributedText = styled
+            }
+            marked(name, row.title, row.destructive ? UIColor(hex: 0xdc2828) : NativeUITheme.body)
+            marked(valueLabel, row.detail, NativeUITheme.secondary)
         }
         line.frame = CGRect(x: left, y: height - 0.5, width: max(0, width - left), height: 0.5)
     }

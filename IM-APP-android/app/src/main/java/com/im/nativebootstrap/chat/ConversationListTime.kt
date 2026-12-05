@@ -22,6 +22,21 @@ internal object ConversationListTime {
         return "${calendar.get(Calendar.YEAR)}年$monthDay"
     }
 
+    /** 全局搜索会话行右侧：今天、昨天、3天前；超过 30 天回到列表日期。 */
+    fun ago(raw: Long, now: Long = System.currentTimeMillis(), zone: TimeZone = TimeZone.getDefault()): String {
+        if (raw <= 0L) return ""
+        val millis = if (raw < 10_000_000_000L) raw * 1000 else raw
+        val then = Calendar.getInstance(zone).apply { timeInMillis = millis }
+        val today = Calendar.getInstance(zone).apply { timeInMillis = now }
+        val days = ((startOfDay(today).timeInMillis - startOfDay(then).timeInMillis) / 86_400_000L).toInt()
+        return when {
+            days <= 0 -> "今天"
+            days == 1 -> "昨天"
+            days < 30 -> "${days}天前"
+            else -> label(raw, now, zone)
+        }
+    }
+
     /** 聊天记录搜索的当天时间，和微信结果行一致：晚上8:04、下午4:40。更早的日期仍用列表规则。 */
     fun searchLabel(raw: Long, now: Long = System.currentTimeMillis(), zone: TimeZone = TimeZone.getDefault()): String {
         if (raw <= 0L) return ""
@@ -44,4 +59,11 @@ internal object ConversationListTime {
 
     private fun sameDay(left: Calendar, right: Calendar) =
         left.get(Calendar.YEAR) == right.get(Calendar.YEAR) && left.get(Calendar.DAY_OF_YEAR) == right.get(Calendar.DAY_OF_YEAR)
+
+    private fun startOfDay(calendar: Calendar) = (calendar.clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
 }

@@ -35,6 +35,7 @@ data class ConversationSnapshotPage(val items: List<ChatConversation>, val end: 
 data class ChatSearchPage(val messages: List<ChatMessage>, val page: Int, val end: Boolean)
 data class ChatGlobalHit(val conversation:ChatConversation,val message:ChatMessage)
 data class ChatGlobalSearchPage(val hits:List<ChatGlobalHit>,val page:Int,val end:Boolean)
+data class GroupMemberMatch(val id:String,val name:String,val avatar:String,val members:List<String>)
 data class ChatPickerItem(val id:String,val title:String,val type:String,val content:String="",val avatar:String="",val nickname:String=title)
 data class ChatPickerPage(val items:List<ChatPickerItem>,val page:Int,val nextCursor:String="",val end:Boolean)
 class ChatFailure(val code: Int, message: String = "聊天请求未完成（$code），可稍后重试。") : Exception(message)

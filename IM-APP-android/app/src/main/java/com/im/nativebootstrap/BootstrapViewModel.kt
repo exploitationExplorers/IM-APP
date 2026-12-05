@@ -625,6 +625,15 @@ class BootstrapViewModel(application: Application) : AndroidViewModel(applicatio
         val tag=operation
         chatAction{chatController.searchAllMessages(keyword,page,count){result->main.post{if(tag==operation)done(result)}}}
     }
+    fun searchGroupMemberMatches(keyword:String,done:(Result<List<GroupMemberMatch>>)->Unit) {
+        val tag=operation
+        chatAction{chatController.searchGroupMemberMatches(keyword){result->main.post{if(tag==operation)done(result)}}}
+    }
+    fun openGroupMatch(publicId:String) {if(state.value.authenticated)chatAction{chatController.openGroupMatch(publicId)}}
+    fun resolveGroupMatch(publicId:String,done:(Result<ChatConversation>)->Unit) {
+        val tag=operation
+        chatAction{chatController.resolveGroupMatch(publicId){result->main.post{if(tag==operation)done(result)}}}
+    }
     fun openSearchHit(hit:ChatGlobalHit) {if(state.value.authenticated)chatAction{chatController.openSearchHit(hit)}}
     fun openPeerMessage(imId:String,group:Boolean,title:String,avatar:String,message:ChatMessage) {if(state.value.authenticated)chatAction{chatController.openPeerMessage(imId,group,title,avatar,message)}}
     fun loadForwardTargets(tab:String,keyword:String,cursor:String,offset:Int,done:(Result<ChatForwardPage>)->Unit) {

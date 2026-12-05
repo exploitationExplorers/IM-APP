@@ -1191,24 +1191,43 @@ internal fun ChatMentionPanel(keyword:String,load:(String,(Result<ChatMentionPag
     }
 }
 
+private data class SearchDrill(val title:String,val imId:String,val group:Boolean,val avatar:String,val seed:List<ChatMessage>)
+
 @Composable
 fun NativeGlobalChatSearch(
     onBack:()->Unit,
     search:(String,Int,Int,(Result<ChatGlobalSearchPage>)->Unit)->Unit,
-    open:(ChatGlobalHit)->Unit,
+    searchGroups:(String,(Result<List<GroupMemberMatch>>)->Unit)->Unit,
+    resolveGroup:(String,(Result<ChatConversation>)->Unit)->Unit,
+    searchConversation:(String,Boolean,String,Int,(Result<ChatSearchPage>)->Unit)->Unit,
+    openMessage:(String,Boolean,String,String,ChatMessage)->Unit,
     remarks:Map<String,String> = emptyMap(),
 ) {
     var keyword by remember { mutableStateOf("") }
+    var drill by remember { mutableStateOf<SearchDrill?>(null) }
+    BackHandler(enabled=drill!=null) { drill=null }
     var hits by remember { mutableStateOf<List<ChatGlobalHit>>(emptyList()) }
+    var groups by remember { mutableStateOf<List<GroupMemberMatch>>(emptyList()) }
+    var tab by remember { mutableIntStateOf(0) }
     var page by remember { mutableIntStateOf(0) }
     var version by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
+    var groupsLoading by remember { mutableStateOf(false) }
     var end by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var groupError by remember { mutableStateOf<String?>(null) }
+    fun loadGroups(request:Int) {
+        groupsLoading=true;groupError=null
+        searchGroups(keyword) { result -> onUI {
+            if(request!=version)return@onUI
+            groupsLoading=false
+            result.fold(onSuccess={ groups=it },onFailure={ groupError=it.message ?: "群组搜索失败" })
+        } }
+    }
     fun load(reset:Boolean=false) {
-        if(loading&&!reset)return
         if(keyword.isBlank())return
-        if(reset) { version++;hits=emptyList();page=0;end=false }
+        if(reset) { version++;hits=emptyList();groups=emptyList();page=0;end=false;error=null;groupError=null;loadGroups(version) }
+        else if(loading)return
         val request=version;loading=true;error=null
         search(keyword,page+1,60) { result -> onUI {
             if(request!=version)return@onUI
@@ -1216,30 +1235,122 @@ fun NativeGlobalChatSearch(
             result.fold(onSuccess={ next -> hits=(hits+next.hits).distinctBy { it.conversation.target.conversationId+"\u0000"+it.message.id };page=next.page;end=next.end },onFailure={ error=it.message ?: "搜索未完成，可重试" })
         } }
     }
-    LaunchedEffect(keyword) { version++;loading=false;hits=emptyList();page=0;end=false;if(keyword.isNotBlank()) { delay(300);load(true) } }
-    Column(Modifier.fillMaxSize().background(ChatGray).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Row(Modifier.fillMaxWidth().background(C.card).padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
+    LaunchedEffect(keyword) { version++;loading=false;groupsLoading=false;hits=emptyList();groups=emptyList();page=0;end=false;error=null;groupError=null;drill=null;if(keyword.isNotBlank()) { delay(300);load(true) } }
+    val opened=drill
+    if(opened!=null) {
+        NativeSearchDrill(opened,keyword,{ page,done -> searchConversation(opened.imId,opened.group,keyword,page,done) },{ openMessage(opened.imId,opened.group,opened.title,opened.avatar,it) },{ drill=null })
+        return
+    }
+    val chats=hits.groupBy { it.conversation.target.conversationId }.map { (_,items) -> items.maxBy { it.message.time } to items.size }.sortedByDescending { it.first.message.time }
+    Column(Modifier.fillMaxSize().background(C.card).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
             Image(painterResource(R.drawable.uni_icon_back),"返回",Modifier.size(24.dp).clickable(onClick=onBack))
-            BasicTextField(keyword,{ keyword=it.take(200) },Modifier.weight(1f).padding(start=14.dp).clip(RoundedCornerShape(8.dp)).background(C.field).padding(12.dp),singleLine=true,keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={ load(true) }),decorationBox={ inner -> if(keyword.isEmpty())Text("搜索聊天记录",color=ChatHint);inner() })
+            BasicTextField(keyword,{ keyword=it.take(32) },Modifier.weight(1f).padding(start=8.dp).clip(RoundedCornerShape(18.dp)).background(C.field).padding(horizontal=12.dp,vertical=8.dp),singleLine=true,textStyle=TextStyle(fontSize=16.sp,color=C.text),cursorBrush=SolidColor(ChatBlue),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={ load(true) }),decorationBox={ inner -> if(keyword.isEmpty())Text("搜索",color=ChatHint,fontSize=16.sp);inner() })
+            Text("搜索",Modifier.padding(start=10.dp).clickable { load(true) },color=ChatBlue,fontSize=16.sp)
         }
-        Text("搜索本机已同步的全部会话",Modifier.padding(14.dp),fontSize=12.sp,color=ChatHint)
-        error?.let { Text(it,Modifier.fillMaxWidth().background(C.warnBg).padding(12.dp),color=C.warnText,fontSize=13.sp) }
-        LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            items(hits,key={ it.conversation.target.conversationId+"\u0000"+it.message.id }) { hit ->
-                val conversationTitle=hit.conversation.shownTitle(remarks)
-                val group=hit.conversation.target.sessionType==3
-                val sender=hit.message.sender.trim().ifBlank { if(hit.message.mine)"我" else if(group)"群成员" else conversationTitle }
-                val detail=if(group) listOf(conversationTitle,hit.message.text).filter { it.isNotBlank() }.joinToString(" · ") else hit.message.text
-                val senderAvatar=remember(hit.message.serialized,hit.message.text){MessageContents.parse(hit.message.serialized,hit.message.text).avatar}
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(C.card).clickable { open(hit) }.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                    SharedAvatar(senderAvatar.ifBlank { hit.conversation.avatar },Modifier.size(44.dp),senderAvatar.isBlank()&&group)
-                    Column(Modifier.weight(1f).padding(start=12.dp)) { Text(sender,fontSize=15.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis);Text(detail,Modifier.padding(top=5.dp),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp,color=ChatHint) }
-                    Text(ConversationListTime.label(hit.message.time),fontSize=11.sp,color=ChatHint)
+        Row(Modifier.fillMaxWidth().height(44.dp)) {
+            listOf("全部","群组","聊天").forEachIndexed { index,title ->
+                Column(Modifier.weight(1f).fillMaxHeight().clickable { tab=index },horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                    Text(title,color=if(tab==index)ChatBlue else C.text,fontSize=16.sp,fontWeight=if(tab==index)FontWeight.Medium else FontWeight.Normal)
+                    Box(Modifier.padding(top=6.dp).width(28.dp).height(2.dp).background(if(tab==index)ChatBlue else Color.Transparent))
                 }
             }
-            item { TextButton(onClick={ load() },enabled=!loading&&!end&&keyword.isNotBlank(),modifier=Modifier.fillMaxWidth()) { Text(if(loading)"搜索中…" else if(end)if(hits.isEmpty())"未找到消息" else "没有更多记录" else if(keyword.isBlank())"请输入关键字" else "加载更多") } }
+        }
+        LazyColumn(Modifier.weight(1f).background(C.page)) {
+            if(tab!=2 && (groups.isNotEmpty()||groupsLoading||groupError!=null||tab==1)) {
+                item { Text("群组",Modifier.padding(start=16.dp,top=14.dp,bottom=6.dp),fontSize=13.sp,color=ChatHint) }
+                if(groupError!=null)item { Text(groupError.orEmpty(),Modifier.fillMaxWidth().clickable { load(true) }.padding(16.dp),color=C.warnText,fontSize=14.sp) }
+                else if(groups.isEmpty())item { Text(if(groupsLoading)"正在搜索群组…" else "没有匹配的群组",Modifier.padding(16.dp),fontSize=14.sp,color=ChatHint) }
+                items(groups,key={ "group-"+it.id }) { match ->
+                    Row(Modifier.fillMaxWidth().background(C.card).clickable { resolveGroup(match.id) { result -> onUI { result.fold(onSuccess={ conv -> val im=conv.target.groupId.ifBlank { conv.target.userId }; if(im.isBlank()) groupError="群聊暂不可用" else drill=SearchDrill(match.name.ifBlank { conv.shownTitle(remarks) }.ifBlank { "群聊" },im,true,match.avatar.ifBlank { conv.avatar },hits.filter { it.conversation.target.groupId==conv.target.groupId }.map { it.message }) },onFailure={ groupError=it.message ?: "无法打开群聊" }) } } }.padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                        SharedAvatar(match.avatar,Modifier.size(44.dp),true)
+                        Column(Modifier.weight(1f).padding(start=12.dp)) {
+                            HighlightedLine(match.name.ifBlank { "群聊" },keyword,color=C.text,size=16.sp)
+                            if(match.members.isNotEmpty())HighlightedLine("包含: "+match.members.joinToString(", "),keyword,Modifier.padding(top=4.dp))
+                        }
+                    }
+                }
+            }
+            if(tab!=1 && (chats.isNotEmpty()||loading||error!=null||tab==2||keyword.isNotBlank())) {
+                item { Text("聊天",Modifier.padding(start=16.dp,top=14.dp,bottom=6.dp),fontSize=13.sp,color=ChatHint) }
+                if(error!=null&&chats.isEmpty())item { Text(error.orEmpty(),Modifier.fillMaxWidth().clickable { load(true) }.padding(16.dp),color=C.warnText,fontSize=14.sp) }
+                else if(chats.isEmpty())item { Text(if(loading)"正在搜索本机聊天记录…" else if(keyword.isBlank())"请输入关键字" else "本机没有匹配的聊天记录",Modifier.padding(16.dp),fontSize=14.sp,color=ChatHint) }
+                items(chats,key={ it.first.conversation.target.conversationId }) { (hit,count) ->
+                    val title=hit.conversation.shownTitle(remarks).ifBlank { "聊天" }
+                    val group=hit.conversation.target.sessionType==3
+                    Row(Modifier.fillMaxWidth().background(C.card).clickable { val im=if(group) hit.conversation.target.groupId else hit.conversation.target.userId; if(im.isNotBlank()) drill=SearchDrill(title,im,group,hit.conversation.avatar,hits.filter { it.conversation.target.conversationId==hit.conversation.target.conversationId }.map { it.message }) }.padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                        SharedAvatar(hit.conversation.avatar,Modifier.size(44.dp),group)
+                        Column(Modifier.weight(1f).padding(start=12.dp,end=8.dp)) {
+                            Text(title,fontSize=16.sp,color=C.text,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text("${count}则相关聊天记录",Modifier.padding(top=4.dp),fontSize=13.sp,color=ChatHint,maxLines=1)
+                        }
+                        Text(ConversationListTime.ago(hit.message.time),fontSize=12.sp,color=ChatHint)
+                    }
+                }
+                if(tab!=1&&keyword.isNotBlank()&&!end)item { Text(if(loading)"搜索中…" else "继续搜索更早记录",Modifier.fillMaxWidth().clickable(enabled=!loading) { load() }.padding(vertical=16.dp),color=ChatBlue,fontSize=14.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center) }
+            }
         }
     }
+}
+
+@Composable
+private fun NativeSearchDrill(scope:SearchDrill,keyword:String,search:(Int,(Result<ChatSearchPage>)->Unit)->Unit,open:(ChatMessage)->Unit,onBack:()->Unit) {
+    var messages by remember(scope.imId,keyword) { mutableStateOf(scope.seed.distinctBy { it.id }.sortedByDescending { it.time }) }
+    var page by remember(scope.imId,keyword) { mutableIntStateOf(0) }
+    var end by remember(scope.imId,keyword) { mutableStateOf(false) }
+    var loading by remember(scope.imId,keyword) { mutableStateOf(false) }
+    var error by remember(scope.imId,keyword) { mutableStateOf<String?>(null) }
+    fun load(reset:Boolean) {
+        if(loading&&!reset)return
+        val request=if(reset)1 else page+1
+        loading=true;error=null
+        search(request) { result -> onUI {
+            loading=false
+            result.fold(onSuccess={ next -> messages=(if(reset)scope.seed else messages).plus(next.messages).distinctBy { it.id }.sortedByDescending { it.time }; page=next.page; end=next.end },onFailure={ error=it.message ?: "搜索未完成，可重试" })
+        } }
+    }
+    LaunchedEffect(scope.imId,keyword) { load(true) }
+    Column(Modifier.fillMaxSize().background(C.card).statusBarsPadding().navigationBarsPadding()) {
+        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.uni_icon_back),"返回",Modifier.size(24.dp).clickable(onClick=onBack))
+            Text(scope.title,Modifier.weight(1f).padding(start=8.dp),fontSize=17.sp,fontWeight=FontWeight.Medium,color=C.text,maxLines=1,overflow=TextOverflow.Ellipsis)
+        }
+        Text("\"$keyword\" ${messages.size}则相关聊天记录",Modifier.padding(horizontal=16.dp,vertical=8.dp),fontSize=14.sp,color=ChatHint)
+        error?.let { Text(it,Modifier.fillMaxWidth().clickable { load(messages.isEmpty()) }.padding(horizontal=16.dp,vertical=8.dp),color=C.warnText,fontSize=14.sp) }
+        LazyColumn(Modifier.weight(1f).background(C.page)) {
+            items(messages,key={ it.id }) { message ->
+                val sender=message.sender.trim().ifBlank { if(message.mine)"我" else "群成员" }
+                val avatar=remember(message.serialized,message.text){ MessageContents.parse(message.serialized,message.text).avatar }
+                Row(Modifier.fillMaxWidth().background(C.card).clickable { open(message) }.padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                    SharedAvatar(avatar.ifBlank { scope.avatar },Modifier.size(44.dp),avatar.isBlank()&&scope.group)
+                    Column(Modifier.weight(1f).padding(start=12.dp,end=8.dp)) {
+                        Text(sender,fontSize=16.sp,color=C.text,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        if(message.text.isNotBlank())HighlightedLine(message.text,keyword,Modifier.padding(top=4.dp))
+                    }
+                    Text(ConversationListTime.ago(message.time),fontSize=12.sp,color=ChatHint)
+                }
+            }
+            if(messages.isEmpty()&&error==null)item { Text(if(loading)"正在搜索…" else "本会话没有匹配的聊天记录",Modifier.padding(16.dp),fontSize=14.sp,color=ChatHint) }
+            if(keyword.isNotBlank()&&!end)item { Text(if(loading)"搜索中…" else "继续搜索更早记录",Modifier.fillMaxWidth().clickable(enabled=!loading) { load(false) }.padding(vertical=16.dp),color=ChatBlue,fontSize=14.sp,textAlign=androidx.compose.ui.text.style.TextAlign.Center) }
+        }
+    }
+}
+
+@Composable
+private fun HighlightedLine(text:String,keyword:String,modifier:Modifier=Modifier,color:Color=ChatHint,size:androidx.compose.ui.unit.TextUnit=13.sp) {
+    val annotated=buildAnnotatedString {
+        append(text)
+        if(keyword.isNotBlank()) {
+            var start=0
+            while(start<text.length) {
+                val at=text.indexOf(keyword,start,ignoreCase=true)
+                if(at<0)break
+                addStyle(SpanStyle(color=ChatBlue),at,at+keyword.length)
+                start=at+keyword.length
+            }
+        }
+    }
+    Text(annotated,modifier,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=size,color=color)
 }
 
 @Composable
