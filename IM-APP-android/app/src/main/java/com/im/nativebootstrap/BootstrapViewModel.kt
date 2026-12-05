@@ -605,9 +605,9 @@ class BootstrapViewModel(application: Application) : AndroidViewModel(applicatio
             }catch(_:kotlinx.coroutines.CancellationException){}catch(error:Exception){if(tag==operation)done(Result.failure(error))}
         }
     }
-    fun searchPeerMessages(imId:String,group:Boolean,keyword:String,types:List<Int>,page:Int,count:Int,done:(Result<ChatSearchPage>)->Unit) {
+    fun searchPeerMessages(imId:String,group:Boolean,keyword:String,types:List<Int>,page:Int,count:Int,accept:(ChatMessage)->Boolean={ true },done:(Result<ChatSearchPage>)->Unit) {
         val tag=operation
-        chatAction {chatController.searchPeerMessages(imId,group,keyword,types,page,count){result->main.post{if(tag==operation)done(result)}}}
+        chatAction {chatController.searchPeerMessages(imId,group,keyword,types,page,count,accept){result->main.post{if(tag==operation)done(result)}}}
     }
     fun loadChatPicker(mode:String,keyword:String,tab:Int,page:Int,cursor:String,done:(Result<ChatPickerPage>)->Unit) {
         val tag=operation

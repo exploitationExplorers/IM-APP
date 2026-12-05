@@ -59,6 +59,7 @@ internal object ConversationSearch {
         room: Int,
         historyEnded: Boolean,
         previousCursor: String?,
+        accept: (ChatMessage) -> Boolean = { true },
     ): Batch {
         val oldest = messages.minWithOrNull(compareBy<ChatMessage>({ it.time }, { it.id }))?.id
         val advanced = oldest != null && oldest != previousCursor
@@ -66,7 +67,7 @@ internal object ConversationSearch {
         val fresh = mutableListOf<ChatMessage>()
         for (message in messages) {
             if (message.id.isBlank() || !seenNext.add(message.id)) continue
-            if (matches(message, keyword, types)) fresh += message
+            if (matches(message, keyword, types) && accept(message)) fresh += message
         }
         fresh.sortWith(compareByDescending<ChatMessage> { it.time }.thenByDescending { it.id })
         val limit = room.coerceAtLeast(0)

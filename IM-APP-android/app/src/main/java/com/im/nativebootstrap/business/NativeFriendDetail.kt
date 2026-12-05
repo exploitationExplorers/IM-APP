@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.im.nativebootstrap.BootstrapViewModel
+import com.im.nativebootstrap.NativeChatArchive
 import com.im.nativebootstrap.R
 import com.im.nativebootstrap.chat.ChatConversation
 import com.im.nativebootstrap.media.SharedAvatar
@@ -63,6 +64,7 @@ private val FriendBlue get()=C.primaryText
     var settingsError by remember(r){mutableStateOf("")}
     var busy by remember(r){mutableStateOf(false)}
     var note by remember(r){mutableStateOf("")}
+    var searchOpen by remember(r){mutableStateOf(false)}
     val name=d.text("remark").ifBlank{d.text("nickname")}
     val groups=elements(d.get("commonGroups"))
     fun toast(text:String){NativeNotices.show(text)}
@@ -72,6 +74,14 @@ private val FriendBlue get()=C.primaryText
         val current=conversation?:return
         busy=true;note=""
         model.updateConversation(current,pinned,muted){result->busy=false;result.fold({conversation=current.copy(pinned=pinned?:current.pinned,muted=muted?:current.muted)},{note=it.message?:"设置未完成"})}
+    }
+    val activeConversation=conversation
+    val searchUserId=activeConversation?.target?.userId?.takeIf { it.isNotBlank() } ?: d.text("imUserId")
+    if(searchOpen&&searchUserId.isNotBlank()){
+        NativeChatArchive("搜索聊天记录",false,{searchOpen=false},{keyword,types,page,count,accept,done->
+            model.searchPeerMessages(searchUserId,false,keyword,types,page,count,accept,done)
+        },{message->model.openPeerMessage(searchUserId,false,activeConversation?.title?:name,activeConversation?.avatar?:d.text("avatar"),message)})
+        return
     }
     LaunchedEffect(r){loadSettings()}
     Box(Modifier.fillMaxSize().background(FriendPage)) {
@@ -129,6 +139,8 @@ private val FriendBlue get()=C.primaryText
                             }}
                         }
                         Column(Modifier.fillMaxWidth().padding(top=(24*s).dp).clip(RoundedCornerShape((24*s).dp)).background(C.card)){
+                            FriendInfoRow("搜索聊天记录",arrow=true,onClick={if(searchUserId.isBlank())toast("聊天身份未就绪，请稍后重试") else searchOpen=true})
+                            HorizontalDivider(color=C.field,thickness=s.dp)
                             ToggleRow("消息免打扰",conversation?.muted?:false,enabled=conversation!=null&&!busy){updateSettings(muted=it)}
                             HorizontalDivider(color=C.field,thickness=s.dp)
                             ToggleRow("置顶聊天",conversation?.pinned?:false,enabled=conversation!=null&&!busy){updateSettings(pinned=it)}

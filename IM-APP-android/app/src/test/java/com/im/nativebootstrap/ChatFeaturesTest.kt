@@ -468,6 +468,23 @@ class ChatFeaturesTest {
         h.gateway.historyDone(Result.success(HistoryPage(listOf(ChatMessage("older","昨天开会",false,100,seq=20)),true)))
         assertEquals(listOf("older"),second!!.messages.map { it.id });assertTrue(second!!.end)
     }
+    @Test fun derivedSearchFilterSkipsLocalPagesWithoutMatches() {
+        val h=Harness(true)
+        var found:ChatSearchPage?=null
+        h.controller.searchPeerMessages("group",true,"开会",listOf(101),1,1,{ it.text.contains("开会") }) { found=it.getOrThrow() }
+        h.gateway.searchDone(Result.success(ChatSearchPage(listOf(ChatMessage("noise","无关",false,200,seq=30,contentType=101)),1,false)))
+        h.gateway.searchDone(Result.success(ChatSearchPage(listOf(ChatMessage("hit","开会",false,100,seq=20,contentType=101)),2,false)))
+        assertEquals(listOf("hit"),found!!.messages.map { it.id });assertFalse(found!!.end)
+    }
+    @Test fun globalSearchRanksExactTextBeforeNewerPartialMatches() {
+        val h=Harness()
+        var result:ChatGlobalSearchPage?=null
+        h.controller.searchAllMessages("hello",1,60) { result=it.getOrThrow() }
+        val exact=ChatGlobalHit(h.gateway.peerResult,ChatMessage("exact","hello",false,1,seq=1))
+        val partial=ChatGlobalHit(h.gateway.peerResult,ChatMessage("partial","hello there",false,2,seq=2))
+        h.gateway.globalDone(Result.success(ChatGlobalSearchPage(listOf(partial,exact),1,true)))
+        assertEquals(listOf("exact","partial"),result!!.hits.map { it.message.id })
+    }
     @Test fun reconnectNeverRequestsAnotherLoginAndDoesNotPretendConnected() {
         val h=Harness();var result:Result<Unit>?=null
         h.controller.reconnect { result=it }

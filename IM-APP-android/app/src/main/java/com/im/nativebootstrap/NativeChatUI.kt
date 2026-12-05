@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -799,7 +800,8 @@ internal fun fileSize(size:Long)=when { size>=1024*1024 -> "%.1f MB".format(size
 
 /** 聊天记录搜索：先出本地索引，索引读尽后继续翻服务端历史。媒体档案仍按类型分页。 */
 @Composable
-fun NativeChatArchive(title:String,media:Boolean,onBack:()->Unit,search:(String,List<Int>,Int,Int,(Result<ChatSearchPage>)->Unit)->Unit,openMessage:(ChatMessage)->Unit={}) {
+fun NativeChatArchive(title:String,media:Boolean,onBack:()->Unit,search:(String,List<Int>,Int,Int,(ChatMessage)->Boolean,(Result<ChatSearchPage>)->Unit)->Unit,openMessage:(ChatMessage)->Unit={}) {
+    BackHandler(onBack=onBack)
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var keyword by remember { mutableStateOf("") }
@@ -829,12 +831,18 @@ fun NativeChatArchive(title:String,media:Boolean,onBack:()->Unit,search:(String,
     }
     fun load(reset:Boolean=false,typesOverride:List<Int>?=null) {
         val types=typesOverride ?: if(media)listOf(category) else if(keyword.isNotBlank())searchTabs[tab].second else browse
+        val accept:(ChatMessage)->Boolean=when {
+            media -> { { true } }
+            tab==3 -> ConversationSearch::isLink
+            tab==4 -> ConversationSearch::isAudio
+            else -> { { true } }
+        }
         if(loading&&!reset)return
         if(!media&&keyword.isBlank()&&types.isEmpty())return
         if(reset) { generation++;items=emptyList();page=0;end=false }
         val request=generation
         loading=true;error=null
-        search(keyword.trim(),types,page+1,40) { result -> onUI {
+        search(keyword.trim(),types,page+1,40,accept) { result -> onUI {
             if(request!=generation)return@onUI
             loading=false
             result.fold(onSuccess={ next -> page=next.page;end=next.end;items=mergeMessages(items,next.messages).asReversed() },onFailure={ error=it.message ?: "聊天记录读取失败，请重试" })
@@ -1218,9 +1226,14 @@ fun NativeGlobalChatSearch(
         error?.let { Text(it,Modifier.fillMaxWidth().background(C.warnBg).padding(12.dp),color=C.warnText,fontSize=13.sp) }
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(horizontal=12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             items(hits,key={ it.conversation.target.conversationId+"\u0000"+it.message.id }) { hit ->
+                val conversationTitle=hit.conversation.shownTitle(remarks)
+                val group=hit.conversation.target.sessionType==3
+                val sender=hit.message.sender.trim().ifBlank { if(hit.message.mine)"我" else if(group)"群成员" else conversationTitle }
+                val detail=if(group) listOf(conversationTitle,hit.message.text).filter { it.isNotBlank() }.joinToString(" · ") else hit.message.text
+                val senderAvatar=remember(hit.message.serialized,hit.message.text){MessageContents.parse(hit.message.serialized,hit.message.text).avatar}
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(C.card).clickable { open(hit) }.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                    SharedAvatar(hit.conversation.avatar,Modifier.size(44.dp),hit.conversation.target.sessionType==3)
-                    Column(Modifier.weight(1f).padding(start=12.dp)) { Text(hit.conversation.shownTitle(remarks),fontSize=15.sp,fontWeight=FontWeight.Medium);Text(hit.message.text,Modifier.padding(top=5.dp),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp,color=ChatHint) }
+                    SharedAvatar(senderAvatar.ifBlank { hit.conversation.avatar },Modifier.size(44.dp),senderAvatar.isBlank()&&group)
+                    Column(Modifier.weight(1f).padding(start=12.dp)) { Text(sender,fontSize=15.sp,fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis);Text(detail,Modifier.padding(top=5.dp),maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=13.sp,color=ChatHint) }
                     Text(ConversationListTime.label(hit.message.time),fontSize=11.sp,color=ChatHint)
                 }
             }
