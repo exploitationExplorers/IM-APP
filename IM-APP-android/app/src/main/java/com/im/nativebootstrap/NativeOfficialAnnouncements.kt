@@ -12,6 +12,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +45,11 @@ internal data class OfficialNotice(val id: Long, val title: String, val body: St
 
     fun timestamp(): Long? = publishedDate()?.toInstant()?.toEpochMilli()
     fun dateLabel(): String = publishedDate()?.atZoneSameInstant(ZoneId.systemDefault())?.format(announcementDate).orEmpty()
+    fun cardTime(): String {
+        val zoned = publishedDate()?.atZoneSameInstant(ZoneId.systemDefault()) ?: return ""
+        val pattern = if (zoned.year == java.time.LocalDate.now().year) "M月d日 HH:mm" else "yyyy年M月d日 HH:mm"
+        return zoned.format(DateTimeFormatter.ofPattern(pattern))
+    }
 }
 
 internal data class OfficialNoticePage(val items: List<OfficialNotice>, val nextBeforeId: Long, val unread: Int, val pinned: Boolean = false)
@@ -129,13 +135,18 @@ internal fun OfficialAnnouncementsScreen(model: BootstrapViewModel, sessionTag: 
             Text(OFFICIAL_CHANNEL, color = C.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         }
         NativePullRefresh(loading, { load() }, Modifier.weight(1f)) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(announcements, key = OfficialNotice::id) { announcement ->
-                    val date = remember(announcement.publishedAt) { announcement.dateLabel() }
-                    Column(Modifier.fillMaxWidth().background(C.card, RoundedCornerShape(16.dp)).padding(16.dp)) {
-                        Text(date, color = C.hint, fontSize = 12.sp)
-                        Text(announcement.title, Modifier.padding(top = 8.dp), color = C.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text(announcement.body, Modifier.padding(top = 10.dp), color = C.text, fontSize = 16.sp, lineHeight = 24.sp)
+                    val date = remember(announcement.publishedAt) { announcement.cardTime() }
+                    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                        if (date.isNotEmpty()) Text(date, Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(11.dp)).background(if (AppTheme.dark) Color(0xFF252933) else Color(0xFFD8DBE2)).padding(horizontal = 8.dp, vertical = 2.dp), color = C.hint, fontSize = 11.sp)
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Top) {
+                            Image(painterResource(R.drawable.uni_logo), null, Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)))
+                            Column(Modifier.padding(start = 8.dp).widthIn(max = 280.dp).background(C.bubble, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                Text(announcement.title.ifBlank { "公告" }, color = C.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                if (announcement.body.isNotBlank()) Text(announcement.body, Modifier.padding(top = 6.dp), color = C.text, fontSize = 15.sp, lineHeight = 22.sp)
+                            }
+                        }
                     }
                 }
                 item {

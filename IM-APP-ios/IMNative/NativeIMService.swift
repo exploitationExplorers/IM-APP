@@ -205,10 +205,6 @@ final class NativeIMService {
     private var notifiedIDs = Set<String>()
     private var retentionTask: Task<Void, Never>?
     private var groupVisibilityReady = Set<String>()
-    private var visibleGroupPreviewTask: Task<Void, Never>?
-    private var visibleGroupPreviewRows: [NativeConversation] = []
-    private var groupPreviewAttempts: [String: (count: Int, retryAt: TimeInterval)] = [:]
-    private var groupPreviewRetryTask: Task<Void, Never>?
     private var groupBoundaryRequests: [String: Task<Void, Error>] = [:]
     private var visibilityRefreshTasks: [String: Task<Void, Never>] = [:]
     private let recentHistory = NativeRecentHistory()
@@ -682,9 +678,6 @@ final class NativeIMService {
         await forwardDelivery?.stop()
         forwardDelivery = nil
         visibilityRefreshTasks.values.forEach { $0.cancel() }; visibilityRefreshTasks.removeAll()
-        visibleGroupPreviewTask?.cancel(); visibleGroupPreviewTask = nil
-        groupPreviewRetryTask?.cancel(); groupPreviewRetryTask = nil
-        visibleGroupPreviewRows.removeAll(); groupPreviewAttempts.removeAll()
         groupBoundaryRequests.values.forEach { $0.cancel() }; groupBoundaryRequests.removeAll()
         historyRefreshTasks.values.forEach { $0.cancel() }; historyRefreshTasks.removeAll(); localHistoryCursors.removeAll()
         completedHistoryPages.removeAll(); historyRequests.removeAll(); historyVersions.removeAll()
@@ -1622,10 +1615,8 @@ final class NativeIMService {
         let current = generation
         try require(current)
         guard loggedIn, localReadable, !needsAuthentication else { throw NativeChatError.unavailable }
-        if let conversation, conversation.type == 3, !visibility.hasConfirmedBoundary(conversation.id) {
-            guard !networkUnavailable else {
-                throw APIError.business(code: -1, message: "群聊天记录尚未完成同步，请联网后重试。")
-            }
+        // 有网时先补群边界，避免把已清理的消息搜出来。没网就直接查本机已同步的记录。
+        if let conversation, conversation.type == 3, !visibility.hasConfirmedBoundary(conversation.id), !networkUnavailable {
             try await refreshGroupVisibility(conversation)
             try require(current)
         }
@@ -1642,7 +1633,7 @@ final class NativeIMService {
         let items: [NativeSearchHit] = raw.compactMap { data in
             guard let item = Self.item(data), let id = data["conversationID"] as? String,
                   conversation == nil || conversation?.id == id,
-                  canShowLocalSearchHit(item, conversationID: id, group: (data["sessionType"] as? NSNumber)?.intValue == 3) else { return nil }
+                  canShowLocalSearchHit(item, conversationID: id) else { return nil }
             let sdkTitle = serverGroupNames[id] ?? pendingGroupNames[id]?.name ?? data["conversationTitle"] as? String ?? ""
             let title = conversations.first { $0.id == id }.map { conversationTitle($0) } ?? sdkTitle
             return NativeSearchHit(conversationID: id, title: title, message: item)
@@ -1665,7 +1656,7 @@ final class NativeIMService {
             try require(current)
             let raw = result["items"] as? [[String: Any]] ?? []
             items += raw.compactMap { data in
-                guard let item = Self.item(data), canShowLocalSearchHit(item, conversationID: conversation.id, group: conversation.type == 3),
+                guard let item = Self.item(data), canShowLocalSearchHit(item, conversationID: conversation.id),
                       ChatSearchHit.matches(sender: item.senderName, text: item.text, keyword: query) else { return nil }
                 return NativeSearchHit(conversationID: conversation.id, title: roomTitle(conversation), message: item)
             }
@@ -1676,8 +1667,8 @@ final class NativeIMService {
         return NativeSearchPage(items: items, nextPage: next)
     }
 
-    private func canShowLocalSearchHit(_ item: ChatTextItem, conversationID: String, group: Bool) -> Bool {
-        if (group || conversationID.hasPrefix("sg_")), !visibility.hasConfirmedBoundary(conversationID) { return false }
+    private func canShowLocalSearchHit(_ item: ChatTextItem, conversationID: String) -> Bool {
+        // 本机记录直接可搜。已缓存的水位和清理线仍由 permits 收口；没拉到边界时不把整群结果藏起来。
         return item.status != 4 && !deletedIDs.contains(item.id) &&
             !revokedIDs.contains(item.id) && !pendingRecalls.contains(item.id) &&
             visibility.permits(item, conversationID: conversationID) && NativeMessagePin.control(item) == nil
@@ -1710,7 +1701,7 @@ final class NativeIMService {
         guard let item = rows.compactMap(Self.item).first(where: { $0.id == id }),
               item.status != 4, !deletedIDs.contains(id), !revokedIDs.contains(id),
               visibility.permits(item, conversationID: conversation.id),
-              !useLocalBoundary || canShowLocalSearchHit(item, conversationID: conversation.id, group: conversation.type == 3) else {
+              !useLocalBoundary || canShowLocalSearchHit(item, conversationID: conversation.id) else {
             throw APIError.business(code: -1, message: "该消息已不可见，无法定位。")
         }
         mergeMessages([item], conversationID: conversation.id)
@@ -2019,62 +2010,6 @@ final class NativeIMService {
             catch { /* 失败保留已确认水位，不阻塞本地会话首屏。 */ }
         }
     }
-    func prepareVisibleGroupPreviews(_ rows: [NativeConversation]) {
-        guard isActive, loggedIn, !needsAuthentication else { return }
-        visibleGroupPreviewRows = Array(rows.lazy.filter { [self] row in
-            row.type == 3 && row.canOpen && !row.latestMessageID.isEmpty && !row.preview.isEmpty &&
-                !groupVisibilityReady.contains(row.id) && !isRoomDismissed(row) &&
-                GroupVisibility.supportsRetention(row.id)
-        }.prefix(12))
-        let visibleIDs = Set(visibleGroupPreviewRows.map(\.id))
-        groupPreviewAttempts = groupPreviewAttempts.filter { visibleIDs.contains($0.key) }
-        groupPreviewRetryTask?.cancel()
-        groupPreviewRetryTask = nil
-        processVisibleGroupPreviews()
-    }
-
-    private func processVisibleGroupPreviews() {
-        guard visibleGroupPreviewTask == nil, !visibleGroupPreviewRows.isEmpty else { return }
-        let current = generation
-        visibleGroupPreviewTask = Task(priority: .utility) { [weak self] in
-            guard let self else { return }
-            defer { if self.generation == current { self.visibleGroupPreviewTask = nil } }
-            while !Task.isCancelled, self.isActive, self.generation == current, self.loggedIn {
-                let now = ProcessInfo.processInfo.systemUptime
-                let pending = self.visibleGroupPreviewRows.filter { row in
-                    !self.groupVisibilityReady.contains(row.id) && !self.isRoomDismissed(row) &&
-                        (self.groupPreviewAttempts[row.id]?.count ?? 0) < 2
-                }
-                guard let row = pending.first(where: { (self.groupPreviewAttempts[$0.id]?.retryAt ?? 0) <= now }) else {
-                    if let next = pending.compactMap({ self.groupPreviewAttempts[$0.id]?.retryAt }).min() {
-                        self.scheduleVisibleGroupPreviewRetry(after: next - now, generation: current)
-                    }
-                    return
-                }
-                let count = (self.groupPreviewAttempts[row.id]?.count ?? 0) + 1
-                do {
-                    try await self.refreshGroupVisibility(row)
-                    self.groupPreviewAttempts[row.id] = nil
-                } catch {
-                    guard !Task.isCancelled, self.generation == current else { return }
-                    guard self.visibleGroupPreviewRows.contains(where: { $0.id == row.id }) else { continue }
-                    // Let the other visible rows finish before retrying an unavailable group once.
-                    self.groupPreviewAttempts[row.id] = (count, ProcessInfo.processInfo.systemUptime + 15)
-                }
-            }
-        }
-    }
-
-    private func scheduleVisibleGroupPreviewRetry(after delay: TimeInterval, generation current: UUID) {
-        groupPreviewRetryTask = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000)) }
-            catch { return }
-            guard let self, self.generation == current, !Task.isCancelled else { return }
-            self.groupPreviewRetryTask = nil
-            self.processVisibleGroupPreviews()
-        }
-    }
-
     private func scheduleVisibilityRefresh(_ conversation: NativeConversation) {
         guard visibilityRefreshTasks[conversation.id] == nil else { return }
         let current = generation
@@ -2225,14 +2160,16 @@ final class NativeIMService {
         if conversation.groupDismissed { return conversation.preview }
         let renameTimestamp = pendingGroupNames[conversation.id]?.previewTimestamp
         if let queued = localForwardPreview(conversation), queued.createdAt >= (renameTimestamp ?? 0) { return queued.text }
-        if conversation.type == 3, !groupVisibilityReady.contains(conversation.id) { return "" }
         if renameTimestamp != nil { return ChatSystemNotice.groupRenamedText }
         let previous = conversation.latestMessageID.isEmpty ? lastKnownPreview[conversation.id] : nil
         let candidate = previous.flatMap { revokedIDs.contains($0.latestMessageID) ? $0 : nil } ?? conversation
         let latest = ChatTextItem(id: candidate.latestMessageID.isEmpty ? "preview" : candidate.latestMessageID,
             senderID: candidate.latestSender, text: "", timestamp: candidate.timestamp, status: candidate.latestStatus,
             seq: candidate.latestSeq, senderName: candidate.latestSenderName)
-        guard visibility.permits(latest, conversationID: conversation.id) else { return "" }
+        // 列表先用会话上已经写好的预览。边界确认后再隐藏水位之外的内容，滑动时不把副标题收成空白。
+        if conversation.type != 3 || groupVisibilityReady.contains(conversation.id) {
+            guard visibility.permits(latest, conversationID: conversation.id) else { return "" }
+        }
         if revokedIDs.contains(candidate.latestMessageID) || candidate.latestStatus == 4 {
             return recallLabel(for: latest, group: conversation.type == 3)
         }
@@ -2241,6 +2178,7 @@ final class NativeIMService {
     func conversationUnread(_ conversation: NativeConversation) -> Int {
         guard conversation.unread > 0, !isGroupDismissed(conversation) else { return 0 }
         if conversation.type != 3 { return conversationPreview(conversation).isEmpty ? 0 : conversation.unread }
+        if !visibility.hasCheckedRetention(conversation.id) { return conversation.unread }
         let latest = ChatTextItem(id: conversation.latestMessageID, senderID: conversation.latestSender, text: "",
                                   timestamp: conversation.timestamp, status: 2, seq: conversation.latestSeq)
         return visibility.groupUnreadCount(conversation.unread, latest: latest, conversationID: conversation.id)

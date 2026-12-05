@@ -188,14 +188,12 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        prepareVisibleGroupPreviews()
         refreshOfficialAnnouncements()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         announcementTask?.cancel()
-        chat?.prepareVisibleGroupPreviews([])
         if let chatObserver = chatObserver { chat?.removeObserver(chatObserver) }
         chatObserver = nil
         pendingJoins?.stop()
@@ -376,7 +374,6 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         searchBox.isHidden = !chat
         filter.isHidden = !chat
         table.isHidden = !chat
-        if !chat { self.chat?.prepareVisibleGroupPreviews([]) }
         add.isHidden = currentTab == 2
         contactsPage?.view.isHidden = currentTab != 0; minePage?.view.isHidden = currentTab != 2
         header.isHidden = currentTab == 2
@@ -481,7 +478,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         }
         refreshTab()
         if currentTab == 0 { contactsPage?.reloadContent() }
-        if currentTab == 1 { prepareVisibleGroupPreviews(); refreshOfficialAnnouncements() }
+        if currentTab == 1 { refreshOfficialAnnouncements() }
     }
     @objc private func openChatSearch() {
         guard let chat, let navigationController, navigationController.topViewController === self else { return }
@@ -603,7 +600,6 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         guard let chat = chat else { return }
         Task { [weak self] in
             await chat.retryConversations()
-            self?.prepareVisibleGroupPreviews()
         }
     }
     @objc private func loadMoreConversations() {
@@ -647,20 +643,6 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         }
         return cell
     }
-    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        prepareVisibleGroupPreviews(including: indexPath)
-    }
-
-    private func prepareVisibleGroupPreviews(including indexPath: IndexPath? = nil) {
-        guard let chat, currentTab == 1, view.window != nil,
-              navigationController?.topViewController === self else { return }
-        var visible = Set(table.indexPathsForVisibleRows ?? [])
-        if let indexPath { visible.insert(indexPath) }
-        chat.prepareVisibleGroupPreviews(visible.sorted().compactMap { path in
-            conversationRow(at: path.row)?.conversation
-        })
-    }
-
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         if let chat = chat {
             if announcementRowIndex == indexPath.row {

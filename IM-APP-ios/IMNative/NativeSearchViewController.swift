@@ -151,36 +151,31 @@ final class NativeSearchController: NativeBusinessListController, UISearchResult
         guard !query.isEmpty else { hits = []; memberMatches = []; searchHasMore = false; setRows([]); refreshControl?.endRefreshing(); return }
         if reset {
             hits = []; memberMatches = []; searchHasMore = false; page = 1
-            showGlobal(loading: true)
+            showGlobal(loading: true, groupsLoading: true)
         }
         let requestedPage = reset ? 1 : page
         let fetchGroups = reset
         task = Task { [weak self, service] in
             do {
                 if debounce { try await Task.sleep(nanoseconds: 300_000_000) }
-                async let messagePage = service.searchPage(query, conversation: nil, types: [], page: requestedPage)
-                var groups = self?.memberMatches ?? []
-                var groupNotice = ""
-                if fetchGroups {
-                    do { groups = try await self?.fetchMemberMatches(query) ?? [] }
-                    catch { groupNotice = error.localizedDescription }
-                }
-                let result = try await messagePage
+                // 聊天记录只查本机。群成员「包含」要联网，不能挡住已经在本地的结果。
+                let offline = service.networkUnavailable
+                let result = try await service.searchPage(query, conversation: nil, types: [], page: requestedPage)
                 guard let self, self.operation == id, !Task.isCancelled else { return }
-                if fetchGroups { memberMatches = groups }
-                var seen = Set(hits.map { [$0.conversationID, $0.message.id] })
-                hits += result.items.filter { seen.insert([$0.conversationID, $0.message.id]).inserted }
-                let exactIDs = Set(hits.lazy.filter {
-                    $0.message.text.trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveCompare(query) == .orderedSame
-                }.map { $0.message.id })
-                hits.sort {
-                    let leftExact = exactIDs.contains($0.message.id)
-                    let rightExact = exactIDs.contains($1.message.id)
-                    return leftExact == rightExact ? $0.message.timestamp > $1.message.timestamp : leftExact
+                self.absorbGlobalHits(result.items, query: query, page: result.nextPage ?? requestedPage, hasMore: result.hasMore)
+                let offlineNotice = offline && fetchGroups ? "当前没有网络，无法按群成员搜索" : ""
+                self.showGlobal(loading: false, groupsLoading: fetchGroups && !offline, groupNotice: offlineNotice)
+                if fetchGroups, !offline {
+                    do {
+                        let groups = try await self.fetchMemberMatches(query)
+                        guard self.operation == id, !Task.isCancelled else { return }
+                        self.memberMatches = groups
+                        self.showGlobal(loading: false)
+                    } catch {
+                        guard self.operation == id, !Task.isCancelled else { return }
+                        self.showGlobal(loading: false, groupNotice: error.localizedDescription)
+                    }
                 }
-                page = result.nextPage ?? requestedPage
-                searchHasMore = result.hasMore
-                showGlobal(loading: false, groupNotice: groupNotice)
             } catch {
                 guard let self, self.operation == id, !Task.isCancelled else { return }
                 if reset { showGlobal(loading: false, messageNotice: error.localizedDescription) }
@@ -189,11 +184,25 @@ final class NativeSearchController: NativeBusinessListController, UISearchResult
             if let self, self.operation == id { self.refreshControl?.endRefreshing() }
         }
     }
+    private func absorbGlobalHits(_ items: [NativeSearchHit], query: String, page nextPage: Int, hasMore: Bool) {
+        var seen = Set(hits.map { [$0.conversationID, $0.message.id] })
+        hits += items.filter { seen.insert([$0.conversationID, $0.message.id]).inserted }
+        let exactIDs = Set(hits.lazy.filter {
+            $0.message.text.trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveCompare(query) == .orderedSame
+        }.map { $0.message.id })
+        hits.sort {
+            let leftExact = exactIDs.contains($0.message.id)
+            let rightExact = exactIDs.contains($1.message.id)
+            return leftExact == rightExact ? $0.message.timestamp > $1.message.timestamp : leftExact
+        }
+        page = nextPage
+        searchHasMore = hasMore
+    }
     private func fetchMemberMatches(_ query: String) async throws -> [GroupMemberMatch] {
         let page: GroupMemberMatchPage = try await context.request("groups/member-matches", query: [URLQueryItem(name: "keyword", value: query)])
         return page.items
     }
-    private func showGlobal(loading: Bool, groupNotice: String = "", messageNotice: String = "") {
+    private func showGlobal(loading: Bool, groupsLoading: Bool = false, groupNotice: String = "", messageNotice: String = "") {
         let query = (search.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var sections: [[NativeBusinessRow]] = []
         var titles: [String] = []
@@ -206,8 +215,8 @@ final class NativeSearchController: NativeBusinessListController, UISearchResult
                                           action: { [weak self] in self?.openGroupRecords(match) })
             }
             if !groupNotice.isEmpty { rows.insert(NativeBusinessRow(title: groupNotice, action: { [weak self] in self?.reloadContent() }), at: 0) }
-            if rows.isEmpty { rows = [NativeBusinessRow(title: loading ? "正在搜索群组…" : "没有匹配的群组")] }
-            if scope == 1 || !memberMatches.isEmpty || !groupNotice.isEmpty || loading {
+            if rows.isEmpty { rows = [NativeBusinessRow(title: groupsLoading ? "正在搜索群组…" : "没有匹配的群组")] }
+            if scope == 1 || !memberMatches.isEmpty || !groupNotice.isEmpty || groupsLoading {
                 sections.append(rows)
                 titles.append("群组")
             }

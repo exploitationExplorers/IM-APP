@@ -48,11 +48,12 @@ final class NativeOfficialAnnouncementsViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = Self.channelTitle
-        tableView.backgroundColor = NativeChatColor.surface
+        tableView.backgroundColor = NativeChatColor.page
         tableView.separatorStyle = .none
         tableView.allowsSelection = false
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 144
+        tableView.register(OfficialAnnouncementCell.self, forCellReuseIdentifier: OfficialAnnouncementCell.reuseID)
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self] _ in self?.load(before: 0) }, for: .valueChanged)
         refreshControl = refresh
@@ -112,25 +113,107 @@ final class NativeOfficialAnnouncementsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let item = items[indexPath.row]
-        let cell = tableView.dequeueReusableCell(withIdentifier: "official-announcement")
-            ?? UITableViewCell(style: .default, reuseIdentifier: "official-announcement")
-        var background = UIBackgroundConfiguration.listGroupedCell()
-        background.backgroundColor = NativeChatColor.field
-        background.backgroundInsets = .init(top: 5, leading: 12, bottom: 5, trailing: 12)
-        background.cornerRadius = 12
-        cell.backgroundConfiguration = background
-        var content = UIListContentConfiguration.subtitleCell()
-        let date = item.date?.formatted(date: .abbreviated, time: .shortened) ?? ""
-        content.text = date.isEmpty ? item.title : "\(item.title)\n\(date)"
-        content.secondaryText = item.body
-        content.textProperties.numberOfLines = 0
-        content.textProperties.color = NativeChatColor.body
-        content.secondaryTextProperties.numberOfLines = 0
-        content.secondaryTextProperties.font = .preferredFont(forTextStyle: .body)
-        content.secondaryTextProperties.color = NativeChatColor.body
-        content.textToSecondaryTextVerticalPadding = 10
-        content.directionalLayoutMargins = .init(top: 16, leading: 20, bottom: 16, trailing: 20)
-        cell.contentConfiguration = content
+        let cell = tableView.dequeueReusableCell(withIdentifier: OfficialAnnouncementCell.reuseID, for: indexPath) as! OfficialAnnouncementCell
+        cell.configure(title: item.title, body: item.body, time: item.date.map(OfficialAnnouncementTime.label) ?? "")
         return cell
+    }
+}
+
+/// 对齐燕聊收到的公告气泡：时间单独居中，左侧头像，白底卡片里标题和正文分开。
+private enum OfficialAnnouncementTime {
+    private static let sameYear: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter
+    }()
+    private static let otherYear: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        return formatter
+    }()
+
+    static func label(_ date: Date) -> String {
+        let year = Calendar.current.component(.year, from: date)
+        let now = Calendar.current.component(.year, from: Date())
+        return (year == now ? sameYear : otherYear).string(from: date)
+    }
+}
+
+private final class OfficialAnnouncementCell: UITableViewCell {
+    static let reuseID = "official-announcement-card"
+    private let timePill = UILabel()
+    private let avatar = UIImageView()
+    private let card = UIView()
+    private let stack = UIStackView()
+    private let titleLabel = UILabel()
+    private let bodyLabel = UILabel()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+        selectionStyle = .none
+        timePill.textAlignment = .center
+        timePill.textColor = NativeChatColor.secondary
+        timePill.backgroundColor = NativeChatColor.date
+        timePill.clipsToBounds = true
+        avatar.image = NativeUITheme.image("uni_logo")
+        avatar.contentMode = .scaleAspectFill
+        avatar.clipsToBounds = true
+        card.backgroundColor = NativeChatColor.bubble
+        stack.axis = .vertical
+        stack.spacing = 6
+        titleLabel.textColor = NativeChatColor.body
+        titleLabel.numberOfLines = 0
+        bodyLabel.textColor = NativeChatColor.body
+        bodyLabel.numberOfLines = 0
+        let scale = max(UIScreen.main.bounds.width, 320) / 375
+        timePill.font = .systemFont(ofSize: 11 * scale)
+        titleLabel.font = .systemFont(ofSize: 16 * scale, weight: .semibold)
+        bodyLabel.font = .systemFont(ofSize: 15 * scale)
+        [timePill, avatar, card].forEach { contentView.addSubview($0) }
+        card.addSubview(stack)
+        stack.addArrangedSubview(titleLabel)
+        stack.addArrangedSubview(bodyLabel)
+        [timePill, avatar, card, stack].forEach { $0.translatesAutoresizingMaskIntoConstraints = false }
+        NSLayoutConstraint.activate([
+            timePill.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            timePill.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            timePill.heightAnchor.constraint(equalToConstant: 22),
+            avatar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            avatar.topAnchor.constraint(equalTo: timePill.bottomAnchor, constant: 10),
+            avatar.widthAnchor.constraint(equalToConstant: 36),
+            avatar.heightAnchor.constraint(equalToConstant: 36),
+            card.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 8),
+            card.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -48),
+            card.topAnchor.constraint(equalTo: avatar.topAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+            card.widthAnchor.constraint(greaterThanOrEqualToConstant: 160),
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        timePill.layer.cornerRadius = 11
+        avatar.layer.cornerRadius = 8
+        card.layer.cornerRadius = 8
+    }
+
+    func configure(title: String, body: String, time: String) {
+        let shownTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shownBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        timePill.text = "  \(time)  "
+        timePill.isHidden = time.isEmpty
+        titleLabel.text = shownTitle.isEmpty ? "公告" : shownTitle
+        bodyLabel.text = shownBody
+        bodyLabel.isHidden = shownBody.isEmpty
     }
 }

@@ -126,7 +126,6 @@ class ChatController(
     private var conversationRecoveryGeneration=0L
     private var conversationRecoveryAttempts=0
     private var conversationVisibilityDirty=true
-    private var retentionRefreshNeedsRead=false
     private val conversationDiagnostics=ConversationDiagnostics()
     private var roomGeneration = 0L
     private var historyOperation=0L
@@ -341,7 +340,8 @@ class ChatController(
         val shownMessages=collapseNotices(mergedMessages)
         val conversationsDirty=conversationVisibilityDirty||next.conversations!==previousConversations
         val conversations=if(!conversationsDirty)previousConversations else {
-            val visible=next.conversations.map { if(!boundaryReady(it.target)) {if(it.preview.isEmpty()&&it.unread==0)it else it.copy(preview="",unread=0)} else purges?.conversation(retention?.conversation(it) ?: it) ?: retention?.conversation(it) ?: it }
+            // 边界未返回前沿用会话行上的预览和未读。确认后再按水位收口，避免列表滑动时整表被刷成空白。
+            val visible=next.conversations.map { if(!boundaryReady(it.target)) it else purges?.conversation(retention?.conversation(it) ?: it) ?: retention?.conversation(it) ?: it }
             // 边界/清理逻辑也会把预览置空；撤回文案与本地回填文案在最后一步兜底，避免会话列表留白或滞后。
             val patched=visible.map { row ->
                 val notice=localNotices[row.target.conversationId]
@@ -425,7 +425,6 @@ class ChatController(
                     items.forEach { row -> row.latestMessage?.let { msg -> convLatest[row.target.conversationId]=msg;rememberConversation(msg.id,row.target.conversationId) } }
                     val merged=mergeConversations(snapshot.conversations,items.map(::decorateConversation))
                     if(merged!==snapshot.conversations)emit(snapshot.copy(conversations=merged,conversationsLoading=false,error=null),"sync-snapshot")
-                    prefetchRecentMessages(items)
                     refreshRetention(items)
                 } } }
                 override fun read(ids:List<String>) { dispatch { if(current(t)) {
@@ -2107,7 +2106,6 @@ class ChatController(
                     result.fold(onSuccess={ states ->
                         retention?.merge(states)
                         conversationVisibilityDirty=true
-                        retentionRefreshNeedsRead=true
                         historyChecks?.mark(batch)
                         batch.forEach { retentionFresh[it]=System.currentTimeMillis() }
                         retentionChecked.addAll(batch)
@@ -2120,8 +2118,6 @@ class ChatController(
                         val blocked=active?.conversationId in batch&&active!=null&&!boundaryReady(active)
                         emit(snapshot.copy(historyDiagnostic="群历史边界刷新失败",historySyncing=false,error=if(blocked)"暂时无法读取此群历史，请稍后重试。" else snapshot.error))
                     })
-                    // 所有分批边界校验共用一次完整本地重读，避免每 50 个群触发全表扫描。
-                    if(retentionInFlight.isEmpty()&&retentionRefreshNeedsRead) {retentionRefreshNeedsRead=false;loadConversations(true)}
                 }
             }
         }
@@ -2169,7 +2165,6 @@ class ChatController(
                 result.fold(onSuccess={ states ->
                     retention?.merge(states)
                     conversationVisibilityDirty=true
-                    retentionRefreshNeedsRead=true
                     historyChecks?.mark(listOf(id))
                     retentionFresh[id]=System.currentTimeMillis()
                     retentionChecked.add(id)
@@ -2311,7 +2306,7 @@ class ChatController(
         gateway.peer(imId,group) { resolved -> dispatch {
             if(!current(t)||generation!=searchGeneration)return@dispatch
             resolved.fold(onSuccess={ conversation ->
-                if(!boundaryReady(conversation.target)) { refreshRetention(listOf(conversation));done(Result.failure(IllegalStateException("群历史边界正在校验，请稍后重试")));return@fold }
+                if(!boundaryReady(conversation.target)&&snapshot.connection!=ConnectionState.DISCONNECTED) { refreshRetention(listOf(conversation));done(Result.failure(IllegalStateException("群历史边界正在校验，请稍后重试")));return@fold }
                 val accepted=mutableListOf<ChatMessage>()
                 fun present(message:ChatMessage)=if(tombstones.containsKey(message.id))message.copy(text=recallLabel(message,conversation.target),serialized="") else message
                 fun visible(message:ChatMessage)=message.id.isNotBlank()&&tombstones[message.id]!=true&&!MessageContents.isPinSync(message.serialized)&&permits(conversation.target,message)
@@ -2377,8 +2372,11 @@ class ChatController(
         gateway.searchAll(keyword,page,count) { result -> dispatch {
             if(!current(t))return@dispatch
             result.fold(onSuccess={ found ->
-                fun deliver() {
-                    val visible=found.hits.filter { hit -> boundaryReady(hit.conversation.target)&&permits(hit.conversation.target,hit.message)&&tombstones[hit.message.id]!=true&&!MessageContents.isPinSync(hit.message.serialized) }.map { hit -> if(tombstones.containsKey(hit.message.id))hit.copy(message=hit.message.copy(text=recallLabel(hit.message,hit.conversation.target),serialized="")) else hit }
+                fun deliver(localOnly:Boolean) {
+                    val visible=found.hits.filter { hit ->
+                        val pendingBoundary=!localOnly&&hit.conversation.target.sessionType==3&&GroupRetention.supported(hit.conversation.target.conversationId)&&!boundaryReady(hit.conversation.target)
+                        !pendingBoundary&&permits(hit.conversation.target,hit.message)&&tombstones[hit.message.id]!=true&&!MessageContents.isPinSync(hit.message.serialized)
+                    }.map { hit -> if(tombstones.containsKey(hit.message.id))hit.copy(message=hit.message.copy(text=recallLabel(hit.message,hit.conversation.target),serialized="")) else hit }
                     // 与 iOS 一致：正文完全匹配的结果优先，其余按时间倒序。
                     val exact=keyword.trim()
                     val exactIDs=visible.filter { it.message.text.trim().equals(exact,ignoreCase=true) }.map { it.message.id }.toSet()
@@ -2387,7 +2385,8 @@ class ChatController(
                 }
                 val ids=found.hits.map { it.conversation.target }.filter { it.sessionType==3&&GroupRetention.supported(it.conversationId)&&!boundaryReady(it) }.map { it.conversationId }.distinct()
                 val api=business
-                if(ids.isEmpty()||api==null) { deliver();return@fold }
+                // 没网时直接交出本机索引。已缓存的水位仍由 permits 过滤。
+                if(ids.isEmpty()||api==null||snapshot.connection==ConnectionState.DISCONNECTED) { deliver(true);return@fold }
                 businessIO.execute {
                     val boundaries=runCatching { ids.chunked(50).flatMap { batch ->
                         val response=api.request("GET","/im/group-retention/states",query=mapOf("conversationIds" to batch.joinToString(","))).asJsonObject
@@ -2395,7 +2394,7 @@ class ChatController(
                     } }
                     dispatch {
                         if(!current(t)) { return@dispatch }
-                        boundaries.fold(onSuccess={ values -> retention?.merge(values);conversationVisibilityDirty=true;retentionChecked.addAll(ids);ids.forEach { retentionFresh[it]=System.currentTimeMillis() };deliver() },onFailure={ done(Result.failure(IllegalStateException("群历史边界暂不可校验，请稍后重试搜索"))) })
+                        boundaries.fold(onSuccess={ values -> retention?.merge(values);conversationVisibilityDirty=true;retentionChecked.addAll(ids);ids.forEach { retentionFresh[it]=System.currentTimeMillis() };deliver(false) },onFailure={ deliver(true) })
                     }
                 }
             },onFailure={ done(Result.failure(it)) })
@@ -2406,6 +2405,7 @@ class ChatController(
         val t=ticket ?: return done(Result.failure(IllegalStateException("请先登录")))
         val query=keyword.trim()
         if(query.isEmpty())return done(Result.success(emptyList()))
+        if(snapshot.connection==ConnectionState.DISCONNECTED)return done(Result.failure(IllegalStateException("当前没有网络，无法按群成员搜索")))
         businessIO.execute {
             val result=runCatching {
                 val response=api.request("GET","/groups/member-matches",query=mapOf("keyword" to query)).asJsonObject
@@ -2659,7 +2659,7 @@ class ChatController(
         conversationDiagnostics.reset()
         initialConversationSnapshotLoaded=false
         pendingConversationRefresh=false;cancelConversationRecovery();conversationRecoveryAttempts=0
-        conversationVisibilityDirty=true;retentionRefreshNeedsRead=false
+        conversationVisibilityDirty=true
         conversationChangesDuringRequest.clear()
         presentation=null;membersOperation++;membersLoading=false;wantedMembers=emptyList();checkedMembers.clear()
         coordinator.logout();ticket=null;syncAttempt=null;outbox=null;mediaUploads=null;sentVideos=null;pendingForwards=null;runningForwards.clear();announcedForwards.clear();uploadAttempts.clear();retention=null;historyChecks=null;purges=null;purgeFresh.clear();purgeInFlight.clear();retentionFresh.clear();retentionInFlight.clear();retentionChecked.clear();readReporting.clear();readReported.clear();readMarkedAt.clear();clearing.clear();uploadingTargets.clear();notified.clear();ownIMId="";pageGeneration+=1;roomGeneration+=1;remoteHistoryOperation++;remoteHistoryLoading=false;cursor=null;offset=0
