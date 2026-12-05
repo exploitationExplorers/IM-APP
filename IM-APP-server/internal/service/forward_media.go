@@ -62,6 +62,9 @@ func (s *ForwardMediaService) Preserve(ctx context.Context, uid string, snapshot
 	if reused, ok := s.reuseUploadedImage(ctx, uid, snapshot); ok {
 		return reused, nil
 	}
+	if reused, ok := s.reuseNestedUploads(ctx, snapshot); ok {
+		return reused, nil
+	}
 	urls, err := forwardMediaURLs(ctx, snapshot)
 	if err != nil {
 		return models.ForwardMessageSnapshot{}, fmt.Errorf("%w: invalid media snapshot", ErrForwardInvalidRequest)
@@ -178,6 +181,127 @@ func (s *ForwardMediaService) reuseUploadedImage(ctx context.Context, uid string
 		return models.ForwardMessageSnapshot{}, false
 	}
 	return models.ForwardMessageSnapshot{ContentType: snapshot.ContentType, Content: content}, true
+}
+
+// reuseNestedUploads applies the same already-uploaded image shortcut inside
+// quotes and merged messages. Those snapshots are not content type 102, so the
+// top-level check never sees the picture uuid and otherwise downloads the URL.
+func (s *ForwardMediaService) reuseNestedUploads(ctx context.Context, snapshot models.ForwardMessageSnapshot) (models.ForwardMessageSnapshot, bool) {
+	if s == nil || s.Files == nil || (snapshot.ContentType != 106 && snapshot.ContentType != 107 && snapshot.ContentType != 114) {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	var body any
+	if err := json.Unmarshal(snapshot.Content, &body); err != nil {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	known := map[string]struct{}{}
+	rewritten, ok := rewriteDurablePictures(ctx, s, body, known)
+	if !ok {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	content, err := json.Marshal(rewritten)
+	if err != nil {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	candidate := models.ForwardMessageSnapshot{ContentType: snapshot.ContentType, Content: content}
+	urls, err := forwardMediaURLs(ctx, candidate)
+	if err != nil || len(urls) == 0 {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	for _, raw := range urls {
+		if _, exists := known[raw]; !exists {
+			return models.ForwardMessageSnapshot{}, false
+		}
+	}
+	if media.ValidateForwardContent(ctx, candidate.ContentType, string(content)) != nil {
+		return models.ForwardMessageSnapshot{}, false
+	}
+	return candidate, true
+}
+
+func rewriteDurablePictures(ctx context.Context, s *ForwardMediaService, value any, known map[string]struct{}) (any, bool) {
+	switch value := value.(type) {
+	case map[string]any:
+		changed := rewritePictureElement(ctx, s, value, known)
+		for key, child := range value {
+			next, ok := rewriteDurablePictures(ctx, s, child, known)
+			if ok {
+				value[key] = next
+				changed = true
+			}
+		}
+		return value, changed
+	case []any:
+		changed := false
+		for i, child := range value {
+			next, ok := rewriteDurablePictures(ctx, s, child, known)
+			if ok {
+				value[i] = next
+				changed = true
+			}
+		}
+		return value, changed
+	case string:
+		trimmed := strings.TrimSpace(value)
+		if !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "[") {
+			return value, false
+		}
+		var nested any
+		if json.Unmarshal([]byte(trimmed), &nested) != nil {
+			return value, false
+		}
+		next, ok := rewriteDurablePictures(ctx, s, nested, known)
+		if !ok {
+			return value, false
+		}
+		encoded, err := json.Marshal(next)
+		if err != nil {
+			return value, false
+		}
+		return string(encoded), true
+	default:
+		return value, false
+	}
+}
+
+func rewritePictureElement(ctx context.Context, s *ForwardMediaService, body map[string]any, known map[string]struct{}) bool {
+	source, ok := objectField(body, "sourcePicture", "SourcePicture")
+	if !ok {
+		return false
+	}
+	assetID := stringField(source, "uuid", "UUID", "uuID")
+	sourceURL := stringField(source, "url", "URL")
+	if assetID == "" || sourceURL == "" {
+		return false
+	}
+	file, err := s.Files.FindReadyByID(ctx, assetID)
+	if err != nil || file.Status != "ready" || file.Purpose != "image" || file.URL == "" || sourceURL != file.URL {
+		return false
+	}
+	for _, name := range []string{"sourcePicture", "SourcePicture", "bigPicture", "BigPicture", "snapshotPicture", "SnapshotPicture"} {
+		picture, exists := objectField(body, name)
+		if !exists {
+			continue
+		}
+		wroteURL := false
+		for key := range picture {
+			if strings.EqualFold(key, "url") {
+				picture[key] = file.URL
+				wroteURL = true
+			}
+		}
+		if !wroteURL {
+			picture["url"] = file.URL
+		}
+		if _, hasUUID := picture["uuid"]; !hasUUID {
+			if _, hasUUID = picture["UUID"]; !hasUUID {
+				picture["uuid"] = assetID
+			}
+		}
+		body[name] = picture
+	}
+	known[file.URL] = struct{}{}
+	return true
 }
 
 func objectField(body map[string]any, names ...string) (map[string]any, bool) {

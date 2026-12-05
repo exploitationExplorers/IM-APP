@@ -46,6 +46,23 @@ final class MessageContentTests: XCTestCase {
         XCTAssertEqual(snapshot.forMediaArchive(using: MediaURLPolicy(businessBaseURL: otherBase)), snapshot)
     }
 
+    func testQuoteArchiveRewritesNestedBusinessPictureToLegacyOrigin() throws {
+        let raw = #"{"contentType":114,"quoteElem":{"text":"回复","quoteMessage":{"contentType":102,"pictureElem":{"sourcePicture":{"url":"http://8.154.44.197/object/test.png","width":128,"height":128},"bigPicture":{"url":"https://media.example/distinct.png?X-Amz-Signature=a%2Bb"},"snapshotPicture":{"url":"http://8.154.44.197/object/test.png?height=640&type=image&width=640","width":640,"height":640}}}}}"#
+        let base = try XCTUnwrap(URL(string: IMEndpointPolicy.defaultOrigin + "/api/v1"))
+        let policy = MediaURLPolicy(businessBaseURL: base)
+        let snapshot = try ForwardMessageSnapshot.make(serialized: raw, mediaPolicy: policy)
+        let archived = snapshot.forMediaArchive(using: policy)
+        guard case .object(let body) = archived.content, case .object(let quote)? = body["quoteMessage"], case .object(let picture)? = quote["pictureElem"], case .object(let source)? = picture["sourcePicture"] else {
+            return XCTFail("引用图片未改写成可归档地址")
+        }
+        XCTAssertEqual(source["url"], .string("http://8.154.44.197/object/test.png"))
+        XCTAssertEqual(picture["snapshotPicture"], picture["sourcePicture"])
+        guard case .object(let big)? = picture["bigPicture"], case .string(let encoded)? = quote["content"] else { return XCTFail("引用图片内容不完整") }
+        XCTAssertEqual(big["url"], .string("https://media.example/distinct.png?X-Amz-Signature=a%2Bb"))
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: Data(encoded.utf8))
+        guard case .object(let embedded) = decoded, case .object(let embeddedSource)? = embedded["sourcePicture"] else { return XCTFail("引用 content 不是图片") }
+        XCTAssertEqual(embeddedSource["url"], .string("http://8.154.44.197/object/test.png"))
+    }
     func testForwardNestedQuoteAlsoCompletesPictureTypes() throws {
         let result = try ForwardMessageSnapshot.make(serialized: #"{"contentType":114,"quoteElem":{"text":"回复","quoteMessage":{"contentType":102,"pictureElem":{"sourcePicture":{"url":"https://media.example/a.gif","type":"image/gif"}}}}}"#)
         guard case .object(let body) = result.content, case .object(let quote)? = body["quoteMessage"], case .object(let picture)? = quote["pictureElem"], case .object(let thumbnail)? = picture["snapshotPicture"] else { return XCTFail("引用图片未规范化") }

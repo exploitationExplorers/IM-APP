@@ -7,6 +7,58 @@ import AudioToolbox
 import ImageIO
 import CryptoKit
 
+private final class NativeComposerTextView: UITextView {
+    private let placeholderLabel = UILabel()
+    var placeholder: String = "" {
+        didSet {
+            placeholderLabel.text = placeholder
+            updatePlaceholderVisibility()
+        }
+    }
+    var placeholderFont: UIFont? {
+        didSet {
+            placeholderLabel.font = placeholderFont
+            setNeedsLayout()
+        }
+    }
+
+    override var font: UIFont? {
+        didSet { setNeedsLayout() }
+    }
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        backgroundColor = .clear
+        isScrollEnabled = true
+        showsVerticalScrollIndicator = false
+        textContainerInset = .zero
+        self.textContainer.lineFragmentPadding = 0
+        placeholderLabel.textColor = NativeChatColor.secondary
+        placeholderLabel.numberOfLines = 1
+        addSubview(placeholderLabel)
+    }
+
+    required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // 输入条高度按 rpx 缩放，不能再用固定 16pt 内边距，否则字会被上下切掉。
+        let line = (font ?? placeholderLabel.font ?? .systemFont(ofSize: 16)).lineHeight
+        let vertical = max(0, floor((bounds.height - line) / 2))
+        let inset = UIEdgeInsets(top: vertical, left: 0, bottom: vertical, right: 0)
+        if textContainerInset != inset { textContainerInset = inset }
+        placeholderLabel.frame = CGRect(x: inset.left, y: inset.top,
+                                         width: max(0, bounds.width - inset.left - inset.right),
+                                         height: line)
+    }
+
+    private func updatePlaceholderVisibility() {
+        placeholderLabel.isHidden = !(text ?? "").isEmpty
+    }
+
+    func refreshPlaceholderVisibility() { updatePlaceholderVisibility() }
+}
+
 private final class NativeComposerActionButton: UIButton {
     private let iconBox = UIView()
     private let iconView = UIImageView()
@@ -33,9 +85,13 @@ private final class NativeComposerActionButton: UIButton {
 }
 
 @MainActor
-final class NativeConversationViewController: UIViewController, UICollectionViewDelegateFlowLayout, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UITextFieldDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, AVAudioPlayerDelegate {
+final class NativeConversationViewController: UIViewController, UICollectionViewDelegateFlowLayout, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UITextViewDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, AVAudioPlayerDelegate {
     private let service: NativeIMService
     private let conversation: NativeConversation
+    private var enterToSend: Bool {
+        let key = "native.\(service.business.configuration.baseURL.host ?? "").\(service.business.userID).enterToSend"
+        return UserDefaults.standard.object(forKey: key) == nil || UserDefaults.standard.bool(forKey: key)
+    }
     private let header = UIView()
     private let back = UIButton(type: .system)
     private let heading = UILabel()
@@ -60,7 +116,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     private let composer = UIView()
     private let mic = NativeUITheme.imageButton("uni_icon_mic", accessibility: "语音")
     private let inputBox = UIView()
-    private let input = UITextField()
+    private let input = NativeComposerTextView()
     private let emoji = UIButton(type: .system)
     private let plus = UIButton(type: .system)
     private let send = UIButton(type: .system)
@@ -126,6 +182,12 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     private let focusID: String?; private var focusPending: Bool; private var focusedInitially = false
     private var mentionDraft: [NativeGroupMember] = []; private var mentionAll = false
     private var multiSelecting = false; private var selectedIDs = Set<String>()
+    private let messageSelectBar = UIView()
+    private let messageSelectLine = UIView()
+    private let selectCancelButton = UIButton(type: .custom)
+    private let selectForwardButton = UIButton(type: .custom)
+    private let selectRecallButton = UIButton(type: .custom)
+    private let selectDeleteButton = UIButton(type: .custom)
     private var dateSeparators: [String: String] = [:]; private let latest = UIButton(type: .system)
     private var historyTask: Task<Void, Never>?
     private var historyReadID: UUID?
@@ -346,8 +408,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         inputBox.backgroundColor = NativeChatColor.field; inputBox.addSubview(input); inputBox.addSubview(emoji)
         input.placeholder = "输入消息"; input.textColor = NativeChatColor.body
         input.accessibilityIdentifier = "realMessageInput"
-        input.delegate = self; input.returnKeyType = .send
-        input.addTarget(self, action: #selector(inputChanged), for: .editingChanged)
+        input.delegate = self; input.returnKeyType = enterToSend ? .send : .default
         emoji.setImage(UIImage(systemName: "face.smiling"), for: .normal); emoji.tintColor = NativeChatColor.secondary
         emoji.addTarget(self, action: #selector(showEmoji), for: .touchUpInside)
         plus.setTitle("＋", for: .normal); plus.setTitleColor(NativeChatColor.body, for: .normal)
@@ -356,6 +417,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         send.accessibilityIdentifier = "sendRealMessage"
         send.addTarget(self, action: #selector(sendText), for: .touchUpInside)
         send.isHidden = true
+        installMessageSelectBar()
         headerHeight = header.heightAnchor.constraint(equalToConstant: 125)
         composerHeight = composer.heightAnchor.constraint(equalToConstant: 54)
         NSLayoutConstraint.activate([
@@ -397,9 +459,17 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let panelHeight: CGFloat = hasVoice ? 180 : mentionVisible ? 108 : emojiVisible ? 650 : attachmentsVisible ? 108 + attachmentHeight : 108
         let announcementHeight: CGFloat = announcementButton.isHidden ? 0 : r(72)
         let noticeTop = top + announcementHeight
-        headerHeight.constant = noticeTop + r(110) + (notice.isHidden ? 0 : r(showingPin ? 100 : 72)); composerHeight.constant = composer.isHidden ? 0 : r(panelHeight) + quoteOffset + draftOffset + mentionOffset
+        headerHeight.constant = noticeTop + r(110) + (notice.isHidden ? 0 : r(showingPin ? 100 : 72))
+        if composer.isHidden {
+            composerHeight.constant = 0
+        } else if multiSelecting {
+            // 与 uni-app ImMessageSelectBar 一致：上 16 + 按钮 72 + 下 24。
+            composerHeight.constant = r(112)
+        } else {
+            composerHeight.constant = r(panelHeight) + quoteOffset + draftOffset + mentionOffset
+        }
         // keyboardLayoutGuide 停在安全区上缘，底部延续输入面板颜色。
-        view.backgroundColor = attachmentsVisible && !hasVoice ? attachmentPanel.backgroundColor : composer.backgroundColor
+        view.backgroundColor = !multiSelecting && attachmentsVisible && !hasVoice ? attachmentPanel.backgroundColor : composer.backgroundColor
         back.frame = CGRect(x: r(26), y: top + r(29), width: r(52), height: r(52)); back.titleLabel?.font = .systemFont(ofSize: r(52))
         heading.frame = CGRect(x: r(78), y: top + r(28), width: width - r(156), height: r(54)); heading.font = .systemFont(ofSize: r(34), weight: .bold)
         more.frame = CGRect(x: width - r(78), y: top + r(29), width: r(52), height: r(52)); more.titleLabel?.font = .systemFont(ofSize: r(42))
@@ -431,7 +501,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let sendWidth = send.isHidden ? 0 : r(116), inputX = r(96)
         let inputWidth = width - inputX - r(96) - sendWidth
         inputBox.frame = CGRect(x: inputX, y: inputY + r(18), width: inputWidth, height: r(72)); inputBox.layer.cornerRadius = r(36)
-        input.frame = CGRect(x: r(18), y: 0, width: max(r(24), inputWidth - r(96)), height: r(72)); input.font = .systemFont(ofSize: r(28))
+        input.frame = CGRect(x: r(18), y: 0, width: max(r(24), inputWidth - r(96)), height: r(72)); input.font = .systemFont(ofSize: r(28)); input.placeholderFont = input.font
         emoji.frame = CGRect(x: inputWidth - r(78), y: r(6), width: r(60), height: r(60)); emoji.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: r(36), weight: .regular), forImageIn: .normal)
         plus.frame = CGRect(x: inputBox.frame.maxX + r(12), y: inputY + r(22), width: r(64), height: r(64)); plus.titleLabel?.font = .systemFont(ofSize: r(40))
         send.frame = CGRect(x: plus.frame.maxX + r(12), y: inputY + r(22), width: r(104), height: r(64)); send.layer.cornerRadius = r(10); send.titleLabel?.font = .systemFont(ofSize: r(28))
@@ -444,6 +514,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         pendingMediaButton.isHidden = failedDrafts.isEmpty; pendingMediaButton.frame = CGRect(x: 0, y: quoteOffset, width: width, height: draftOffset); pendingMediaButton.setTitle("附件未发送 · 点此重试（\(failedDrafts.count)）", for: .normal); pendingMediaButton.titleLabel?.font = .systemFont(ofSize: r(24))
         latest.frame = CGRect(x: width - r(164), y: composer.frame.minY - r(108), width: r(140), height: r(72)); latest.titleLabel?.font = .systemFont(ofSize: r(24)); view.bringSubviewToFront(latest)
         quoteBar.frame = CGRect(x: 0, y: 0, width: width, height: quoteOffset)
+        layoutMessageSelectBar(width: width, r: r)
     }
     private func updateQuoteBar() {
         quoteBar.configure(message: quoteDraft, policy: service.business.media)
@@ -484,8 +555,9 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         notice.isUserInteractionEnabled = showingPin
         pinTitle.text = pin?.shared == true ? "置顶消息" : "仅为我置顶"
         [pinTitle, pinLine, dismissPin].forEach { $0.isHidden = !showingPin }; view.setNeedsLayout()
-        if multiSelecting { heading.text = "已选 \(selectedIDs.count) 条"; more.setTitle("转发", for: .normal) } else { heading.text = service.roomTitle(conversation); more.setTitle("⋯", for: .normal) }
-        input.isEnabled = !submitting && service.canSend(to: conversation); send.isEnabled = !submitting && service.canSend(to: conversation)
+        heading.text = service.roomTitle(conversation); more.setTitle("⋯", for: .normal)
+        updateMessageSelectBar()
+        input.isEditable = !submitting && service.canSend(to: conversation); send.isEnabled = !submitting && service.canSend(to: conversation)
         let stored = service.visibleMessages(conversation.id)
         if let newest = stored.last(where: { $0.contentType == ChatSystemNotice.groupAnnouncementType && $0.status != 4 }),
            lastAnnouncementNotice.map({ newest.id != $0.id && newest.timestamp >= $0.timestamp }) ?? true {
@@ -820,7 +892,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let others = targets.contains { $0.senderID != service.imUserID }
         let alert = UIAlertController(title: "撤回消息", message: others ? "请输入撤回原因" : "确定撤回这 \(targets.count) 条消息？", preferredStyle: .alert)
         if others { alert.addTextField { $0.placeholder = "请输入撤回原因"; $0.text = "管理员撤回" } }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel)); alert.addAction(UIAlertAction(title: "撤回", style: .destructive) { [weak self, weak alert] _ in guard let self = self else { return }; let reason = others ? (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""; guard !others || !reason.isEmpty else { self.showNativeNotice("请输入撤回原因。"); return }; self.actionTask = Task { defer { self.actionTask = nil }; var failures: [String] = []; for item in targets { guard !Task.isCancelled, self.service.isActive else { break }; do { try await self.service.recall(item, in: self.conversation, reason: item.senderID == self.service.imUserID ? nil : reason) } catch { if Task.isCancelled { return }; failures.append(error.localizedDescription) } }; guard !Task.isCancelled, self.navigationController?.topViewController === self else { return }; self.multiSelecting = false; self.selectedIDs = []; self.render(); if !failures.isEmpty { self.showNativeNotice("已撤回 \(targets.count - failures.count) 条，\(failures.count) 条失败：\n" + failures.joined(separator: "\n")) } } }); present(alert, animated: true)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel)); alert.addAction(UIAlertAction(title: "撤回", style: .destructive) { [weak self, weak alert] _ in guard let self = self else { return }; let reason = others ? (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""; guard !others || !reason.isEmpty else { self.showNativeNotice("请输入撤回原因。"); return }; self.actionTask = Task { defer { self.actionTask = nil }; let peer: String; do { peer = try await self.service.businessPeerID(self.conversation) } catch { if !Task.isCancelled, self.navigationController?.topViewController === self { self.showNativeNotice(error.localizedDescription) }; return }; var failures: [String] = []; var offset = 0; while offset < targets.count { if Task.isCancelled || !self.service.isActive { return }; let end = min(offset + 4, targets.count); let batch = targets[offset..<end]; offset = end; await withTaskGroup(of: String?.self) { group in for item in batch { let itemReason = item.senderID == self.service.imUserID ? nil : reason; group.addTask { @MainActor in do { try await self.service.recall(item, in: self.conversation, reason: itemReason, peer: peer); return nil } catch { return Task.isCancelled ? nil : error.localizedDescription } } }; for await failure in group { if let failure, !failure.isEmpty { failures.append(failure) } } } }; guard !Task.isCancelled, self.navigationController?.topViewController === self else { return }; self.multiSelecting = false; self.selectedIDs = []; self.render(); if !failures.isEmpty { var seen: [String: Int] = [:]; var order: [String] = []; for failure in failures { if seen[failure] == nil { order.append(failure) }; seen[failure, default: 0] += 1 }; let lines = order.map { seen[$0] == 1 ? $0 : "\($0)（\(seen[$0]!)）" }; self.showNativeNotice("已撤回 \(targets.count - failures.count) 条，\(failures.count) 条失败：\n" + lines.joined(separator: "\n")) } } }); present(alert, animated: true)
     }
     private func deleteSelected(_ messages: [ChatTextItem]) {
         guard actionTask == nil else { return }; let alert = UIAlertController(title: "删除消息", message: "确定删除选中的 \(messages.count) 条消息？", preferredStyle: .alert); alert.addAction(UIAlertAction(title: "取消", style: .cancel)); alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in guard let self = self else { return }; self.actionTask = Task { defer { self.actionTask = nil }; var failures: [String] = []; for item in messages { guard !Task.isCancelled, self.service.isActive else { break }; do { try await self.service.delete(item, in: self.conversation) } catch { if Task.isCancelled { return }; failures.append(error.localizedDescription) } }; guard !Task.isCancelled, self.navigationController?.topViewController === self else { return }; self.multiSelecting = false; self.selectedIDs = []; self.render(); if !failures.isEmpty { self.showNativeNotice("有 \(failures.count) 条消息删除失败：\n" + failures.joined(separator: "\n")) } } }); present(alert, animated: true)
@@ -870,6 +942,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
     }
 
     @objc private func inputChanged() {
+        input.refreshPlaceholderVisibility()
         if conversation.type == 3, !multiSelecting { syncAtMentionFromInput() }
         else if mentionVisible { closeMentionPanel() }
         send.isHidden = (input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -923,21 +996,8 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         else if loading || historyTask != nil { refresh.endRefreshing() }
         else { startHistoryRead() }
     }
-    @objc private func goBack() { if multiSelecting { multiSelecting = false; selectedIDs = []; render(); return }; navigationController?.popViewController(animated: true) }
+    @objc private func goBack() { navigationController?.popViewController(animated: true) }
     @objc private func showMenu() {
-        if multiSelecting {
-            let messages = service.visibleMessages(conversation.id).filter { selectedIDs.contains($0.id) }; guard !messages.isEmpty else { return }
-            var actions = [NativeMenuItem(title: "转发", action: { [weak self] in
-                guard let self else { return }
-                let picker = NativeForwardPickerController(service: self.service, messages: messages, sourceConversation: self.conversation) { [weak self] in
-                    self?.multiSelecting = false
-                    self?.selectedIDs.removeAll()
-                }
-                self.navigationController?.pushViewController(picker, animated: true)
-            }), NativeMenuItem(title: "删除", destructive: true, action: { [weak self] in self?.deleteSelected(messages) })]
-            if messages.contains(where: { MessageMenuCapabilities(contentType: $0.contentType, status: $0.status).canRecall(isMine: $0.senderID == service.imUserID, canManageSender: canManageGroup) }) { actions.append(NativeMenuItem(title: "撤回", destructive: true, action: { [weak self] in self?.recallMessages(messages) })) }
-            showAnchoredNativeMenu(anchor: more, items: actions); return
-        }
         // 与 uni-app 手机端一致：右上角直接进入聊天资料，置顶和查找记录在资料页里。
         openDetails()
     }
@@ -1039,7 +1099,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         // 未确认消息保留核对入口；不会因 UI 对齐而绕过发送结果安全门。
         if let entry = entry, entry.state != .failed { grid.append(NativeMenuItem(title: "核对发送结果", action: { [weak self] in guard let self = self else { return }; Task { await self.service.reconcile(conversationID: self.conversation.id) } })) }
         grid.append(NativeMenuItem(title: "删除", action: { [weak self] in self?.deleteSelected([message]) }))
-        if Self.canMultiSelect(message, isAttachmentPreview: attachmentPreviews.values.contains(where: { $0.id == message.id })) { grid.append(NativeMenuItem(title: "多选", action: { [weak self] in self?.multiSelecting = true; self?.selectedIDs = [message.id]; self?.render() })) }
+        if Self.canMultiSelect(message, isAttachmentPreview: attachmentPreviews.values.contains(where: { $0.id == message.id })) { grid.append(NativeMenuItem(title: "多选", action: { [weak self] in self?.beginMultiSelect(message) })) }
         present(NativeMessageActionOverlay(grid: grid, wide: wide, anchorInWindow: anchor), animated: true)
     }
 
@@ -1095,11 +1155,18 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         }); present(alert, animated: true)
     }
 
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        let key = "native.\(service.business.configuration.baseURL.host ?? "").\(service.business.userID).enterToSend"
-        if UserDefaults.standard.object(forKey: key) == nil || UserDefaults.standard.bool(forKey: key) { sendText(); return false }; textField.resignFirstResponder(); return true
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard text == "\n" else { return true }
+        switch ComposerReturnBehavior.action(enterToSend: enterToSend) {
+        case .send:
+            sendText()
+        case .insertNewline:
+            return true
+        }
+        return false
     }
-    func textFieldDidBeginEditing(_ textField: UITextField) { attachmentsVisible = false; emojiVisible = false; emojiPanel.setVisible(false); view.setNeedsLayout() }
+    func textViewDidChange(_ textView: UITextView) { inputChanged() }
+    func textViewDidBeginEditing(_ textView: UITextView) { textView.returnKeyType = enterToSend ? .send : .default; attachmentsVisible = false; emojiVisible = false; emojiPanel.setVisible(false); view.setNeedsLayout() }
     @objc private func showEmoji() {
         guard service.canSend(to: conversation) else { return }; closeMentionPanel(); emojiVisible.toggle(); attachmentsVisible = false; input.resignFirstResponder(); emojiPanel.setVisible(emojiVisible); view.setNeedsLayout()
     }
@@ -1414,6 +1481,111 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         stopVoiceAudio()
         Task { defer { composerSubmission.finish(submission); voiceAction.isEnabled = true; voiceCancel.isEnabled = true; voicePlay.isEnabled = true }; do { try await service.sendMedia(kind: 103, file: draft.url, filename: "语音.m4a", duration: draft.duration, to: conversation) { [weak self] in self?.voiceDraft = nil; self?.inputChanged(); self?.view.setNeedsLayout() } } catch { showNativeNotice(error.localizedDescription) } }
     }
+    private func installMessageSelectBar() {
+        messageSelectBar.isHidden = true
+        messageSelectBar.backgroundColor = NativeChatColor.composer
+        composer.addSubview(messageSelectBar)
+        messageSelectLine.backgroundColor = UIColor { traits in UIColor(hex: traits.userInterfaceStyle == .dark ? 0x2e3240 : 0xe8e8e8) }
+        messageSelectLine.isUserInteractionEnabled = false
+        messageSelectBar.addSubview(messageSelectLine)
+        let ghost = UIColor { traits in UIColor(hex: traits.userInterfaceStyle == .dark ? 0xe9ebf2 : 0x333333) }
+        let danger = UIColor { traits in UIColor(hex: traits.userInterfaceStyle == .dark ? 0xff736d : 0xe54d4d) }
+        configureSelectButton(selectCancelButton, title: "取消", fill: NativeChatColor.surface, titleColor: ghost, action: #selector(cancelMultiSelect))
+        configureSelectButton(selectForwardButton, title: "转发(0)", fill: NativeUITheme.primary, titleColor: .white, action: #selector(forwardMultiSelection))
+        configureSelectButton(selectRecallButton, title: "撤回(0)", fill: NativeChatColor.surface, titleColor: danger, action: #selector(recallMultiSelection))
+        configureSelectButton(selectDeleteButton, title: "删除(0)", fill: NativeChatColor.surface, titleColor: danger, action: #selector(deleteMultiSelection))
+    }
+
+    private func configureSelectButton(_ button: UIButton, title: String, fill: UIColor, titleColor: UIColor, action: Selector) {
+        button.setTitle(title, for: .normal)
+        button.setTitleColor(titleColor, for: .normal)
+        button.setTitleColor(titleColor, for: .disabled)
+        button.setTitleColor(titleColor, for: .highlighted)
+        button.backgroundColor = fill
+        button.clipsToBounds = true
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.titleLabel?.minimumScaleFactor = 0.7
+        button.addTarget(self, action: action, for: .touchUpInside)
+        messageSelectBar.addSubview(button)
+    }
+
+    private func updateMessageSelectBar() {
+        let count = selectedIDs.count
+        selectForwardButton.setTitle("转发(\(count))", for: .normal)
+        selectRecallButton.setTitle("撤回(\(count))", for: .normal)
+        selectDeleteButton.setTitle("删除(\(count))", for: .normal)
+        let enabled = count > 0
+        for button in [selectForwardButton, selectRecallButton, selectDeleteButton] {
+            button.isEnabled = enabled
+            button.alpha = enabled ? 1 : 0.4
+        }
+    }
+
+    private func layoutMessageSelectBar(width: CGFloat, r: (CGFloat) -> CGFloat) {
+        let active = multiSelecting && !composer.isHidden
+        messageSelectBar.isHidden = !active
+        guard active else { return }
+        [mic, inputBox, plus, send, quoteBar, voicePanel, attachmentPanel, pendingMediaButton].forEach { $0.isHidden = true }
+        emojiPanel.isHidden = true
+        mentionPanel.isHidden = true
+        composer.bringSubviewToFront(messageSelectBar)
+        messageSelectBar.frame = CGRect(x: 0, y: 0, width: width, height: r(112))
+        let hairline = 1 / max(view.traitCollection.displayScale, 1)
+        messageSelectLine.frame = CGRect(x: 0, y: 0, width: width, height: hairline)
+        selectRecallButton.isHidden = false
+        let buttons = [selectCancelButton, selectForwardButton, selectRecallButton, selectDeleteButton].filter { !$0.isHidden }
+        let padX = r(24), gap = r(16), top = r(16), height = r(72)
+        let buttonWidth = max(0, (width - padX * 2 - gap * CGFloat(max(0, buttons.count - 1))) / CGFloat(max(buttons.count, 1)))
+        for (index, button) in buttons.enumerated() {
+            button.frame = CGRect(x: padX + CGFloat(index) * (buttonWidth + gap), y: top, width: buttonWidth, height: height)
+            button.layer.cornerRadius = r(16)
+            button.titleLabel?.font = .systemFont(ofSize: r(28), weight: .semibold)
+        }
+    }
+
+    private func beginMultiSelect(_ message: ChatTextItem) {
+        multiSelecting = true
+        selectedIDs = [message.id]
+        emojiVisible = false
+        attachmentsVisible = false
+        emojiPanel.setVisible(false)
+        input.resignFirstResponder()
+        render()
+    }
+
+    @objc private func cancelMultiSelect() {
+        guard multiSelecting else { return }
+        multiSelecting = false
+        selectedIDs = []
+        render()
+    }
+
+    @objc private func forwardMultiSelection() {
+        let messages = selectedVisibleMessages()
+        guard !messages.isEmpty else { return }
+        let picker = NativeForwardPickerController(service: service, messages: messages, sourceConversation: conversation) { [weak self] in
+            self?.multiSelecting = false
+            self?.selectedIDs.removeAll()
+        }
+        navigationController?.pushViewController(picker, animated: true)
+    }
+
+    @objc private func recallMultiSelection() {
+        let messages = selectedVisibleMessages()
+        guard !messages.isEmpty else { return }
+        recallMessages(messages)
+    }
+
+    @objc private func deleteMultiSelection() {
+        let messages = selectedVisibleMessages()
+        guard !messages.isEmpty else { return }
+        deleteSelected(messages)
+    }
+
+    private func selectedVisibleMessages() -> [ChatTextItem] {
+        service.visibleMessages(conversation.id).filter { selectedIDs.contains($0.id) }
+    }
+
     private static func canMultiSelect(_ item: ChatTextItem, isAttachmentPreview: Bool) -> Bool {
         !isAttachmentPreview && MessageMenuCapabilities(contentType: item.contentType, status: item.status).multiSelect
     }

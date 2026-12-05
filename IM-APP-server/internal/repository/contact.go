@@ -46,7 +46,7 @@ func (r *ContactRepo) ListContacts(ctx context.Context, uid, keyword, sort, curs
 			LOWER(COALESCE(NULLIF(TRIM(f.remark),''), u.nickname)), f.friend_id) > (
 				SELECT LOWER(COALESCE(NULLIF(TRIM(f2.remark),''), u2.nickname)), f2.friend_id
 				FROM friendships f2 JOIN users u2 ON u2.id=f2.friend_id
-				WHERE f2.user_id=$1::uuid AND f2.friend_id=NULLIF($3,'')::uuid)))`
+				WHERE f2.user_id=$1::uuid AND f2.friend_id=NULLIF($3,'')::uuid))`
 	}
 
 	rows, err := r.DB.Query(ctx, `

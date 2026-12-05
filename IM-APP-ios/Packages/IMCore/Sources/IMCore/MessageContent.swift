@@ -75,18 +75,60 @@ public struct ForwardMessageSnapshot: Codable, Equatable, Sendable {
         return copies
     }
     /// SDK 对旧对象的缩图用查询参数生成。归档同一张原图一次，并复用真实规格。
+    /// 引用和合并消息里的图片走同一条地址，否则服务端会去拉公网 HTTPS，副本保存直接失败。
     public func forMediaArchive(using policy: MediaURLPolicy) -> Self {
-        guard contentType == 102, case .object(var body) = content,
-              case .object(var source)? = body["sourcePicture"], case .string(let url)? = source["url"],
-              let original = policy.legacyOpenIMArchiveImageURL(url) else { return self }
-        source["url"] = .string(original)
-        body["sourcePicture"] = .object(source)
-        for key in ["bigPicture", "snapshotPicture"] {
-            guard case .object(let preview)? = body[key], case .string(let url)? = preview["url"],
-                  policy.legacyOpenIMArchiveImageURL(url) == original else { continue }
-            body[key] = .object(source)
+        guard case .object(let body) = content else { return self }
+        if contentType == 102 {
+            let next = Self.archivedPictureBody(body, using: policy)
+            return next == body ? self : Self(contentType: contentType, content: .object(next))
         }
-        return Self(contentType: contentType, content: .object(body))
+        let next = Self.archiveNested(body, using: policy)
+        return next == body ? self : Self(contentType: contentType, content: .object(next))
+    }
+    private static func archivedPictureBody(_ body: [String: JSONValue], using policy: MediaURLPolicy) -> [String: JSONValue] {
+        guard case .object(var source)? = body["sourcePicture"], case .string(let url)? = source["url"],
+              let original = policy.legacyOpenIMArchiveImageURL(url) else { return body }
+        var next = body
+        source["url"] = .string(original)
+        next["sourcePicture"] = .object(source)
+        for key in ["bigPicture", "snapshotPicture"] {
+            guard case .object(let preview)? = next[key], case .string(let url)? = preview["url"],
+                  policy.legacyOpenIMArchiveImageURL(url) == original else { continue }
+            next[key] = .object(source)
+        }
+        return next
+    }
+    private static func archiveNested(_ body: [String: JSONValue], using policy: MediaURLPolicy) -> [String: JSONValue] {
+        var next = body
+        if case .object(let quote)? = body["quoteMessage"] {
+            let rewritten = archiveEmbeddedMessage(quote, using: policy)
+            if rewritten != quote { next["quoteMessage"] = .object(rewritten) }
+        }
+        if case .array(let messages)? = body["multiMessage"] {
+            let rewritten = messages.map { item -> JSONValue in
+                guard case .object(let message) = item else { return item }
+                let archived = archiveEmbeddedMessage(message, using: policy)
+                return archived == message ? item : .object(archived)
+            }
+            if rewritten != messages { next["multiMessage"] = .array(rewritten) }
+        }
+        return next
+    }
+    private static func archiveEmbeddedMessage(_ message: [String: JSONValue], using policy: MediaURLPolicy) -> [String: JSONValue] {
+        var result = message
+        let type: Int
+        if case .number(let value)? = message["contentType"] { type = Int(value) } else { type = 0 }
+        if type == 102, case .object(let picture)? = message["pictureElem"] {
+            let archived = archivedPictureBody(picture, using: policy)
+            if archived != picture {
+                result["pictureElem"] = .object(archived)
+                if let data = try? JSONEncoder().encode(JSONValue.object(archived)) {
+                    result["content"] = .string(String(decoding: data, as: UTF8.self))
+                }
+            }
+        }
+        let nested = archiveNested(result, using: policy)
+        return nested == result ? result : nested
     }
 
     public static func make(serialized: String, mediaPolicy: MediaURLPolicy? = nil) throws -> Self {

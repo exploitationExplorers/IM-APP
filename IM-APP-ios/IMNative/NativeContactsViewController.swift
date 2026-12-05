@@ -47,7 +47,7 @@ final class NativeContactsViewController: NativeBusinessListController {
         searchTask?.cancel(); searchTask = Task { do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }; load(reset: true) }
     }
     private func showSort(_ anchor: UIView) {
-        showAnchoredNativeMenu(anchor: anchor, items: [("最近加入（默认）", "recent"), ("名字", "name"), ("最近聊天", "chat")].map { label, value in NativeMenuItem(title: label, action: { [weak self] in self?.sort = value; self?.load(reset: true) }) }, width: 280)
+        showAnchoredNativeMenu(anchor: anchor, items: [("最近加入", "recent"), ("名字", "name"), ("最近聊天", "chat")].map { label, value in NativeMenuItem(title: label, action: { [weak self] in self?.sort = value; self?.load(reset: true) }) }, width: 280)
     }
     private func load(reset: Bool) {
         let id = UUID(); requestID = id
@@ -131,7 +131,7 @@ final class NativeContactsViewController: NativeBusinessListController {
         let width = view.bounds.width, r: (CGFloat) -> CGFloat = { NativeUITheme.rpx($0, width: width) }
         let header = UIView(frame: CGRect(x: 0, y: 0, width: width, height: r(64))); header.backgroundColor = NativeUITheme.surface
         let title = NativeUITheme.label("联络人 (\(contactTotal))", size: r(28), weight: .bold); title.frame = CGRect(x: r(40), y: 0, width: width / 2, height: r(48)); header.addSubview(title)
-        let button = UIButton(type: .system); button.setTitle(sort == "name" ? "名字 ▾" : sort == "chat" ? "最近聊天 ▾" : "最近加入（默认） ▾", for: .normal); button.setTitleColor(NativeUITheme.secondary, for: .normal); button.titleLabel?.font = .systemFont(ofSize: r(24)); button.frame = CGRect(x: width / 2, y: 0, width: width / 2 - r(32), height: r(48)); button.addAction(UIAction { [weak self, weak button] _ in if let button = button { self?.showSort(button) } }, for: .touchUpInside); header.addSubview(button); return header
+        let button = UIButton(type: .system); button.setTitle(sort == "name" ? "名字 ▾排序" : sort == "chat" ? "最近聊天 ▾排序" : "最近加入 ▾排序", for: .normal); button.setTitleColor(NativeUITheme.secondary, for: .normal); button.titleLabel?.font = .systemFont(ofSize: r(24)); button.contentHorizontalAlignment = .right; button.frame = CGRect(x: width / 2, y: 0, width: width / 2 - r(32), height: r(48)); button.addAction(UIAction { [weak self, weak button] _ in if let button = button { self?.showSort(button) } }, for: .touchUpInside); header.addSubview(button); return header
     }
     override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { NativeUITheme.rpx(64, width: view.bounds.width) }
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat { NativeUITheme.rpx(144, width: view.bounds.width) }

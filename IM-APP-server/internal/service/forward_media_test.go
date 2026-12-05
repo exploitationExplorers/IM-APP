@@ -112,6 +112,25 @@ func TestForwardMediaReusesImageUploadedByAnotherParticipant(t *testing.T) {
 	}
 }
 
+func TestForwardMediaReusesImageNestedInQuote(t *testing.T) {
+	s, _, a := newForwardMediaTest()
+	s.Files = forwardMediaFiles{file: models.FileObject{
+		ID: "00000000-0000-4000-8000-000000000001", Purpose: "image", Status: "ready", URL: "https://cdn.example/uploads/asset-1.jpg",
+	}}
+	snapshot := models.ForwardMessageSnapshot{ContentType: 114, Content: json.RawMessage(`{
+		"text":"回复",
+		"quoteMessage":{
+			"contentType":102,
+			"pictureElem":{"sourcePicture":{"uuid":"00000000-0000-4000-8000-000000000001","url":"https://cdn.example/uploads/asset-1.jpg","type":"image/jpeg"}},
+			"content":"{\"sourcePicture\":{\"uuid\":\"00000000-0000-4000-8000-000000000001\",\"url\":\"https://cdn.example/uploads/asset-1.jpg\",\"type\":\"image/jpeg\"}}"
+		}
+	}`)}
+	got, err := s.Preserve(context.Background(), "owner", snapshot)
+	if err != nil || a.calls != 0 || !strings.Contains(string(got.Content), "https://cdn.example/uploads/asset-1.jpg") {
+		t.Fatalf("quoted upload was copied: err=%v calls=%d content=%s", err, a.calls, got.Content)
+	}
+}
+
 func TestForwardMediaDoesNotResolveMismatchedAssetURL(t *testing.T) {
 	s, _, a := newForwardMediaTest()
 	s.Files = forwardMediaFiles{file: models.FileObject{

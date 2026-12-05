@@ -1519,7 +1519,7 @@ final class NativeIMService {
             }
         }
     }
-    func recall(_ item: ChatTextItem, in conversation: NativeConversation, reason: String? = nil) async throws {
+    func recall(_ item: ChatTextItem, in conversation: NativeConversation, reason: String? = nil, peer knownPeer: String? = nil) async throws {
         let current = generation
         try require(current)
         guard !revokedIDs.contains(item.id), pendingRecalls.insert(item.id).inserted else { return }
@@ -1528,7 +1528,8 @@ final class NativeIMService {
             pendingRecalls.remove(item.id)
             if isActive, generation == current { publish() }
         }
-        let peer = try await businessPeerID(conversation)
+        let peer: String
+        if let knownPeer, !knownPeer.isEmpty { peer = knownPeer } else { peer = try await businessPeerID(conversation) }
         try require(current)
         let seq = await recallSequence(item, in: conversation)
         try require(current)
@@ -1544,18 +1545,17 @@ final class NativeIMService {
         }
         mergeMessages([], conversationID: conversation.id)
     }
-    /// 发送成功回调经常还没有 seq。先用消息自己的序号，没有再向本地库和最近历史要。
+    /// 发送成功回调经常还没有 seq。先用消息自己的序号，再做一次短查询。
+    /// 查不到就带 0 交给服务端按 clientMsgID 补。不再扫 80 条历史：那一步每次最多空等 3 秒，
+    /// 多选撤回会一条接一条卡成几十秒。
     private func recallSequence(_ item: ChatTextItem, in conversation: NativeConversation) async -> Int {
         let known = MessageRecallSeq.resolve(itemSeq: item.seq, serialized: item.serialized)
         if known > 0 { return known }
-        if let found = try? await call({ bridge.find(conversation: conversation.id, clientMsgIDs: [item.id], completion: $0) }),
+        let found = try? await call(timeout: 400_000_000) { bridge.find(conversation: conversation.id, clientMsgIDs: [item.id], completion: $0) }
+        if let found,
            let match = (found["items"] as? [[String: Any]])?.compactMap(Self.item).first(where: { $0.id == item.id }) {
             let seq = MessageRecallSeq.resolve(itemSeq: match.seq, serialized: match.serialized)
             if seq > 0 { return seq }
-        }
-        if let history = try? await call({ bridge.history(conversation: conversation.id, cursor: "", count: 80, completion: $0) }),
-           let match = (history["items"] as? [[String: Any]])?.compactMap(Self.item).first(where: { $0.id == item.id }) {
-            return MessageRecallSeq.resolve(itemSeq: match.seq, serialized: match.serialized)
         }
         return 0
     }
@@ -1816,7 +1816,8 @@ final class NativeIMService {
         let context = business
         let prepared = try await QuoteMessagePreparation.prepare(serialized: entry.serializedMessage, mediaPolicy: context.media) { snapshot in
             try self.require(expected)
-            let protected: ForwardMessageSnapshot = try await context.request("forward-media/preserve", method: "POST", body: ["sourceSnapshot": snapshot.body])
+            let archiveSource = snapshot.forMediaArchive(using: context.media)
+            let protected: ForwardMessageSnapshot = try await context.request("forward-media/preserve", method: "POST", body: ["sourceSnapshot": archiveSource.body])
             try self.require(expected)
             return protected
         }
