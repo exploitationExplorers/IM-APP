@@ -1012,12 +1012,8 @@ func (s *IMService) RecallMessage(ctx context.Context, userID string, req models
 			return result, err
 		}
 	}
-	windowSeconds := s.Config.RecallWindowSeconds
-	if windowSeconds <= 0 {
-		windowSeconds = 120
-	}
 	if err := validateRecallPermission(req.PeerType, userID == senderID, operatorRole, senderRole,
-		req.Reason, message.SendTime, time.Now(), time.Duration(windowSeconds)*time.Second); err != nil {
+		req.Reason, message.SendTime); err != nil {
 		return result, err
 	}
 
@@ -1145,19 +1141,12 @@ func invalidRecallRequest(req models.RecallMessageRequest) bool {
 		req.ClientMsgID == "" || len(req.ClientMsgID) > 128 || req.Seq < 0 || len([]rune(req.Reason)) > 500
 }
 
-func validateRecallPermission(peerType string, ownMessage bool, operatorRole, senderRole, reason string, sendTime int64, now time.Time, window time.Duration) error {
+func validateRecallPermission(peerType string, ownMessage bool, operatorRole, senderRole, reason string, sendTime int64) error {
 	if sendTime <= 0 {
 		return ErrIMMessageNotFound
 	}
 	if ownMessage {
-		// 群聊：自己撤自己不限时（业务要求随时可撤）；私聊仍受 window 约束。
-		if peerType == "group" {
-			return nil
-		}
-		sentAt := time.UnixMilli(sendTime)
-		if sentAt.After(now.Add(5*time.Minute)) || now.Sub(sentAt) > window {
-			return ErrIMRecallExpired
-		}
+		// 私聊、群聊撤回自己的消息均不限时间；仍要求消息存在且发送者匹配。
 		return nil
 	}
 	if peerType != "group" || strings.TrimSpace(reason) == "" {

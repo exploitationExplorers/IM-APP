@@ -609,7 +609,7 @@
               "raw": "{\n  \"peerType\": \"group\",\n  \"peerId\": \"{{groupId}}\",\n  \"clientMsgId\": \"{{clientMsgId}}\",\n  \"seq\": {{messageSeq}},\n  \"reason\": \"违规消息\"\n}"
             },
             "url": "{{baseUrl}}/im/messages/recall",
-            "description": "私聊和群成员只能在撤回时间窗内撤回自己的消息；群管理员可撤回普通成员消息，群主可撤回普通成员或管理员消息。管理员撤回他人消息时 reason 必填。"
+            "description": "私聊、群聊撤回自己的消息均不限时。群管理员可撤回普通成员消息，群主可撤回普通成员或管理员消息。管理员撤回他人消息时 reason 必填。"
           },
           "response": []
         }
