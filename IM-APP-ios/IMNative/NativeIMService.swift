@@ -188,6 +188,8 @@ final class NativeIMService {
     private var queuedEvents: [(String, [String: Any])] = []
     private var drainingEvents = false
     private var revokedIDs = Set<String>()
+    private var businessPeerIDs: [String: String] = [:]
+    private var businessPeerLoads: [String: Task<String, Error>] = [:]
     private var pendingRecalls = Set<String>()
     private var lastKnownPreview: [String: NativeConversation] = [:]
     private var pendingGroupNames: [String: GroupRenamePresentation] = [:]
@@ -678,6 +680,7 @@ final class NativeIMService {
         await forwardDelivery?.stop()
         forwardDelivery = nil
         visibilityRefreshTasks.values.forEach { $0.cancel() }; visibilityRefreshTasks.removeAll()
+        businessPeerLoads.values.forEach { $0.cancel() }; businessPeerLoads.removeAll(); businessPeerIDs.removeAll()
         groupBoundaryRequests.values.forEach { $0.cancel() }; groupBoundaryRequests.removeAll()
         historyRefreshTasks.values.forEach { $0.cancel() }; historyRefreshTasks.removeAll(); localHistoryCursors.removeAll()
         completedHistoryPages.removeAll(); historyRequests.removeAll(); historyVersions.removeAll()
@@ -1423,8 +1426,23 @@ final class NativeIMService {
         try await sendMedia(kind: kind, file: named, filename: parsed.filename.isEmpty ? "收藏." + ext : parsed.filename, duration: max(1, duration), snapshot: snapshot, to: conversation)
     }
     func businessPeerID(_ conversation: NativeConversation) async throws -> String {
-        if conversation.type == 3 { let target: NativeGroupPeer = try await business.request("im/groups/by-im/\(conversation.target)"); return target.businessGroupId }
-        let id = GroupVisibility.businessUserID(conversation.target); guard !id.isEmpty else { throw NativeChatError.invalidMessage }; return id
+        if conversation.type != 3 {
+            let id = GroupVisibility.businessUserID(conversation.target)
+            guard !id.isEmpty else { throw NativeChatError.invalidMessage }
+            return id
+        }
+        if let cached = businessPeerIDs[conversation.id] { return cached }
+        if let running = businessPeerLoads[conversation.id] { return try await running.value }
+        let current = generation
+        let request = Task { [self] in
+            let target: NativeGroupPeer = try await business.request("im/groups/by-im/\(conversation.target)")
+            return target.businessGroupId
+        }
+        businessPeerLoads[conversation.id] = request
+        defer { if generation == current { businessPeerLoads[conversation.id] = nil } }
+        let id = try await request.value
+        if generation == current, !id.isEmpty { businessPeerIDs[conversation.id] = id }
+        return id
     }
     func refreshGroupVisibility(_ conversation: NativeConversation, requireFresh: Bool = false) async throws {
         let current = generation
@@ -1516,9 +1534,20 @@ final class NativeIMService {
         let current = generation
         try require(current)
         guard !revokedIDs.contains(item.id), pendingRecalls.insert(item.id).inserted else { return }
+        // 先把气泡改成已撤回，再等业务接口。群资料和 OpenIM 核对都在这一步之后，失败再改回。
+        let optimisticRevoker = (id: imUserID, name: business.profile.nickname)
+        revokers[item.id] = optimisticRevoker
+        revokedIDs.insert(item.id)
         publish()
+        var committed = false
         defer {
             pendingRecalls.remove(item.id)
+            if !committed {
+                revokedIDs.remove(item.id)
+                if revokers[item.id]?.id == optimisticRevoker.id, revokers[item.id]?.name == optimisticRevoker.name {
+                    revokers[item.id] = nil
+                }
+            }
             if isActive, generation == current { publish() }
         }
         let peer: String
@@ -1530,12 +1559,11 @@ final class NativeIMService {
         if let reason = reason, !reason.isEmpty { body["reason"] = .string(reason) }
         struct RecallResult: Decodable { let alreadyRecalled: Bool? }
         let result: RecallResult = try await business.request("im/messages/recall", method: "POST", body: body)
-        // Once the server has accepted the change, record it even if the page just closed.
-        guard isActive, generation == current else { throw NativeChatError.inactive }
-        revokedIDs.insert(item.id)
+        committed = true
         if result.alreadyRecalled != true, revokers[item.id] == nil {
-            revokers[item.id] = (imUserID, business.profile.nickname)
+            revokers[item.id] = optimisticRevoker
         }
+        guard isActive, generation == current else { return }
         mergeMessages([], conversationID: conversation.id)
     }
     /// 发送成功回调经常还没有 seq。先用消息自己的序号，再做一次短查询。
