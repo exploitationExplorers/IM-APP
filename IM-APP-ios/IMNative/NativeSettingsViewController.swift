@@ -260,7 +260,9 @@ final class NativeAboutController: UIViewController {
             }
 #if !DEBUG && !NATIVE_TESTFLIGHT
             guard let url = URL(string: "https://apps.apple.com/app/id6826850037") else { return }
-            UIApplication.shared.open(url)
+            if !(await UIApplication.shared.open(url)) {
+                showNativeNotice("无法打开 App Store，请稍后重试。")
+            }
 #else
             let info = Bundle.main.infoDictionary ?? [:]
             let configured: (String) -> String = { key in let value = (info[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return value.hasPrefix("$(") ? "" : value }
