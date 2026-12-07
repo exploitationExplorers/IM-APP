@@ -113,7 +113,7 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
         sendButton.addTarget(self, action: #selector(send), for: .touchUpInside)
         sendSpinner.color = blue
         sendSpinner.hidesWhenStopped = true
-        sendSpinner.accessibilityLabel = "正在提交转发"
+        sendSpinner.accessibilityLabel = "正在检查转发权限"
         let sendArea = UIView()
         for item in [sendButton, sendSpinner] { item.translatesAutoresizingMaskIntoConstraints = false; sendArea.addSubview(item) }
         NSLayoutConstraint.activate([
@@ -233,9 +233,11 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
         } else {
             let targets = page.items.filter(canToggle)
             let clear = targets.allSatisfy(isSelected)
-            for target in targets where isSelected(target) == clear {
-                toggle(target)
+            if !clear {
+                selectAfterChecking(targets.filter { !isSelected($0) })
+                return
             }
+            for target in targets { toggle(target) }
         }
         render()
     }
@@ -344,7 +346,7 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
     private func recentTargets(matching keyword: String) -> [Target] {
         service.conversations.compactMap {
             let title = service.conversationTitle($0)
-            guard $0.canOpen, keyword.isEmpty || title.localizedCaseInsensitiveContains(keyword) else { return nil }
+            guard service.isForwardTargetAvailable($0), keyword.isEmpty || title.localizedCaseInsensitiveContains(keyword) else { return nil }
             if $0.type == 3 {
                 return Target(id: $0.id, name: title, avatar: $0.avatar, kind: .recent, groupAvatar: true)
             }
@@ -395,8 +397,53 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
         tableView.deselectRow(at: indexPath, animated: false)
         let target = page.items[indexPath.row]
         guard canSelect, canToggle(target) else { return }
-        toggle(target)
+        if isSelected(target) { toggle(target); render() }
+        else { selectAfterChecking([target]) }
+    }
+
+    private func selectAfterChecking(_ targets: [Target]) {
+        guard canSelect else { return }
+        if !targets.contains(where: { $0.groupAvatar }) {
+            for target in targets { toggle(target) }
+            render()
+            return
+        }
+        workTask = Task { [weak self] in
+            guard let self else { return }
+            defer { workTask = nil; if view.window != nil { render() } }
+            do {
+                try await context.validateForwardGroups(groupTargets(for: targets))
+                try Task.checkCancellation()
+                guard service.isActive, view.window != nil else { return }
+                for target in targets { toggle(target) }
+            } catch {
+                if !Task.isCancelled, service.isActive, view.window != nil { showForwardRefusal(error.localizedDescription) }
+            }
+        }
         render()
+    }
+
+    private func showForwardRefusal(_ message: String) {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "无法转发", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "知道了", style: .default))
+        present(alert, animated: true)
+    }
+
+    private func groupTargets(for targets: [Target]) throws -> [String: String] {
+        var groups: [String: String] = [:]
+        for target in targets where target.groupAvatar {
+            if target.kind == .group { groups[target.id] = target.name }
+            else {
+                guard let conversation = service.conversations.first(where: { $0.id == target.id && $0.type == 3 }) else {
+                    throw APIError.invalidResponse
+                }
+                let id = GroupVisibility.businessUserID(conversation.target)
+                guard !id.isEmpty else { throw APIError.invalidResponse }
+                groups[id] = target.name
+            }
+        }
+        return groups
     }
 
     private func readDrafts() {
@@ -433,27 +480,51 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
             guard let self else { return }
             defer { workTask = nil; if view.window != nil { render() } }
             do { try await submitSelection() }
-            catch { if !Task.isCancelled, view.window != nil { showNativeNotice(error.localizedDescription) } }
+            catch { if !Task.isCancelled, service.isActive, view.window != nil { showForwardRefusal(error.localizedDescription) } }
         }
         render()
     }
 
     private func submitSelection() async throws {
-        if let pending = draft { returnToChatAndDispatch(pending); return }
+        if let pending = draft {
+            var groups: [String: String] = [:]
+            if case .array(let values)? = pending.body["targetGroupIds"] {
+                for value in values {
+                    guard case .string(let id) = value else { throw APIError.invalidResponse }
+                    let conversation = service.conversations.first { $0.type == 3 && GroupVisibility.businessUserID($0.target) == id }
+                    groups[id] = conversation.map { service.conversationTitle($0) } ?? ""
+                }
+            }
+            try await context.validateForwardGroups(groups)
+            try Task.checkCancellation()
+            guard service.isActive else { throw APIError.cancelled }
+            returnToChatAndDispatch(pending)
+            return
+        }
+        // Recheck after selection: membership, roles and mute state may have changed.
+        try await context.validateForwardGroups(groupTargets(for: Array(selected)))
+        try Task.checkCancellation()
+        guard service.isActive else { throw APIError.cancelled }
         let tagIDs = selected.filter { $0.kind == .tag }.map(\.id).sorted()
         let includesFriends = allFriends && (friendTotal ?? 0) > excludedFriends.count
         let snapshots = try messages.map { message in
             guard message.status == 2 else { throw APIError.business(code: -1, message: "请先核对消息发送状态。") }
             return try ForwardMessageSnapshot.make(serialized: message.serialized, mediaPolicy: context.media)
         }
-        let direct = !allFriends && tagIDs.isEmpty && (1...12).contains(selected.count)
-            && snapshots.allSatisfy { [101, 102, 104].contains($0.contentType) }
-        let (peers, skipped) = try await resolveRecipients(validateContacts: direct)
-        let groupIDs = Set(peers.filter(\.isGroup).map(\.id))
-        let userIDs = direct ? Set(peers.filter { !$0.isGroup }.map(\.id))
-            : Set(selected.filter { $0.kind == .contact && UUID(uuidString: $0.id) != nil }.map(\.id))
-        if userIDs.isEmpty, groupIDs.isEmpty, !includesFriends {
-            // Check for members before saving an intent that the server cannot submit.
+        let conversations = Dictionary(service.conversations.filter(\.canOpen).map { ($0.id, $0) },
+                                       uniquingKeysWith: { first, _ in first })
+        let recentGroups = try selected.filter { $0.kind == .recent }.map { target -> String in
+            guard let conversation = conversations[target.id], conversation.type == 3 else { throw APIError.invalidResponse }
+            return conversation.target
+        }
+        let recipients = try ForwardRecipientSelection(
+            userIDs: selected.filter { $0.kind == .contact }.map(\.id),
+            groupIDs: selected.filter { $0.kind == .group }.map(\.id), imGroupIDs: recentGroups)
+        guard !recipients.userIDs.isEmpty || !recipients.groupIDs.isEmpty || includesFriends || !tagIDs.isEmpty else {
+            throw APIError.business(code: -1, message: "选中的对象均无法接收转发，请重新选择。")
+        }
+        if recipients.userIDs.isEmpty, recipients.groupIDs.isEmpty, !includesFriends {
+            // An empty tag must not become a durable, permanently unsubmitable draft.
             var hasTaggedContacts = false
             for id in tagIDs {
                 let members: [NativeContact] = try await context.request("contact-tags/\(id)/members")
@@ -463,10 +534,15 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
                 throw APIError.business(code: -1, message: "选中的对象均无法接收转发，请重新选择。")
             }
         }
+        // Access was checked before either path can persist outgoing work.
+        // Only use the SDK fast path when every target conversation is already local.
+        let localTargets = localDestinations(in: Array(conversations.values))
+        let direct = !allFriends && tagIDs.isEmpty && (1...12).contains(selected.count)
+            && !selected.contains(where: { $0.kind == .group }) && localTargets.count == selected.count
+            && snapshots.allSatisfy { [101, 102, 104].contains($0.contentType) }
         if direct {
-            let destinations = peers.map { NativeForwardDestination(imID: $0.imID, type: $0.isGroup ? 3 : 1) }
-            try await service.enqueueDirectForward(messages: messages, snapshots: snapshots, to: destinations,
-                                                   from: source.id, skipped: skipped)
+            try await service.enqueueDirectForward(messages: messages, snapshots: snapshots, to: localTargets,
+                                                   from: source.id, skipped: 0)
             returnToChat()
             return
         }
@@ -474,7 +550,7 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
             JSONValue.object(["sourceConversationId": .string(source.id), "sourceClientMsgId": .string(message.id), "sourceSnapshot": snapshot.forMediaArchive(using: context.media).body])
         }
         // 单次用户操作固定幂等键。请求超时后再次确认仍提交同一批次，不创建重复任务。
-        var body: [String: JSONValue] = ["messages": .array(sources), "targetUserIds": .array(userIDs.sorted().map(JSONValue.string)), "targetGroupIds": .array(groupIDs.sorted().map(JSONValue.string)), "idempotencyKey": .string(idempotencyKey)]
+        var body: [String: JSONValue] = ["messages": .array(sources), "targetUserIds": .array(recipients.userIDs.map(JSONValue.string)), "targetGroupIds": .array(recipients.groupIDs.map(JSONValue.string)), "idempotencyKey": .string(idempotencyKey)]
         if includesFriends {
             body["selector"] = .object(["mode": .string("all_friends")])
             body["excludeUserIds"] = .array(excludedFriends.sorted().map(JSONValue.string))
@@ -490,73 +566,20 @@ final class NativeForwardPickerController: UIViewController, UITableViewDataSour
         returnToChatAndDispatch(pending)
     }
 
-    private struct Recipient: Sendable {
-        let id: String
-        let isGroup: Bool
-        let imID: String
-    }
-
-    private func resolveRecipients(validateContacts: Bool) async throws -> ([Recipient], skipped: Int) {
-        let conversations = Dictionary(service.conversations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var routes: [String: Bool] = [:]
-        for target in selected {
+    private func localDestinations(in conversations: [NativeConversation]) -> [NativeForwardDestination] {
+        selected.compactMap { target in
+            let conversation: NativeConversation?
             switch target.kind {
             case .recent:
-                guard let conversation = conversations[target.id], conversation.canOpen else { continue }
-                routes["im/groups/by-im/\(conversation.target)"] = true
-            case .group:
-                if Self.isGroupID(target.id) { routes["im/groups/\(target.id)"] = true }
+                conversation = conversations.first { $0.id == target.id && $0.type == 3 }
             case .contact:
-                if validateContacts, UUID(uuidString: target.id) != nil { routes["im/peers/\(target.id)"] = false }
-            case .tag:
-                continue
+                conversation = conversations.first { $0.type == 1 && GroupVisibility.businessUserID($0.target) == target.id.lowercased() }
+            case .group, .tag:
+                return nil
             }
+            guard let conversation else { return nil }
+            return NativeForwardDestination(imID: conversation.target, type: conversation.type)
         }
-        let requests = Array(routes)
-        var recipients: [Recipient] = []
-        let concurrency = 6
-        for start in stride(from: 0, to: requests.count, by: concurrency) {
-            try Task.checkCancellation()
-            let batch = requests[start..<min(start + concurrency, requests.count)]
-            let resolved = try await withThrowingTaskGroup(of: Recipient?.self) { group in
-                for (path, isGroup) in batch {
-                    group.addTask { try await self.resolveRecipient(path: path, isGroup: isGroup) }
-                }
-                var result: [Recipient] = []
-                for try await recipient in group {
-                    if let recipient { result.append(recipient) }
-                }
-                return result
-            }
-            recipients.append(contentsOf: resolved)
-        }
-        try Task.checkCancellation()
-        var seen = Set<NativeForwardDestination>()
-        let unique = recipients.filter { seen.insert(NativeForwardDestination(imID: $0.imID, type: $0.isGroup ? 3 : 1)).inserted }
-        return (unique, requests.count - recipients.count)
-    }
-
-    private func resolveRecipient(path: String, isGroup: Bool) async throws -> Recipient? {
-        do {
-            if isGroup {
-                let peer: NativeGroupPeer = try await context.request(path)
-                guard peer.canChat, Self.isGroupID(peer.businessGroupId), !peer.imGroupId.isEmpty else { return nil }
-                return Recipient(id: peer.businessGroupId, isGroup: true, imID: peer.imGroupId)
-            }
-            let peer: NativePeer = try await context.request(path)
-            guard peer.canChat, UUID(uuidString: peer.businessUserId) != nil, !peer.imUserId.isEmpty else { return nil }
-            return Recipient(id: peer.businessUserId, isGroup: false, imID: peer.imUserId)
-        } catch let error as APIError where error.isNotFound {
-            return nil
-        } catch APIError.business(code: 1, message: let reason)
-                    where reason == (isGroup ? "群聊不存在或无权访问" : "聊天用户不存在") {
-            // 现有 peer 接口用通用业务码 1 包装这两个 HTTP 404。
-            return nil
-        }
-    }
-
-    private static func isGroupID(_ id: String) -> Bool {
-        !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && id.utf8.count <= 64 && !id.contains("/")
     }
 
     private func returnToChatAndDispatch(_ pending: NativeForwardSubmission) {

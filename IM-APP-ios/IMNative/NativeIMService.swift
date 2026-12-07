@@ -241,6 +241,11 @@ final class NativeIMService {
         isGroupDismissed(conversation) || (conversation.type == 3 && conversations.contains { $0.id == conversation.id && $0.groupDismissed })
     }
 
+    func isForwardTargetAvailable(_ conversation: NativeConversation) -> Bool {
+        conversation.canOpen && !isRoomDismissed(conversation)
+            && (conversation.type != 3 || groupTargets[conversation.id]?.denyReason != "not_member")
+    }
+
     func canSend(to conversation: NativeConversation) -> Bool {
         canSend && (conversation.type != 3 || (!isRoomDismissed(conversation) && groupTargets[conversation.id]?.canChat == true))
     }

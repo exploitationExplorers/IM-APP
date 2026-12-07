@@ -14,6 +14,7 @@ public enum ChatSystemNotice {
         case 1504, 1508: return membershipText(for: type, serialized: serialized)
         case 1509: return invitedMembersText(serialized: serialized)
         case 1510: return "有新成员加入群聊"
+        case 1512...1515: return muteText(for: type, serialized: serialized)
         case groupAnnouncementType:
             guard let root = MessagePayload.object(serialized) else { return "群公告已更新" }
             let actor = MessagePayload.object(MessagePayload.value(detail(in: root), "opUser")) ?? [:]
@@ -22,6 +23,19 @@ public enum ChatSystemNotice {
         case 1520: return groupRenamedText
         default: return nil
         }
+    }
+
+    private static func muteText(for type: Int, serialized: String) -> String {
+        let info = MessagePayload.object(serialized).map(detail(in:)) ?? [:]
+        let actor = memberName(MessagePayload.object(MessagePayload.value(info, "opUser")) ?? [:])
+        if type == 1514 || type == 1515 {
+            let action = type == 1514 ? "开启了全员禁言" : "关闭了全员禁言"
+            return actor.isEmpty ? (type == 1514 ? "已开启全员禁言" : "已关闭全员禁言") : "\(actor) \(action)"
+        }
+        let member = memberName(MessagePayload.object(MessagePayload.value(info, "mutedUser")) ?? [:])
+        let action = type == 1512 ? "禁言" : "取消禁言"
+        guard !member.isEmpty else { return type == 1512 ? "已开启成员禁言" : "已取消成员禁言" }
+        return actor.isEmpty ? "\(member) 已被\(action)" : "\(member) 被 \(actor) \(action)"
     }
 
     private static func membershipText(for type: Int, serialized: String) -> String {

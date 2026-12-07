@@ -82,18 +82,25 @@ public struct ForwardMessageSnapshot: Codable, Equatable, Sendable {
             let next = Self.archivedPictureBody(body, using: policy)
             return next == body ? self : Self(contentType: contentType, content: .object(next))
         }
-        let next = Self.archiveNested(body, using: policy)
+        let media = contentType == 103 ? Self.archivedVoiceBody(body, using: policy) : body
+        let next = Self.archiveNested(media, using: policy)
         return next == body ? self : Self(contentType: contentType, content: .object(next))
+    }
+    private static func archivedVoiceBody(_ body: [String: JSONValue], using policy: MediaURLPolicy) -> [String: JSONValue] {
+        guard case .string(let url)? = body["sourceUrl"], let original = policy.legacyOpenIMArchiveURL(url) else { return body }
+        var next = body
+        next["sourceUrl"] = .string(original)
+        return next
     }
     private static func archivedPictureBody(_ body: [String: JSONValue], using policy: MediaURLPolicy) -> [String: JSONValue] {
         guard case .object(var source)? = body["sourcePicture"], case .string(let url)? = source["url"],
-              let original = policy.legacyOpenIMArchiveImageURL(url) else { return body }
+              let original = policy.legacyOpenIMArchiveURL(url) else { return body }
         var next = body
         source["url"] = .string(original)
         next["sourcePicture"] = .object(source)
         for key in ["bigPicture", "snapshotPicture"] {
             guard case .object(let preview)? = next[key], case .string(let url)? = preview["url"],
-                  policy.legacyOpenIMArchiveImageURL(url) == original else { continue }
+                  policy.legacyOpenIMArchiveURL(url) == original else { continue }
             next[key] = .object(source)
         }
         return next
@@ -118,10 +125,11 @@ public struct ForwardMessageSnapshot: Codable, Equatable, Sendable {
         var result = message
         let type: Int
         if case .number(let value)? = message["contentType"] { type = Int(value) } else { type = 0 }
-        if type == 102, case .object(let picture)? = message["pictureElem"] {
-            let archived = archivedPictureBody(picture, using: policy)
-            if archived != picture {
-                result["pictureElem"] = .object(archived)
+        let key = type == 102 ? "pictureElem" : "soundElem"
+        if [102, 103].contains(type), case .object(let media)? = message[key] {
+            let archived = type == 102 ? archivedPictureBody(media, using: policy) : archivedVoiceBody(media, using: policy)
+            if archived != media {
+                result[key] = .object(archived)
                 if let data = try? JSONEncoder().encode(JSONValue.object(archived)) {
                     result["content"] = .string(String(decoding: data, as: UTF8.self))
                 }

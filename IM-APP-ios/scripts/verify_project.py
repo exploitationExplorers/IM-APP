@@ -223,6 +223,7 @@ class IOSProjectStaticTests(unittest.TestCase):
         if not Path(shell).is_file():
             self.skipTest("本机无可执行 POSIX shell；发布脚本运行待验证")
         beta = dict(
+            SRCROOT=str(IOS),
             CONFIGURATION="TestFlight",
             ACTION="install",
             PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp.nativetest",
@@ -237,6 +238,8 @@ class IOSProjectStaticTests(unittest.TestCase):
             NATIVE_APPSTORE_URL="",
             NATIVE_TESTFLIGHT_URL="",
             NATIVE_UPDATE_MANIFEST_URL="",
+            NATIVE_DISTRIBUTION_CHANNEL="",
+            NATIVE_IOS_DOWNLOAD_PAGE_URL="",
         )
         production = dict(
             beta,
@@ -263,6 +266,28 @@ class IOSProjectStaticTests(unittest.TestCase):
             (dict(beta, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/update.json"), 1),
             (dict(beta, NATIVE_APPSTORE_URL="https://apps.apple.com/app/id1"), 1),
             (dict(beta, NATIVE_UPDATE_MANIFEST_URL="https://example.org/update.json"), 1),
+        ]
+        external = dict(production, NATIVE_DISTRIBUTION_CHANNEL="external",
+                        NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/native/update.json",
+                        NATIVE_IOS_DOWNLOAD_PAGE_URL="https://example.org/app/")
+        cases += [
+            (external, 0),
+            (dict(external, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/update.json?channel=ios"), 0),
+            (dict(external, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https:///update.json"), 1),
+            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL="https:///"), 1),
+            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL="https://user:password@example.org/app/"), 1),
+            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL="https://example.org/app/#install"), 1),
+            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL="https://example.org:bad/app/"), 1),
+            (dict(external, NATIVE_RELEASE_READY="NO"), 1),
+            (dict(external, PLATFORM_NAME="iphonesimulator"), 1),
+            (dict(external, DEVELOPMENT_TEAM=""), 1),
+            (dict(external, NATIVE_RELEASE_BUILD="3"), 1),
+            (dict(external, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL=""), 1),
+            (dict(external, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="http://example.org/update.json"), 1),
+            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL=""), 1),
+            (dict(external, NATIVE_TESTFLIGHT_URL="https://testflight.apple.com/join/example"), 1),
+            (dict(production, NATIVE_IOS_DOWNLOAD_PAGE_URL="https://example.org/app/"), 1),
+            (dict(beta, NATIVE_DISTRIBUTION_CHANNEL="external"), 1),
         ]
         for settings, expected in cases:
             with self.subTest(settings=settings):

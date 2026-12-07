@@ -7,58 +7,6 @@ import AudioToolbox
 import ImageIO
 import CryptoKit
 
-private final class NativeComposerTextView: UITextView {
-    private let placeholderLabel = UILabel()
-    var placeholder: String = "" {
-        didSet {
-            placeholderLabel.text = placeholder
-            updatePlaceholderVisibility()
-        }
-    }
-    var placeholderFont: UIFont? {
-        didSet {
-            placeholderLabel.font = placeholderFont
-            setNeedsLayout()
-        }
-    }
-
-    override var font: UIFont? {
-        didSet { setNeedsLayout() }
-    }
-
-    override init(frame: CGRect, textContainer: NSTextContainer?) {
-        super.init(frame: frame, textContainer: textContainer)
-        backgroundColor = .clear
-        isScrollEnabled = true
-        showsVerticalScrollIndicator = false
-        textContainerInset = .zero
-        self.textContainer.lineFragmentPadding = 0
-        placeholderLabel.textColor = NativeChatColor.secondary
-        placeholderLabel.numberOfLines = 1
-        addSubview(placeholderLabel)
-    }
-
-    required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // 输入条高度按 rpx 缩放，不能再用固定 16pt 内边距，否则字会被上下切掉。
-        let line = (font ?? placeholderLabel.font ?? .systemFont(ofSize: 16)).lineHeight
-        let vertical = max(0, floor((bounds.height - line) / 2))
-        let inset = UIEdgeInsets(top: vertical, left: 0, bottom: vertical, right: 0)
-        if textContainerInset != inset { textContainerInset = inset }
-        placeholderLabel.frame = CGRect(x: inset.left, y: inset.top,
-                                         width: max(0, bounds.width - inset.left - inset.right),
-                                         height: line)
-    }
-
-    private func updatePlaceholderVisibility() {
-        placeholderLabel.isHidden = !(text ?? "").isEmpty
-    }
-
-    func refreshPlaceholderVisibility() { updatePlaceholderVisibility() }
-}
-
 private final class NativeComposerActionButton: UIButton {
     private let iconBox = UIView()
     private let iconView = UIImageView()
@@ -456,7 +404,15 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         let mentionOffset = mentionVisible && !hasVoice ? r(480) : CGFloat.zero
         let attachmentRows = (attachmentButtons.count + 3) / 4
         let attachmentHeight = CGFloat(24 + attachmentRows * 144 + max(0, attachmentRows - 1) * 28 + 32)
-        let panelHeight: CGFloat = hasVoice ? 180 : mentionVisible ? 108 : emojiVisible ? 650 : attachmentsVisible ? 108 + attachmentHeight : 108
+        send.isHidden = hasVoice || input.isRestricted || (input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let sendWidth = send.isHidden ? 0 : r(116), inputX = r(96)
+        let inputWidth = width - inputX - r(96) - sendWidth
+        let textWidth = max(r(24), inputWidth - r(96))
+        input.font = .systemFont(ofSize: r(28))
+        let textHeight = input.fittedHeight(width: textWidth, minimumHeight: r(72), maximumHeight: r(288))
+        let inputRowHeight = textHeight + r(36)
+        let extraPanelHeight = hasVoice || mentionVisible ? CGFloat.zero : emojiVisible ? r(542) : attachmentsVisible ? r(attachmentHeight) : 0
+        let panelHeight = hasVoice ? r(180) : inputRowHeight + extraPanelHeight
         let announcementHeight: CGFloat = announcementButton.isHidden ? 0 : r(72)
         let noticeTop = top + announcementHeight
         headerHeight.constant = noticeTop + r(110) + (notice.isHidden ? 0 : r(showingPin ? 100 : 72))
@@ -466,7 +422,7 @@ final class NativeConversationViewController: UIViewController, UICollectionView
             // 与 uni-app ImMessageSelectBar 一致：上 16 + 按钮 72 + 下 24。
             composerHeight.constant = r(112)
         } else {
-            composerHeight.constant = r(panelHeight) + quoteOffset + draftOffset + mentionOffset
+            composerHeight.constant = panelHeight + quoteOffset + draftOffset + mentionOffset
         }
         // keyboardLayoutGuide 停在安全区上缘，底部延续输入面板颜色。
         view.backgroundColor = !multiSelecting && attachmentsVisible && !hasVoice ? attachmentPanel.backgroundColor : composer.backgroundColor
@@ -497,18 +453,18 @@ final class NativeConversationViewController: UIViewController, UICollectionView
             notice.frame = CGRect(x: r(12), y: noticeTop + r(110), width: width - r(24), height: r(72)); notice.font = .systemFont(ofSize: r(24)); notice.textAlignment = .center; notice.numberOfLines = 2; notice.backgroundColor = NativeChatColor.field
         }
         let inputY = quoteOffset + draftOffset + mentionOffset
-        mic.frame = CGRect(x: r(20), y: inputY + r(22), width: r(64), height: r(64)); mic.imageEdgeInsets = UIEdgeInsets(top: r(10), left: r(10), bottom: r(10), right: r(10))
-        let sendWidth = send.isHidden ? 0 : r(116), inputX = r(96)
-        let inputWidth = width - inputX - r(96) - sendWidth
-        inputBox.frame = CGRect(x: inputX, y: inputY + r(18), width: inputWidth, height: r(72)); inputBox.layer.cornerRadius = r(36)
-        input.frame = CGRect(x: r(18), y: 0, width: max(r(24), inputWidth - r(96)), height: r(72)); input.font = .systemFont(ofSize: r(28)); input.placeholderFont = input.font
-        emoji.frame = CGRect(x: inputWidth - r(78), y: r(6), width: r(60), height: r(60)); emoji.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: r(36), weight: .regular), forImageIn: .normal)
-        plus.frame = CGRect(x: inputBox.frame.maxX + r(12), y: inputY + r(22), width: r(64), height: r(64)); plus.titleLabel?.font = .systemFont(ofSize: r(40))
-        send.frame = CGRect(x: plus.frame.maxX + r(12), y: inputY + r(22), width: r(104), height: r(64)); send.layer.cornerRadius = r(10); send.titleLabel?.font = .systemFont(ofSize: r(28))
+        let actionY = inputY + inputRowHeight - r(86)
+        mic.frame = CGRect(x: r(20), y: actionY, width: r(64), height: r(64)); mic.imageEdgeInsets = UIEdgeInsets(top: r(10), left: r(10), bottom: r(10), right: r(10))
+        inputBox.frame = CGRect(x: inputX, y: inputY + r(18), width: inputWidth, height: textHeight)
+        inputBox.layer.cornerRadius = min(r(36), textHeight / 2)
+        input.frame = CGRect(x: r(18), y: 0, width: textWidth, height: textHeight)
+        emoji.frame = CGRect(x: inputWidth - r(78), y: textHeight - r(66), width: r(60), height: r(60)); emoji.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: r(36), weight: .regular), forImageIn: .normal)
+        plus.frame = CGRect(x: inputBox.frame.maxX + r(12), y: actionY, width: r(64), height: r(64)); plus.titleLabel?.font = .systemFont(ofSize: r(40))
+        send.frame = CGRect(x: plus.frame.maxX + r(12), y: actionY, width: r(104), height: r(64)); send.layer.cornerRadius = r(10); send.titleLabel?.font = .systemFont(ofSize: r(28))
         [mic, inputBox, plus].forEach { $0.isHidden = hasVoice }; if hasVoice { send.isHidden = true }
         voicePanel.isHidden = !hasVoice; voicePanel.frame = CGRect(x: 0, y: quoteOffset + draftOffset, width: width, height: composer.bounds.height - quoteOffset - draftOffset); voiceLabel.frame = CGRect(x: r(32), y: r(16), width: width - r(64), height: r(48)); voiceLabel.font = .systemFont(ofSize: r(30)); voiceCancel.frame = CGRect(x: r(32), y: r(88), width: r(140), height: r(64)); voiceAction.frame = CGRect(x: width - r(172), y: r(88), width: r(140), height: r(64)); voicePlay.frame = CGRect(x: (width - r(180)) / 2, y: r(88), width: r(180), height: r(64)); voicePlay.isHidden = voiceDraft == nil; voiceAction.setTitle(recorder == nil ? "发送" : "结束录音", for: .normal)
-        attachmentPanel.isHidden = !attachmentsVisible || hasVoice || mentionVisible; attachmentPanel.frame = CGRect(x: 0, y: inputY + r(108), width: width, height: r(attachmentHeight))
-        emojiPanel.frame = CGRect(x: 0, y: inputY + r(108), width: width, height: r(542)); emojiPanel.isHidden = !emojiVisible || hasVoice || mentionVisible
+        attachmentPanel.isHidden = !attachmentsVisible || hasVoice || mentionVisible; attachmentPanel.frame = CGRect(x: 0, y: inputY + inputRowHeight, width: width, height: r(attachmentHeight))
+        emojiPanel.frame = CGRect(x: 0, y: inputY + inputRowHeight, width: width, height: r(542)); emojiPanel.isHidden = !emojiVisible || hasVoice || mentionVisible
         mentionPanel.frame = CGRect(x: 0, y: quoteOffset + draftOffset, width: width, height: mentionOffset); mentionPanel.isHidden = !mentionVisible || hasVoice
         for (index, button) in attachmentButtons.enumerated() { button.frame = CGRect(x: r(32) + CGFloat(index % 4) * r(164), y: r(24) + CGFloat(index / 4) * r(172), width: r(140), height: r(144)) }
         pendingMediaButton.isHidden = failedDrafts.isEmpty; pendingMediaButton.frame = CGRect(x: 0, y: quoteOffset, width: width, height: draftOffset); pendingMediaButton.setTitle("附件未发送 · 点此重试（\(failedDrafts.count)）", for: .normal); pendingMediaButton.titleLabel?.font = .systemFont(ofSize: r(24))
@@ -557,7 +513,11 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         [pinTitle, pinLine, dismissPin].forEach { $0.isHidden = !showingPin }; view.setNeedsLayout()
         heading.text = service.roomTitle(conversation); more.setTitle("⋯", for: .normal)
         updateMessageSelectBar()
-        input.isEditable = !submitting && service.canSend(to: conversation); send.isEnabled = !submitting && service.canSend(to: conversation)
+        input.isRestricted = restriction != nil
+        input.isEditable = !submitting && service.canSend(to: conversation)
+        send.isEnabled = input.isEditable
+        [mic, plus, emoji].forEach { $0.isEnabled = service.canSend(to: conversation) }
+        if input.isRestricted { input.resignFirstResponder() }
         let stored = service.visibleMessages(conversation.id)
         if let newest = stored.last(where: { $0.contentType == ChatSystemNotice.groupAnnouncementType && $0.status != 4 }),
            lastAnnouncementNotice.map({ newest.id != $0.id && newest.timestamp >= $0.timestamp }) ?? true {
@@ -945,8 +905,15 @@ final class NativeConversationViewController: UIViewController, UICollectionView
         input.refreshPlaceholderVisibility()
         if conversation.type == 3, !multiSelecting { syncAtMentionFromInput() }
         else if mentionVisible { closeMentionPanel() }
-        send.isHidden = (input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        send.isHidden = input.isRestricted || (input.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let followLatest = distanceFromLatest < NativeUITheme.rpx(200, width: view.bounds.width)
+        let anchor = captureViewport()
         view.setNeedsLayout()
+        view.layoutIfNeeded()
+        collection.layoutIfNeeded()
+        if followLatest { scrollToLatest(animated: false) }
+        else { restoreViewport(anchor) }
+        if input.isScrollEnabled, input.isFirstResponder { input.scrollRangeToVisible(input.selectedRange) }
     }
     @objc private func sendText() {
         let draft = input.text ?? ""

@@ -52,6 +52,7 @@
 		D71000000000000000000001 /* NativeEnterpriseUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D72000000000000000000001 /* NativeEnterpriseUpdate.swift */; };
 		E11000000000000000000001 /* NativePushCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E12000000000000000000001 /* NativePushCoordinator.swift */; };
 		E85944F97BE3FFA0F7B447E0 /* Pods_IMNative.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 23C1130E14499BBD77D99C7F /* Pods_IMNative.framework */; };
+		D73100000000000000000001 /* NativeComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D73200000000000000000001 /* NativeComposerTextView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -145,6 +146,7 @@
 		D5329F4C944BDC886E40B99B /* Pods-IMNative.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-IMNative.debug.xcconfig"; path = "Target Support Files/Pods-IMNative/Pods-IMNative.debug.xcconfig"; sourceTree = "<group>"; };
 		D72000000000000000000001 /* NativeEnterpriseUpdate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeEnterpriseUpdate.swift; sourceTree = "<group>"; };
 		E12000000000000000000001 /* NativePushCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePushCoordinator.swift; sourceTree = "<group>"; };
+		D73200000000000000000001 /* NativeComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeComposerTextView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -212,6 +214,7 @@
 				C20000000000000000000001 /* NativeAuthFlowController.swift */,
 				A20000000000000000000001 /* AppDelegate.swift */,
 				D72000000000000000000001 /* NativeEnterpriseUpdate.swift */,
+				D73200000000000000000001 /* NativeComposerTextView.swift */,
 				A20000000000000000000002 /* SceneDelegate.swift */,
 				E12000000000000000000001 /* NativePushCoordinator.swift */,
 				A20000000000000000000003 /* LoginViewController.swift */,
@@ -410,7 +413,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\ncase \"${CONFIGURATION}:${ACTION:-build}\" in\n  TestFlight:*)\n    if [ \"${PRODUCT_BUNDLE_IDENTIFIER:-}\" != 'com.ykl.yklapp.nativetest' ] ||\n       [ \"${DEVELOPMENT_TEAM:-}\" != '8A6G2VSXD4' ] ||\n       [ \"${PLATFORM_NAME:-}\" != 'iphoneos' ] ||\n       [ -n \"${NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ -n \"${NATIVE_APPSTORE_URL:-}\" ] ||\n       [ -n \"${NATIVE_UPDATE_MANIFEST_URL:-}\" ]; then\n      echo \"error: TestFlight requires the dedicated native beta app, its Apple team, and the iOS device SDK. Only a TestFlight update URL may be configured.\" >&2\n      exit 1\n    fi\n    ;;\n  Release:*|*:install)\n    if [ \"${PRODUCT_BUNDLE_IDENTIFIER:-}\" != 'com.ykl.yklapp' ] ||\n       [ \"${DEVELOPMENT_TEAM:-}\" != '8A6G2VSXD4' ] ||\n       [ \"${PLATFORM_NAME:-}\" != 'iphoneos' ] ||\n       [ \"${NATIVE_RELEASE_READY:-}\" != 'YES' ] ||\n       [ \"${NATIVE_RELEASE_VERSION:-}\" != \"${MARKETING_VERSION:-}\" ] ||\n       [ \"${NATIVE_RELEASE_BUILD:-}\" != \"${CURRENT_PROJECT_VERSION:-}\" ] ||\n       [ -n \"${NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ -n \"${NATIVE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ -n \"${NATIVE_TESTFLIGHT_URL:-}\" ]; then\n      echo \"error: Release archive requires the production identity, iPhoneOS SDK, explicit NATIVE_RELEASE_READY=YES, and no enterprise/TestFlight update manifest.\" >&2\n      exit 1\n    fi\n    ;;\nesac\n";
+			shellScript = "set -eu\ncase \"${CONFIGURATION}:${ACTION:-build}\" in\n  TestFlight:*)\n    if [ \"${PRODUCT_BUNDLE_IDENTIFIER:-}\" != 'com.ykl.yklapp.nativetest' ] ||\n       [ \"${DEVELOPMENT_TEAM:-}\" != '8A6G2VSXD4' ] ||\n       [ \"${PLATFORM_NAME:-}\" != 'iphoneos' ] ||\n       [ -n \"${NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ -n \"${NATIVE_APPSTORE_URL:-}\" ] ||\n       [ -n \"${NATIVE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ \"${NATIVE_DISTRIBUTION_CHANNEL:-}\" = 'external' ] ||\n       [ -n \"${NATIVE_IOS_DOWNLOAD_PAGE_URL:-}\" ]; then\n      echo \"error: TestFlight requires the dedicated native beta app, its Apple team, and the iOS device SDK. Only a TestFlight update URL may be configured.\" >&2\n      exit 1\n    fi\n    ;;\n  Release:*|*:install)\n    if [ \"${NATIVE_DISTRIBUTION_CHANNEL:-}\" = 'external' ]; then\n      if [ \"${PRODUCT_BUNDLE_IDENTIFIER:-}\" != 'com.ykl.yklapp' ] ||\n         [ \"${DEVELOPMENT_TEAM:-}\" != '8A6G2VSXD4' ] ||\n         [ \"${PLATFORM_NAME:-}\" != 'iphoneos' ] ||\n         [ \"${NATIVE_RELEASE_READY:-}\" != 'YES' ] ||\n         [ \"${NATIVE_RELEASE_VERSION:-}\" != \"${MARKETING_VERSION:-}\" ] ||\n         [ \"${NATIVE_RELEASE_BUILD:-}\" != \"${CURRENT_PROJECT_VERSION:-}\" ] ||\n         [ -n \"${NATIVE_UPDATE_MANIFEST_URL:-}\" ] ||\n         [ -n \"${NATIVE_TESTFLIGHT_URL:-}\" ] ||\n         [ -n \"${NATIVE_APPSTORE_URL:-}\" ]; then\n        echo \"error: External archive requires the production identity, iPhoneOS SDK, explicit release confirmation and only external update URLs.\" >&2\n        exit 1\n      fi\n      python3 \"${SRCROOT}/scripts/validate_ios_update_config.py\"\n    else\n    if [ \"${PRODUCT_BUNDLE_IDENTIFIER:-}\" != 'com.ykl.yklapp' ] ||\n       [ \"${DEVELOPMENT_TEAM:-}\" != '8A6G2VSXD4' ] ||\n       [ \"${PLATFORM_NAME:-}\" != 'iphoneos' ] ||\n       [ \"${NATIVE_RELEASE_READY:-}\" != 'YES' ] ||\n       [ \"${NATIVE_RELEASE_VERSION:-}\" != \"${MARKETING_VERSION:-}\" ] ||\n       [ \"${NATIVE_RELEASE_BUILD:-}\" != \"${CURRENT_PROJECT_VERSION:-}\" ] ||\n       [ -n \"${NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ -n \"${NATIVE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ -n \"${NATIVE_TESTFLIGHT_URL:-}\" ] ||\n       [ -n \"${NATIVE_IOS_DOWNLOAD_PAGE_URL:-}\" ]; then\n      echo \"error: Release archive requires the production identity, iPhoneOS SDK, explicit NATIVE_RELEASE_READY=YES, and no enterprise/TestFlight update manifest.\" >&2\n      exit 1\n    fi\n    fi\n    ;;\nesac\n";
 		};
 		C86923DEEAD3CEF3886864B7 /* [CP] Copy Pods Resources */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -455,6 +458,7 @@
 				C10000000000000000000001 /* NativeAuthFlowController.swift in Sources */,
 				A10000000000000000000001 /* AppDelegate.swift in Sources */,
 				D71000000000000000000001 /* NativeEnterpriseUpdate.swift in Sources */,
+				D73100000000000000000001 /* NativeComposerTextView.swift in Sources */,
 				A10000000000000000000002 /* SceneDelegate.swift in Sources */,
 				E11000000000000000000001 /* NativePushCoordinator.swift in Sources */,
 				A10000000000000000000003 /* LoginViewController.swift in Sources */,

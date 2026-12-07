@@ -69,7 +69,7 @@ struct NativePeer: Decodable {
     let businessUserId: String; let imUserId: String; let nickname: String?; let avatar: String?; let canChat: Bool; let denyReason: String?
 }
 struct NativeGroupPeer: Decodable {
-    let businessGroupId: String; let imGroupId: String; let canChat: Bool; let denyReason: String?; let mutedUntil: String?
+    let businessGroupId: String; let imGroupId: String; let name: String?; let canChat: Bool; let denyReason: String?; let mutedUntil: String?
 }
 struct NativeGroupPermissions: Decodable {
     let canEditProfile: Bool; let canEditAnnouncement: Bool; let canViewQRCode: Bool

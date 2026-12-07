@@ -125,11 +125,11 @@ public struct MediaURLPolicy: Sendable {
         return parts.url?.absoluteString ?? raw
     }
     /// 业务服务按 OpenIM 配置的原始对象入口取归档源，本机浏览仍使用 HTTPS。
-    func legacyOpenIMArchiveImageURL(_ raw: String) -> String? {
+    func legacyOpenIMArchiveURL(_ raw: String) -> String? {
         guard businessBaseURL.scheme == "https", businessBaseURL.host == URL(string: IMEndpointPolicy.defaultOrigin)?.host,
               businessBaseURL.port == nil || businessBaseURL.port == 443,
               let url = absolute(raw), isBusinessOrigin(url), url.path.hasPrefix("/object/"),
-              images.contains(url.pathExtension.lowercased()),
+              images.contains(url.pathExtension.lowercased()) || ["aac", "m4a", "mp3", "wav", "ogg", "flac", "amr"].contains(url.pathExtension.lowercased()),
               let original = URLComponents(string: original(raw)), original.percentEncodedQuery == nil,
               original.fragment == nil else { return nil }
         return "http://8.154.44.197" + original.percentEncodedPath

@@ -390,7 +390,7 @@ shasum -a 256 /tmp/im-native-download.ipa
 
 每次原生发布沿用第 8～10 节。客户先保留旧原生 App，直接安装更高 Build。先在一台已装旧包的 iPhone 上确认覆盖成功，并核对登录态、历史消息和本地资源。需要回退代码时，用上一可用提交构建更高 Build，再签名分发。保留上一个包和清单便于核验。
 
-企业内测包可配置 `NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL`。App 检查到同一应用标识有更高 Build 时，弹窗中的「立即更新」会打开下载页，由用户确认安装。`update.json` 用于 App 内版本检查，Safari 安装继续使用 `manifest.plist`。未配置企业内测入口时，「检查更新」可使用已有的 TestFlight 或 App Store 配置。字段和上传顺序见 [原生分发与更新操作](原生分发与更新操作.md#ios-企业内测更新弹窗)。
+当前服务器下载的 AdHoc / 外部签名包使用 `scripts/archive_external.sh` 归档，沿用相同的发布确认、签名和版本门禁。下载页与 iOS 更新清单已集中配置在 `IM-APP-ios/config/external-distribution.env`，分别为 `https://api.whs188.xin/app/` 和 `https://api.whs188.xin/app/ios/update.json`。用 `sign_adhoc.sh` 签名会同时生成 `ios/update.json`，后续 AI 发版也应使用此流程。上传最终 `app.ipa`、更新安装用的 `manifest.plist` 后，最后上传版本清单到 `/www/wwwroot/deploy/web/h5/app/ios/update.json`。仅上传 IPA 不会触发弹窗。若走第三方最终重签，应从最终 IPA 重新生成清单。完整命令与上传顺序见 [原生分发与更新操作](原生分发与更新操作.md#ios-外部签名分发更新弹窗)。
 
 ## 14. 参考资料
 

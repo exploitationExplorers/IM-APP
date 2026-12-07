@@ -86,3 +86,12 @@ printf 'IPA: %s\n' "$OUTPUT_IPA"
 printf 'Bundle ID: %s\n' "$BUNDLE_ID"
 printf 'Version / Build: %s (%s)\n' "$APP_VERSION" "$APP_BUILD"
 printf 'Profile: %s\n' "$(/usr/libexec/PlistBuddy -c 'Print :Name' "$PROFILE_PLIST")"
+
+# Derive version data from the final signed app, never from a guessed next Build.
+DISTRIBUTION_CHANNEL="$(/usr/libexec/PlistBuddy -c 'Print :NativeDistributionChannel' "$APP_PATH/Info.plist" 2>/dev/null || true)"
+if [[ "$DISTRIBUTION_CHANNEL" == "external" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  python3 "$SCRIPT_DIR/prepare_ios_update.py" "$OUTPUT_IPA" \
+    --output "$(dirname "$OUTPUT_IPA")/ios/update.json" \
+    --notes "${NATIVE_IOS_RELEASE_NOTES:-修复问题，优化使用体验}"
+fi

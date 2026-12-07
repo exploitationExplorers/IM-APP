@@ -2,6 +2,33 @@ import XCTest
 @testable import IMCore
 
 final class MessageContentTests: XCTestCase {
+    func testVoiceArchiveUsesConfiguredLegacyObjectOriginAndRetainsUnknownSignatures() throws {
+        let policy = MediaURLPolicy(businessBaseURL: try XCTUnwrap(URL(string: IMEndpointPolicy.defaultOrigin + "/api/v1")))
+        let oldURL = IMEndpointPolicy.defaultOrigin.replacingOccurrences(of: "https://", with: "http://") + "/object/user/voice.m4a"
+        for pascal in [false, true] {
+            let element: [String: Any] = pascal ? ["SourceURL": oldURL, "SoundPath": "/private/voice.m4a", "Duration": 20] : ["sourceUrl": oldURL, "soundPath": "/private/voice.m4a", "duration": 20]
+            let raw: [String: Any] = pascal ? ["ContentType": 103, "SoundElem": element] : ["contentType": 103, "soundElem": element]
+            let source = String(decoding: try JSONSerialization.data(withJSONObject: raw), as: UTF8.self)
+            let result = try ForwardMessageSnapshot.make(serialized: source, mediaPolicy: policy).forMediaArchive(using: policy)
+            guard case .object(let body) = result.content else { return XCTFail("Missing voice") }
+            XCTAssertEqual(body["sourceUrl"], .string("http://8.154.44.197/object/user/voice.m4a"))
+            XCTAssertEqual(body["soundPath"], .string(""))
+            XCTAssertEqual(body["duration"], .number(20))
+        }
+        let signed = "https://media.example/voice.m4a?X-Amz-Signature=a%2Bb&token=A%2FB"
+        let snapshot = try ForwardMessageSnapshot.make(serialized: "{\"contentType\":103,\"soundElem\":{\"sourceUrl\":\"\(signed)\",\"duration\":20}}", mediaPolicy: policy)
+        XCTAssertEqual(snapshot.forMediaArchive(using: policy), snapshot)
+    }
+
+    func testVoiceArchiveRewritesEmbeddedQuoteWithoutChangingMessageIdentity() throws {
+        let policy = MediaURLPolicy(businessBaseURL: try XCTUnwrap(URL(string: IMEndpointPolicy.defaultOrigin + "/api/v1")))
+        let raw = #"{"contentType":114,"quoteElem":{"text":"reply","quoteMessage":{"clientMsgID":"voice-source","contentType":103,"soundElem":{"sourceUrl":"http://8.154.44.197/object/user/voice.m4a","duration":20}}}}"#
+        let result = try ForwardMessageSnapshot.make(serialized: raw.replacingOccurrences(of: "http://8.154.44.197", with: IMEndpointPolicy.defaultOrigin), mediaPolicy: policy).forMediaArchive(using: policy)
+        guard case .object(let body) = result.content, case .object(let quote)? = body["quoteMessage"], case .object(let voice)? = quote["soundElem"] else { return XCTFail("Missing voice quote") }
+        XCTAssertEqual(voice["sourceUrl"], .string("http://8.154.44.197/object/user/voice.m4a"))
+        XCTAssertEqual(quote["clientMsgID"], .string("voice-source"))
+    }
+
     func testForwardPictureCompletesEveryRequiredTypeWithoutLosingPreview() throws {
         let raw = #"{"ContentType":102,"PictureElem":{"SourcePicture":{"URL":"https://media.example/original.png","Type":"image/png","UUID":"source","Width":1200,"Height":800},"BigPicture":{"Url":"https://media.example/big.webp","Type":"image/webp","Width":960},"SnapshotPicture":{"URL":"https://media.example/thumb.jpg","Type":" ","Width":360,"Height":240}}}"#
         let result = try ForwardMessageSnapshot.make(serialized: raw)

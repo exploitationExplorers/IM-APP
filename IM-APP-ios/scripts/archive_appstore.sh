@@ -37,7 +37,32 @@ if [[ ! "$BUILD" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 
-ARCHIVE_ROOT="${NATIVE_ARCHIVE_ROOT:-$IOS_ROOT/../.native-cache/appstore}"
+export NATIVE_RELEASE_READY=YES
+export NATIVE_RELEASE_VERSION="$VERSION"
+export NATIVE_RELEASE_BUILD="$BUILD"
+export NATIVE_DISTRIBUTION_CHANNEL="${NATIVE_DISTRIBUTION_CHANNEL:-appstore}"
+if [[ "$NATIVE_DISTRIBUTION_CHANNEL" == "external" ]]; then
+  # Public site defaults are shared by external archives; explicit overrides win.
+  source "$IOS_ROOT/config/external-distribution.env"
+  # Reuse the archive/signing pipeline without uploading to App Store Connect.
+  : "${NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL:?external channel requires update.json URL}"
+  : "${NATIVE_IOS_DOWNLOAD_PAGE_URL:?external channel requires download page URL}"
+  export NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL NATIVE_IOS_DOWNLOAD_PAGE_URL
+  export NATIVE_APPSTORE_URL=""
+  python3 "$SCRIPT_DIR/validate_ios_update_config.py"
+elif [[ "$NATIVE_DISTRIBUTION_CHANNEL" == "appstore" ]]; then
+  export NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL=""
+  export NATIVE_IOS_DOWNLOAD_PAGE_URL=""
+  export NATIVE_APPSTORE_URL="${NATIVE_APPSTORE_URL:-}"
+else
+  echo "error: unsupported NATIVE_DISTRIBUTION_CHANNEL" >&2
+  exit 2
+fi
+export NATIVE_UPDATE_MANIFEST_URL=""
+export NATIVE_TESTFLIGHT_URL=""
+
+
+ARCHIVE_ROOT="${NATIVE_ARCHIVE_ROOT:-$IOS_ROOT/../.native-cache/$NATIVE_DISTRIBUTION_CHANNEL}"
 ARCHIVE_PATH="$ARCHIVE_ROOT/IMNative-$VERSION-$BUILD.xcarchive"
 EXPORT_PATH="$ARCHIVE_ROOT/export-$VERSION-$BUILD"
 EXPORT_OPTIONS="$ARCHIVE_ROOT/ExportOptions-AppStore.plist"
@@ -70,14 +95,6 @@ cat > "$EXPORT_OPTIONS" <<PLIST
 </plist>
 PLIST
 
-export NATIVE_RELEASE_READY=YES
-export NATIVE_RELEASE_VERSION="$VERSION"
-export NATIVE_RELEASE_BUILD="$BUILD"
-export NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL=""
-export NATIVE_UPDATE_MANIFEST_URL=""
-export NATIVE_TESTFLIGHT_URL=""
-export NATIVE_APPSTORE_URL="${NATIVE_APPSTORE_URL:-}"
-
 XCODEBUILD_ARGS=""
 if [[ "${ALLOW_PROVISIONING_UPDATES:-NO}" == "YES" ]]; then
   XCODEBUILD_ARGS="-allowProvisioningUpdates"
@@ -95,6 +112,9 @@ xcodebuild \
   DEVELOPMENT_TEAM="$TEAM_ID" \
   PRODUCT_BUNDLE_IDENTIFIER=com.ykl.yklapp \
   NATIVE_DISPLAY_NAME="易可聊" \
+  NATIVE_DISTRIBUTION_CHANNEL="$NATIVE_DISTRIBUTION_CHANNEL" \
+  NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="$NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL" \
+  NATIVE_IOS_DOWNLOAD_PAGE_URL="$NATIVE_IOS_DOWNLOAD_PAGE_URL" \
   CODE_SIGNING_ALLOWED=YES \
   archive $XCODEBUILD_ARGS
 
@@ -112,4 +132,8 @@ if [[ -z "$IPA_PATH" ]]; then
 fi
 
 printf '\nArchive: %s\nIPA: %s\n' "$ARCHIVE_PATH" "$IPA_PATH"
-printf 'Next: validate and upload this IPA with Xcode Organizer or Transporter, then select the build in App Store Connect.\n'
+if [[ "$NATIVE_DISTRIBUTION_CHANNEL" == "external" ]]; then
+  printf 'Next: use the documented external signing workflow, then publish the IPA before update.json.\n'
+else
+  printf 'Next: validate and upload this IPA with Xcode Organizer or Transporter, then select the build in App Store Connect.\n'
+fi

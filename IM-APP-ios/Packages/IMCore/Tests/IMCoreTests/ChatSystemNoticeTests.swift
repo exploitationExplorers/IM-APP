@@ -12,6 +12,25 @@ final class ChatSystemNoticeTests: XCTestCase {
         XCTAssertNil(ChatSystemNotice.text(for: 1502))
     }
 
+    func testMuteNoticesSupportBothSDKPayloadStyles() {
+        let camel = #"{"notificationElem":{"detail":"{\"opUser\":{\"nickname\":\"小王\"},\"mutedUser\":{\"nickname\":\"小明\"}}"}}"#
+        let pascal = #"{"NotificationElem":{"Detail":{"OpUser":{"Nickname":"小王"},"MutedUser":{"Nickname":"小明"}}}}"#
+        for payload in [camel, pascal] {
+            XCTAssertEqual(ChatSystemNotice.text(for: 1514, serialized: payload), "小王 开启了全员禁言")
+            XCTAssertEqual(ChatSystemNotice.text(for: 1515, serialized: payload), "小王 关闭了全员禁言")
+            XCTAssertEqual(ChatSystemNotice.text(for: 1512, serialized: payload), "小明 被 小王 禁言")
+            XCTAssertEqual(ChatSystemNotice.text(for: 1513, serialized: payload), "小明 被 小王 取消禁言")
+        }
+    }
+
+    func testMuteNoticesRemainMeaningfulWithoutOperatorDetails() {
+        let system = #"{"content":{"opUser":{"userID":"imAdmin","nickname":"系统管理员"},"mutedUser":{"nickname":"小明"}}}"#
+        XCTAssertEqual(ChatSystemNotice.text(for: 1514, serialized: system), "已开启全员禁言")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1515), "已关闭全员禁言")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1512, serialized: system), "小明 已被禁言")
+        XCTAssertEqual(ChatSystemNotice.text(for: 1513), "已取消成员禁言")
+    }
+
     func testQuitAndKickNoticesNameThePeopleInThePayload() {
         let quit = #"{"notificationElem":{"detail":"{\"quitUser\":{\"nickname\":\"小明\"}}"}}"#
         let kick = #"{"NotificationElem":{"Detail":{"OpUser":{"Nickname":"小王","RoleLevel":60},"KickedUserList":[{"Nickname":"小明"},{"Nickname":"小林"}]}}}"#

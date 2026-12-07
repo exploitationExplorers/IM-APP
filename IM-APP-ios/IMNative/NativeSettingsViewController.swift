@@ -237,7 +237,6 @@ final class NativeAboutController: UIViewController {
     override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = NativeUITheme.surface; name.text = "易可聊"; version.text = "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""); version.textColor = NativeUITheme.secondary; check.setTitle("检查更新", for: .normal); check.setTitleColor(.white, for: .normal); check.backgroundColor = UIColor(hex: 0x0a2fc2); check.addTarget(self, action: #selector(checkUpdate), for: .touchUpInside); agreement.setTitle("用户协议", for: .normal); privacy.setTitle("隐私政策", for: .normal); agreement.addAction(UIAction { [weak self] _ in self?.navigationController?.pushViewController(LegalViewController(document: "agreement"), animated: true) }, for: .touchUpInside); privacy.addAction(UIAction { [weak self] _ in self?.navigationController?.pushViewController(LegalViewController(document: "privacy"), animated: true) }, for: .touchUpInside); [logo, name, version, check, agreement, privacy].forEach { view.addSubview($0) }; name.textAlignment = .center; version.textAlignment = .center; logo.clipsToBounds = true; logo.contentMode = .scaleAspectFit }
     override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); let r = view.bounds.width / 750, center = view.bounds.midX, top = view.safeAreaInsets.top + 160 * r; logo.frame = CGRect(x: center - 80 * r, y: top, width: 160 * r, height: 160 * r); logo.layer.cornerRadius = 28 * r; name.frame = CGRect(x: 20, y: logo.frame.maxY + 32 * r, width: view.bounds.width - 40, height: 52 * r); name.font = .boldSystemFont(ofSize: 36 * r); version.frame = CGRect(x: 20, y: name.frame.maxY + 12 * r, width: view.bounds.width - 40, height: 40 * r); version.font = .systemFont(ofSize: 26 * r); check.frame = CGRect(x: center - 120 * r, y: version.frame.maxY + 48 * r, width: 240 * r, height: 80 * r); check.layer.cornerRadius = 12 * r; check.titleLabel?.font = .systemFont(ofSize: 28 * r, weight: .semibold); agreement.frame = CGRect(x: center - 180 * r, y: check.frame.maxY + 40 * r, width: 164 * r, height: 44 * r); privacy.frame = CGRect(x: center + 16 * r, y: agreement.frame.minY, width: 164 * r, height: 44 * r); [agreement, privacy].forEach { $0.titleLabel?.font = .systemFont(ofSize: 28 * r); $0.setTitleColor(NativeUITheme.accent, for: .normal) } }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated) }
-#if DEBUG || NATIVE_TESTFLIGHT
     private struct Distribution: Decodable { let schemaVersion: Int; let ios: NativeDistributionLinks? }
     private var task: Task<Void, Never>?
 
@@ -255,6 +254,14 @@ final class NativeAboutController: UIViewController {
                 }
                 return
             }
+            if Bundle.main.object(forInfoDictionaryKey: "NativeDistributionChannel") as? String == "external" {
+                showNativeNotice("更新地址配置有误，请联系管理员。")
+                return
+            }
+#if !DEBUG && !NATIVE_TESTFLIGHT
+            guard let url = URL(string: "https://apps.apple.com/app/id6826850037") else { return }
+            UIApplication.shared.open(url)
+#else
             let info = Bundle.main.infoDictionary ?? [:]
             let configured: (String) -> String = { key in let value = (info[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return value.hasPrefix("$(") ? "" : value }
             var links = NativeDistributionLinks(testFlightURL: configured("NativeTestFlightURL"), appStoreURL: configured("NativeAppStoreURL"))
@@ -272,15 +279,10 @@ final class NativeAboutController: UIViewController {
             if let url = links.testFlight { sheet.addAction(UIAlertAction(title: "打开 TestFlight", style: .default) { _ in UIApplication.shared.open(url) }) }
             if let url = links.appStore { sheet.addAction(UIAlertAction(title: "打开 App Store", style: .default) { _ in UIApplication.shared.open(url) }) }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel)); sheet.popoverPresentationController?.sourceView = check; present(sheet, animated: true)
+#endif
         } catch { if !Task.isCancelled, navigationController?.topViewController === self, presentedViewController == nil { showNativeNotice(error.localizedDescription) } } }
     }
     override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); if isMovingFromParent { task?.cancel() } }
-#else
-    @objc private func checkUpdate() {
-        guard let url = URL(string: "https://apps.apple.com/app/id6826850037") else { return }
-        UIApplication.shared.open(url)
-    }
-#endif
 }
 
 @MainActor
