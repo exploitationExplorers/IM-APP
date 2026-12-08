@@ -349,7 +349,11 @@ final class NativeFavoritesController: NativeBusinessListController {
             sheet.addAction(UIAlertAction(title: item.type == "file" ? "打开文件" : "播放", style: .default) { [weak self] _ in
                 guard let self = self, let url = self.context.media.absolute(item.type == "video" ? self.context.media.playback(parsed.url) : parsed.url), url.scheme == "https" else { return }
                 if item.type == "file" { self.push(NativeFilePreviewController(url: url, filename: parsed.filename.isEmpty ? "文件" : parsed.filename)) }
-                else { let player = NativeVideoPreviewController(url: url, allowSave: item.type == "video"); self.push(player) }
+                else {
+                    let isVideo = item.type == "video"
+                    let format = isVideo ? self.context.media.videoPlaybackFormat(for: url, declaredFormat: nil) : nil
+                    self.push(NativeVideoPreviewController(url: url, allowSave: isVideo, remoteFormat: format))
+                }
             })
         }
         sheet.addAction(UIAlertAction(title: "删除收藏", style: .destructive) { [weak self] _ in guard let self = self else { return }; self.confirm("确定删除该收藏吗？", destructiveTitle: "删除") { self.perform { try await self.context.change("favorites/\(item.id)", method: "DELETE", body: nil); self.scheduleReload() } } })

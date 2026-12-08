@@ -631,8 +631,11 @@ enum NativeAttachmentPreview {
         let identity = ownedLocal == nil ? resource?.identity : nil
         switch media.kind {
         case 103, 104:
+            let format = ownedLocal == nil && media.kind == 104
+                ? policy.videoPlaybackFormat(for: url, declaredFormat: media.videoFormat)
+                : nil
             return NativeVideoPreviewController(url: url, allowSave: media.kind == 104, cacheIdentity: identity,
-                                                scope: scope, archiveFormat: policy.isForwardArchive(url) ? media.videoFormat : nil)
+                                                scope: scope, remoteFormat: format, isForwardArchive: policy.isForwardArchive(url))
         case 105:
             return NativeFilePreviewController(url: url, filename: media.filename, cacheIdentity: identity, scope: scope)
         default:
@@ -698,7 +701,8 @@ final class NativeVideoPreviewController: AVPlayerViewController {
     private let allowSave: Bool
     private let cacheIdentity: String?
     private let scope: RecentChatMediaScope?
-    private let archiveFormat: ChatVideoFormat?
+    private let remoteFormat: ChatVideoFormat?
+    private let isForwardArchive: Bool
     private var previewCopy: URL?
     private var usingCachedCopy = false
     private let loading = UIActivityIndicatorView(style: .large)
@@ -710,12 +714,13 @@ final class NativeVideoPreviewController: AVPlayerViewController {
     private var playbackFailed = false
     private var failureReported = false
     init(url: URL, allowSave: Bool = true, cacheIdentity: String? = nil, scope: RecentChatMediaScope? = nil,
-         archiveFormat: ChatVideoFormat? = nil) {
+         remoteFormat: ChatVideoFormat? = nil, isForwardArchive: Bool = false) {
         source = url
         self.allowSave = allowSave
         self.cacheIdentity = cacheIdentity
         self.scope = scope
-        self.archiveFormat = archiveFormat
+        self.remoteFormat = remoteFormat
+        self.isForwardArchive = isForwardArchive
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
@@ -744,16 +749,21 @@ final class NativeVideoPreviewController: AVPlayerViewController {
         }
     }
     private var playbackFileExtension: String {
-        archiveFormat?.rawValue ?? (source.pathExtension.isEmpty && allowSave ? "mp4" : source.pathExtension)
+        remoteFormat?.rawValue ?? (source.pathExtension.isEmpty && allowSave ? "mp4" : source.pathExtension)
     }
     private func playRemoteSource() {
-        // Archive URLs have no suffix and can return application/octet-stream.
-        guard let archiveFormat else { configurePlayer(source); return }
+        // Chat objects and forward archives can return application/octet-stream.
+        guard let remoteFormat else { configurePlayer(source); return }
         if #available(iOS 17.0, *) {
-            let asset = AVURLAsset(url: source, options: [AVURLAssetOverrideMIMETypeKey: archiveFormat.mimeType])
+            let asset = AVURLAsset(url: source, options: [AVURLAssetOverrideMIMETypeKey: remoteFormat.mimeType])
             configurePlayer(asset)
             return
         }
+        if isForwardArchive { downloadForPlayback(as: remoteFormat) } else { configurePlayer(source) }
+    }
+    private func downloadForPlayback(as format: ChatVideoFormat) {
+        playbackObservation?.invalidate()
+        playbackObservation = nil
         loading.color = .white
         loading.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         loading.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
@@ -761,7 +771,7 @@ final class NativeVideoPreviewController: AVPlayerViewController {
         loading.startAnimating()
         prepareTask = Task { [weak self, source] in
             do {
-                let file = try await NativeBoundedDownload(limit: Self.videoDownloadLimit, videoFormat: archiveFormat).download(source)
+                let file = try await NativeBoundedDownload(limit: Self.videoDownloadLimit, videoFormat: format).download(source)
                 guard let self, !Task.isCancelled else { try? FileManager.default.removeItem(at: file); return }
                 self.previewCopy = file
                 self.configurePlayer(file)
@@ -781,14 +791,14 @@ final class NativeVideoPreviewController: AVPlayerViewController {
             let failed = item.status == .failed
             Task { @MainActor [weak self] in
                 guard let self, failed, self.player?.currentItem === item else { return }
-                self.handlePlaybackFailure()
+                self.handlePlaybackFailure(item.error)
             }
         }
         if view.window != nil, UIApplication.shared.applicationState == .active { player?.play() }
     }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated); player?.play() }
     override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); if UIApplication.shared.applicationState == .active { player?.play() }; reportPlaybackFailure() }
-    private func handlePlaybackFailure() {
+    private func handlePlaybackFailure(_ error: Error? = nil) {
         if usingCachedCopy, let copy = previewCopy, let cacheIdentity {
             usingCachedCopy = false
             previewCopy = nil
@@ -796,6 +806,11 @@ final class NativeVideoPreviewController: AVPlayerViewController {
             playRemoteSource()
             try? FileManager.default.removeItem(at: copy)
             Task { [scope] in await NativeRecentMediaCache.shared.remove(identity: cacheIdentity, scope: scope) }
+            return
+        }
+        if #unavailable(iOS 17.0), let remoteFormat, !isForwardArchive, previewCopy == nil, prepareTask == nil,
+           (error as? AVError)?.code == .fileFormatNotRecognized {
+            downloadForPlayback(as: remoteFormat)
             return
         }
         playbackFailed = true
@@ -814,7 +829,7 @@ final class NativeVideoPreviewController: AVPlayerViewController {
                 guard status == .authorized || status == .limited else { throw APIError.business(code: -1, message: "请在系统设置中允许添加照片。") }
                 let temp: URL
                 let local = previewCopy ?? (source.isFileURL ? source : nil)
-                if let local { temp = local } else { temp = try await NativeBoundedDownload(limit: Self.videoDownloadLimit, videoFormat: archiveFormat).download(source) }
+                if let local { temp = local } else { temp = try await NativeBoundedDownload(limit: Self.videoDownloadLimit, videoFormat: remoteFormat).download(source) }
                 defer { if local == nil { try? FileManager.default.removeItem(at: temp) } }
                 try Task.checkCancellation()
                 let asset = AVURLAsset(url: temp); guard try await asset.load(.isPlayable) else { throw APIError.invalidResponse }

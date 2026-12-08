@@ -2,7 +2,7 @@
 
 2026 年 12 月 8 日 · `codex/ios-app-store-release` · 基线 `955d1d3`
 
-Apple 拒绝的是 1.0.166（Build 283）。拒审消息引用 Guideline 5.6，但没有指出具体页面或复现条件。此前的 Ad Hoc Build 298 是另一份构建。下列修正和核对不能单独证明 5.6 的触发原因已消除。
+Apple 拒绝的是 1.0.166（Build 283）。已在 App Store Connect 核对 2026 年 12 月 1 日和 12 月 7 日的反馈，两条均引用 Guideline 5.6，指出有功能似乎在审核期间被隐藏。两条反馈均未列出功能名称、页面或复现步骤。2026 年 12 月 8 日后台已有一条请求 Apple 澄清的消息。Ad Hoc Build 298 属于另一条分发流程。
 
 | 排查项 | 结果 |
 | --- | --- |
@@ -14,18 +14,34 @@ Apple 拒绝的是 1.0.166（Build 283）。拒审消息引用 Guideline 5.6，�
 
 已用 `mjmirza/app-store-compliance`（规则 v2.5.7）扫描上架分支，检查 Debug 模拟器产物的 Info.plist、二进制与两个隐私清单。Xcode 模拟器已安装并启动；工程检查 9 项、IMCore 215 项通过。源码扫描中的隐私政策提示需结合包内文件和商店后台核验；出口合规题应按实际加密使用答复。扫描、编译和启动均不能代替实际账号、网络及签名归档验证。
 
-送审前确认：
+## 模拟器回归
 
-1. 用约定审核账号，在 iPhone 和 iPad 上走登录、私聊、群聊、媒体与转发、举报、拉黑，以及进入注销流程；不要实际注销共享的审核账号。记录审核入口和角色前置条件，并用候选版本更新商店截图。
-2. 确认对外支持、隐私政策链接及业务后端在无 VPN 环境可用。App Store 隐私表单按实际数据流核对手机号、站内消息、用户标识等项目，并核实姓名是否确实用于 Apple 定义的跨 App／网站追踪。未发布后台改动。
-3. 使用 [正式归档脚本](scripts/archive_appstore.sh) 生成签名候选版本。重新核对签名包的权限、二进制、隐私清单，再用 Xcode Organizer 验证，避免把模拟器版本当作正式送审包。
+候选代码为 `3bf1b62`。iPhone 和 iPad 均使用独立的 Debug 包和从空会话登录的尾号 8612 测试账号，iPhone 重启后恢复原会话。
+
+| 流程 | 实测结果 |
+| --- | --- |
+| 私聊和群聊 | iPhone 打开 `QA1129` 私聊和 `TestGroup-1129` 群聊并看到历史消息。上翻后点击「↓ 最新」回到会话底部。iPad 打开「初心帮123」，从顶部公告进入公告列表。 |
+| 媒体和转发 | iPhone 打开群聊历史原图，向 `TestGroup-1129` 发送一条文字、一张合成图片和两秒合成 MP4，均显示发送回执，本机可播放视频。把测试文字转发到 `QA1129` 后，目标会话显示该文字和回执，另发一条私聊测试文字也有回执。iPad 同版候选包从空会话登录后看到这五条新消息和媒体缩略图。多目标只验证选择操作，未实际批量发送。 |
+| 检举和黑名单 | `TestGroup-1129` → 右上角「⋯」→「检举」→「垃圾广告」可打开说明和截图表单。`QA1129` 好友详情 → 右上角菜单 →「加入黑名单」显示确认框。只验证到表单或确认入口。 |
+| 好友、群和注销 | 已打开添加朋友、按群号添加群聊和创建群聊的选人页面。iPhone「我的」→「编辑资料」→「注销帐号」可到注销页面。实际添加、建群和注销均未提交。 |
+
+`TestGroup-1129` 为两人测试群，公告为 `announcement-test-1129`。本次跨设备检查使用同一个账号，未登录对方账号核对接收。iPad 上同名旧包的结果已用候选包重测。
+
+iPad 初次打开已同步的视频时，播放器报 `AVFoundationErrorDomain -11828`。同一 MP4 的服务器完整响应与发送文件字节一致，完整及分段响应分别是 200 和 206，媒体类型均为 `application/octet-stream`。AVFoundation 对同一远端地址指定 `video/mp4` 后可识别出一条视频轨道，时长两秒。候选分支复用 `AVURLAssetOverrideMIMETypeKey`，根据已知聊天对象的扩展名确定类型。iOS 15–16 先尝试流式播放，仅在播放器无法识别格式时按现有大小限制下载。OpenIM 消息格式、上传和服务端配置均沿用现有实现。工程检查 9 项及 IMCore 测试 216 项通过。带模拟器签名的修复包在 iPad 上重新打开原视频，确认画面播放到末尾。一次无应用签名的 Debug 安装被模拟器钥匙串拒绝（`-34018`）；恢复模拟器签名后原会话正常恢复。当前可用模拟器为 iOS/iPadOS 27.2，iOS 15–16 的下载路径仅执行了代码审查。
+
+## 商店资料和正式构建
+
+- 后台技术支持页为 `/official/`，隐私政策页为 `/legal/`。从当前 Mac 直连检查，两个配置地址和正式后端的公开国家区号接口均返回 HTTP 200。该检查未覆盖审核员网络、登录、消息网关和媒体上传。支持页含联系邮箱，也有引导安装旧版 iOS 的站外下载入口。建议改用有联系方式的独立支持页，并保持测试分发页独立。此前看到的线上群内容和这个下载入口，都没有证据表明就是 Apple 的 5.6 触发点。
+- App Store 隐私标签目前只声明姓名、音频、照片或视频，其中姓名标为用于追踪，媒体标为不关联用户。仓库可核对到手机号和随机设备标识随登录请求发送，聊天内容和媒体由服务端处理以投递和同步。隐私标签需按实际用途、账号关联性和数据保留情况填写，至少核对手机号、用户 ID、设备 ID、电子邮件或短信类别下的站内私信、媒体和其他用户内容。包内政策列出开放即时通讯服务、阿里云对象存储及内容安全等处理方。手机号、账号标识、消息及媒体应按实际的数据用途申报，聊天投递和内容安全通常对应 App 功能。当前源码和固定依赖清单未找到广告跟踪 SDK 或 ATT 调用，是否构成追踪仍需结合服务方和处理方实际用途核实。参考 [Apple 的 App Privacy Details](https://developer.apple.com/app-store/app-privacy-details/)。
+- App Store Connect 的 1.0.166 构建列表最高为 283，可预留一个更高且未占用的构建号。本机正式归档配置有匹配的分发证书和 App Store 描述文件。描述文件允许生产 APNs，最终必须检查 IPA 实际签入的权限，重点确认没有 `aps-environment` 和调试权限，并检查图标、发布配置、二进制和隐私清单。
+- 前后端冻结并完成设备回归后，使用 [正式归档脚本](scripts/archive_appstore.sh) 打包，再用 Xcode Organizer 验证。当前没有签名归档、上传或重新送审。后台标签和线上站点未修改。
 
 ## 原审核消息回复草稿
 
 Hello App Review Team,
 
-Your feedback on version 1.0.166 (build 283) cited Guideline 5.6 and indicated that a feature may have been hidden during review. We are preparing a new App Store build that removes external installation and update code, remote push registration and routing, and a server-configured switch for group information refresh. The in-app terms and privacy policy are bundled documents; their viewer does not execute JavaScript or navigate to remote web content.
+Your feedback on version 1.0.166 (build 283) cited Guideline 5.6 and indicated that a feature may have been hidden during review. We are preparing a new App Store build that removes external installation and update code, remote push registration and routing, and a server-configured switch for group information refresh. The in-app terms and privacy policy are bundled documents. Their viewer only opens the bundled legal pages. We also corrected remote video playback for supported formats when the storage service responds with a generic content type.
 
-After signing in with the credentials in App Review Information, reviewers can find direct and group conversations under 聊天 (Chats). To report a group member, touch and hold a message from that member and choose 检举 (Report). To block a contact, open their profile and choose 加入黑名单 (Block) from the top-right menu. Account deletion is under 我的 (Me) > 安全 (Security) > 注销账号 (Delete Account). Group administration controls depend on the user's group role.
+After signing in with the credentials in App Review Information, reviewers can find direct and group conversations under 聊天 (Chats). To report a group, open TestGroup-1129, tap the top-right menu to open group details, then select 检举 (Report). To find the block option, open the QA1129 contact profile and select 加入黑名单 (Block) from its top-right menu. Account deletion is under 我的 (Me) > 编辑资料 (Edit Profile) > 注销帐号 (Delete Account). Group administration controls depend on the user's group role.
 
 Could you identify the feature or screen that triggered this finding and share the steps you used? If the behavior depended on account state, storefront, device, or iOS version, please include that context. A screenshot or recording, if available, would help us reproduce the issue. Thank you.

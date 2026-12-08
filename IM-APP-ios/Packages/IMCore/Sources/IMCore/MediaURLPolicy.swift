@@ -143,7 +143,14 @@ public struct MediaURLPolicy: Sendable {
         destination.path = "/object/" + key; destination.query = nil; destination.fragment = nil
         return destination.url?.absoluteString ?? raw
     }
-    /// Forward archives use content hashes instead of file extensions. Limit format overrides to those objects.
+    /// The chat object resolver can redirect to storage that serves video as application/octet-stream.
+    public func videoPlaybackFormat(for url: URL, declaredFormat: ChatVideoFormat?) -> ChatVideoFormat? {
+        if isForwardArchive(url) { return declaredFormat }
+        guard url.scheme == "https", isBusinessOrigin(url), url.path.hasPrefix("/object/") else { return nil }
+        return ChatVideoFormat(rawValue: url.pathExtension.lowercased())
+    }
+
+    /// Forward archives use content hashes instead of file extensions.
     public func isForwardArchive(_ url: URL) -> Bool {
         guard url.scheme == "https", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
         let key: String

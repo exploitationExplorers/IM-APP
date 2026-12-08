@@ -69,13 +69,26 @@ final class MediaAndVisibilityTests: XCTestCase {
             "https://oss-chat.whs188.xin/oss-test/chat/movie.mp4?OSSAccessKeyId=k&Signature=x%2By"
         ] { XCTAssertEqual(policy.playback(value), value) }
     }
+    func testChatObjectPlaybackUsesVideoExtensionWithoutRewritingOtherSources() throws {
+        let messageURL = "http://api.whs188.xin/object/user/movie.MP4"
+        let resource = try XCTUnwrap(RecentChatMediaResource.attachment(ChatMedia(kind: 104, url: messageURL), policy: policy))
+        XCTAssertEqual(resource.url.absoluteString, "https://business.invalid/object/user/movie.MP4")
+        XCTAssertEqual(policy.videoPlaybackFormat(for: resource.url, declaredFormat: nil), .mp4)
+        XCTAssertNil(policy.videoPlaybackFormat(for: try XCTUnwrap(URL(string: "https://elsewhere.invalid/object/movie.mp4")), declaredFormat: .mp4))
+        XCTAssertNil(policy.videoPlaybackFormat(for: try XCTUnwrap(URL(string: "https://business.invalid/object/snapshot.jpg")), declaredFormat: .mp4))
+    }
+
     func testForwardVideoUsesMetadataOnlyForKnownArchiveObjects() throws {
         let archive = "forwards/user/" + String(repeating: "a", count: 32) + "/" + String(repeating: "b", count: 64)
         for raw in [
             "https://oss-business.whs188.xin/im-app-production/business/" + archive,
             "https://business.invalid/object/" + archive,
             "https://business.invalid/api/v1/public/oss-media?key=oss-test/business/" + archive + "&token=opaque"
-        ] { XCTAssertTrue(policy.isForwardArchive(try XCTUnwrap(URL(string: raw)))) }
+        ] {
+            let url = try XCTUnwrap(URL(string: raw))
+            XCTAssertTrue(policy.isForwardArchive(url))
+            XCTAssertEqual(policy.videoPlaybackFormat(for: url, declaredFormat: .mov), .mov)
+        }
         for raw in [
             "https://untrusted.invalid/im-app-production/business/" + archive,
             "https://oss-business.whs188.xin/im-app-production/chat/" + archive,
