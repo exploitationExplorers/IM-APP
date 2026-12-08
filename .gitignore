@@ -6,6 +6,9 @@
 # 管理后台本地环境配置（含数据库密码等敏感信息）
 IM-APP-admin/.env
 
+# 含服务器 IP / 登录密码的部署手册，仅本机保留，勿入库、勿上传宝塔
+部署操作手册-全新部署到8.154.44.197.md
+
 # 生产部署变量（含阿里云 AccessKey、webhook 密钥等，模板见 deploy/.env.example）
 deploy/.env
 
