@@ -55,6 +55,7 @@ internal class NativeComposerPanelState {
 internal fun NativeMessageComposer(
     text:String,
     enabled:Boolean,
+    restricted:Boolean=false,
     canStartVoice:Boolean,
     enterToSend:Boolean,
     emojiOpen:Boolean,
@@ -85,7 +86,7 @@ internal fun NativeMessageComposer(
         }
     }
     Row(Modifier.fillMaxWidth().background(C.field).padding(horizontal=rpx(20),vertical=rpx(16)),verticalAlignment=Alignment.Bottom,horizontalArrangement=Arrangement.spacedBy(rpx(12))) {
-        Box(Modifier.size(rpx(64)).clickable(enabled=canStartVoice,onClick=onStartVoice),contentAlignment=Alignment.Center) {
+        Box(Modifier.size(rpx(64)).clickable(enabled=canStartVoice&&!restricted,onClick=onStartVoice),contentAlignment=Alignment.Center) {
             Image(painterResource(R.drawable.uni_icon_mic),"语音输入",Modifier.size(rpx(44)))
         }
         Row(Modifier.weight(1f).heightIn(min=rpx(72)).clip(RoundedCornerShape(rpx(36))).background(C.card),verticalAlignment=Alignment.Bottom) {
@@ -96,13 +97,13 @@ internal fun NativeMessageComposer(
                 }
             }.onPreviewKeyEvent { event ->
                 if(enterToSend&&event.key==Key.Enter&&event.type==KeyEventType.KeyDown&&!event.isShiftPressed) { onSend();true } else false
-            },enabled=enabled,textStyle=TextStyle(fontSize=16.sp,lineHeight=24.sp,color=C.text),cursorBrush=SolidColor(C.mineBubble),keyboardOptions=KeyboardOptions(imeAction=if(enterToSend)ImeAction.Send else ImeAction.Default),keyboardActions=KeyboardActions(onSend={ onSend() }),decorationBox={ inner ->
+            },enabled=enabled&&!restricted,textStyle=TextStyle(fontSize=16.sp,lineHeight=24.sp,color=if(restricted)Color.Transparent else C.text),cursorBrush=SolidColor(C.mineBubble),keyboardOptions=KeyboardOptions(imeAction=if(enterToSend)ImeAction.Send else ImeAction.Default),keyboardActions=KeyboardActions(onSend={ onSend() }),decorationBox={ inner ->
                 Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.CenterStart) {
-                    if(text.isEmpty())Text("输入消息",fontSize=16.sp,lineHeight=24.sp,color=C.placeholder)
+                    if(text.isEmpty()||restricted)Text(if(restricted)"禁用中" else "输入消息",fontSize=16.sp,lineHeight=24.sp,color=C.placeholder)
                     inner()
                 }
             })
-            Box(Modifier.padding(end=rpx(6),bottom=rpx(4)).size(rpx(64)).semantics { contentDescription="表情";stateDescription=if(emojiOpen)"表情面板已打开" else "表情面板已关闭" }.clickable {
+            Box(Modifier.padding(end=rpx(6),bottom=rpx(4)).size(rpx(64)).semantics { contentDescription=if(restricted)"表情不可用" else "表情";stateDescription=if(emojiOpen)"表情面板已打开" else "表情面板已关闭" }.clickable(enabled=!restricted) {
                 onEmojiChange(!emojiOpen)
                 focus.clearFocus()
                 keyboard?.hide()
@@ -115,10 +116,10 @@ internal fun NativeMessageComposer(
                 }
             }
         }
-        Box(Modifier.size(rpx(64)).clickable { onToggleMore();focus.clearFocus();keyboard?.hide() },contentAlignment=Alignment.Center) {
+        Box(Modifier.size(rpx(64)).clickable(enabled=!restricted) { onToggleMore();focus.clearFocus();keyboard?.hide() },contentAlignment=Alignment.Center) {
             Image(painterResource(R.drawable.uni_icon_plus),"更多功能",Modifier.size(rpx(40)))
         }
-        if(text.isNotBlank())Box(Modifier.height(rpx(64)).widthIn(min=rpx(120)).clip(RoundedCornerShape(rpx(18))).background(C.primary).clickable(enabled=enabled,onClick=onSend).padding(horizontal=rpx(22)),contentAlignment=Alignment.Center) {
+        if(text.isNotBlank()&&!restricted)Box(Modifier.height(rpx(64)).widthIn(min=rpx(120)).clip(RoundedCornerShape(rpx(18))).background(C.primary).clickable(enabled=enabled,onClick=onSend).padding(horizontal=rpx(22)),contentAlignment=Alignment.Center) {
             Text("传送",color=Color.White,fontSize=(26*factor).sp,fontWeight=FontWeight.SemiBold)
         }
     }

@@ -37,6 +37,7 @@ object ChatSystemMessages {
             if(admin(user))return ownerName.ifBlank { fallback.ifBlank { "群主" } }
             return resolve(user.string("userID","UserID")).trim().ifBlank { user.string("nickname","Nickname").trim().ifBlank { fallback } }
         }
+        fun muteName(user:JsonObject):String=if(admin(user))"" else name(user)
         fun names(vararg fields:String):String {
             val list=detail.field(*fields)?.takeIf { it.isJsonArray }?.asJsonArray ?: return ""
             return list.mapNotNull { it.takeIf { value -> value.isJsonObject }?.asJsonObject }.joinToString("、") { name(it,"成员") }
@@ -51,10 +52,16 @@ object ChatSystemMessages {
             1509 -> names("invitedUserList","InvitedUserList").ifBlank { "成员" }.let { if(admin(opUser)||op.isBlank())"$it 加入了群聊" else "$op 邀请 $it 加入群聊" }
             1510 -> name(detail.obj("entrantUser","EntrantUser"),names("memberList","MemberList").ifBlank { "成员" })+" 加入了群聊"
             1511 -> if(op.isNotBlank())"$op 解散了群聊" else "群聊已解散"
-            1512 -> name(detail.obj("mutedUser","MutedUser"),"成员").let { if(op.isNotBlank())"$op 禁言了 $it" else "$it 被禁言" }
-            1513 -> name(detail.obj("mutedUser","MutedUser"),"成员").let { if(op.isNotBlank())"$op 取消了 $it 的禁言" else "$it 被取消禁言" }
-            1514 -> if(op.isNotBlank())"$op: [全体禁言]" else "[全体禁言]"
-            1515 -> if(op.isNotBlank())"$op: [取消全体禁言]" else "[取消全体禁言]"
+            1512 -> muteName(detail.obj("mutedUser","MutedUser")).let {
+                val actor=muteName(opUser)
+                when { it.isBlank()->"已开启成员禁言";actor.isBlank()->"$it 已被禁言";else->"$it 被 $actor 禁言" }
+            }
+            1513 -> muteName(detail.obj("mutedUser","MutedUser")).let {
+                val actor=muteName(opUser)
+                when { it.isBlank()->"已取消成员禁言";actor.isBlank()->"$it 已被取消禁言";else->"$it 被 $actor 取消禁言" }
+            }
+            1514 -> muteName(opUser).let { if(it.isNotBlank())"$it 开启了全员禁言" else "已开启全员禁言" }
+            1515 -> muteName(opUser).let { if(it.isNotBlank())"$it 关闭了全员禁言" else "已关闭全员禁言" }
             1517 -> names("groupMemberList","GroupMemberList","memberList","MemberList").ifBlank { "成员" }.let { if(op.isNotBlank())"$op 将 $it 设为管理员" else "$it 成为管理员" }
             1518 -> names("groupMemberList","GroupMemberList","memberList","MemberList").ifBlank { "成员" }.let { if(op.isNotBlank())"$op 将 $it 取消管理员" else "$it 被取消管理员" }
             1519 -> if(op.isNotBlank())"$op 修改了群公告" else "群公告已更新"

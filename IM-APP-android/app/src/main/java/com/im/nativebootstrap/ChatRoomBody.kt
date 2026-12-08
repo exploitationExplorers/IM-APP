@@ -83,6 +83,8 @@ internal fun ChatRoomBody(dlg:ChatDialogScope) {
     val recordPermission=dlg.recordPermission
     val cameraPermission=dlg.cameraPermission
     val state=dlg.state
+    val blocked=state.sendBlockedReason!=null
+    val dismissed=state.sendBlockedReason in setOf("群聊已解散","你已被移出群聊")
     val callbacks=dlg.callbacks
     val context=dlg.context
     val clipboard=dlg.clipboard
@@ -187,12 +189,15 @@ internal fun ChatRoomBody(dlg:ChatDialogScope) {
         else {
         quoted?.let { quote -> Row(Modifier.fillMaxWidth().background(C.field).padding(10.dp),verticalAlignment=Alignment.CenterVertically) { Text("回复 ${quote.sender}：${quote.text}",Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,color=ChatHint,fontSize=12.sp);Text("✕",Modifier.clickable { quoted=null }.padding(8.dp)) } }
         // @ 提及面板（对标 H5 ImAtMentionPanel）：内嵌在输入框上方，不打断键盘输入
-        if(showMentions&&state.sendBlockedReason==null)ChatMentionPanel(mentionKeyword,callbacks.onLoadMentions,{ showMentions=false },::pickMention)
-        if(state.sendBlockedReason!=null)Row(Modifier.fillMaxWidth().height(rpx(96)).background(C.field).padding(horizontal=rpx(32)),verticalAlignment=Alignment.CenterVertically) {
+        if(showMentions&&!blocked)ChatMentionPanel(mentionKeyword,callbacks.onLoadMentions,{ showMentions=false },::pickMention)
+        if(blocked)Row(Modifier.fillMaxWidth().height(rpx(96)).background(C.field).padding(horizontal=rpx(32)),verticalAlignment=Alignment.CenterVertically) {
             Text(state.sendBlockedReason,Modifier.weight(1f),color=C.faint,fontSize=(26*factor).sp)
             // 解散/退群属于终态，重新检查禁言没有意义，仅临时性限制（禁言等）才展示刷新入口。
             if(state.sendBlockedReason !in setOf("群聊已解散","你已被移出群聊"))Text(if(state.permissionLoading)"检查中…" else "检查禁言状态",Modifier.clip(RoundedCornerShape(rpx(28))).border(1.dp,C.primaryText,RoundedCornerShape(rpx(28))).clickable(enabled=!state.permissionLoading,onClick=callbacks.onRefreshPermission).padding(horizontal=rpx(24),vertical=rpx(12)),color=C.primaryText,fontSize=(24*factor).sp)
         }
+        if(dismissed) { /* 终态群聊只保留提示，输入区隐藏。 */ }
+        else if(blocked)NativeMessageComposer(text=text,enabled=false,restricted=true,canStartVoice=false,enterToSend=enterToSend,emojiOpen=emoji,
+            onTextChange={},cursorRequest=composerCursor,onCursorHandled={composerCursor=null},onEditorTap={},onEmojiChange={},onToggleMore={},onStartVoice={},onSend={})
         else if(voiceMode)Row(Modifier.fillMaxWidth().background(C.field).padding(horizontal=rpx(20),vertical=rpx(18)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(rpx(12))) {
             Box(Modifier.size(rpx(52)).clickable(enabled=!voiceWorking,onClick=::cancelVoice),contentAlignment=Alignment.Center) { Image(painterResource(R.drawable.uni_video_trash),"取消录音",Modifier.size(rpx(32)),contentScale=ContentScale.Fit,colorFilter=androidx.compose.ui.graphics.ColorFilter.tint(C.textSub)) }
             Row(Modifier.weight(1f).height(rpx(76)).clip(RoundedCornerShape(rpx(18))).background(C.field).clickable(enabled=recording&&!voiceWorking) { stopVoice() },verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
@@ -207,13 +212,13 @@ internal fun ChatRoomBody(dlg:ChatDialogScope) {
                 drawLine(Color.White,Offset(size.width*.67f,size.height*.46f),Offset(center,size.height*.28f),stroke,StrokeCap.Round)
             }
         }
-        else NativeMessageComposer(text,state.ready,state.ready&&!state.uploading&&!voiceWorking&&!sending,enterToSend,emoji,::updateDraft,
+        else NativeMessageComposer(text,state.ready,false,state.ready&&!state.uploading&&!voiceWorking&&!sending,enterToSend,emoji,::updateDraft,
             composerCursor,{composerCursor=null},
             onEditorTap={ composerPanels.setEmoji(false);plus=false },
             onEmojiChange={ open -> composerPanels.setEmoji(open);plus=false;voiceMode=false },
             onToggleMore={ plus=!plus;composerPanels.setEmoji(false) },
             onStartVoice={ if(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)startVoice() else recordPermission.launch(Manifest.permission.RECORD_AUDIO) },onSend=::submitText)
-        if(plus&&state.sendBlockedReason==null)Column(Modifier.fillMaxWidth().background(C.field).padding(start=rpx(32),end=rpx(32),top=rpx(24),bottom=rpx(32)),verticalArrangement=Arrangement.spacedBy(rpx(28))) {
+        if(plus&&!blocked)Column(Modifier.fillMaxWidth().background(C.field).padding(start=rpx(32),end=rpx(32),top=rpx(24),bottom=rpx(32)),verticalArrangement=Arrangement.spacedBy(rpx(28))) {
             val tools=buildList<Pair<Int,String>> {
                 add(R.drawable.uni_icon_camera to "相机");add(R.drawable.uni_icon_photo to "照片");add(R.drawable.uni_icon_video to "视频")
                 if(state.active?.target?.sessionType==1)add(R.drawable.uni_icon_card to "名片")
@@ -234,7 +239,7 @@ internal fun ChatRoomBody(dlg:ChatDialogScope) {
                 } }
             } }
         }
-        if(emoji&&state.sendBlockedReason==null)NativeEmojiStickerPanel(callbacks,{ text+=it },{ url ->
+        if(emoji&&!blocked)NativeEmojiStickerPanel(callbacks,{ text+=it },{ url ->
             composerPanels.setEmoji(false)
             callbacks.onSendSticker(url) { result -> onUI { if(result.isFailure)notice=result.exceptionOrNull()?.message ?: "表情发送结果待核对，请查看聊天" } }
         },{ composerPanels.setEmoji(false);callbacks.onManageStickers() },onClose={ composerPanels.setEmoji(false) })

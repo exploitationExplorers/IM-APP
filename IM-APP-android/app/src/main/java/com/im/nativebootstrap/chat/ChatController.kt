@@ -214,6 +214,24 @@ class ChatController(
     private var membersLoading=false
     private var wantedMembers:List<String> = emptyList()
     private val checkedMembers=linkedSetOf<String>()
+    // 管理端禁言返回后 OpenIM 成员事件可能稍晚，短时覆盖长按菜单，避免刚禁言仍显示「禁言」。
+    private val memberMuteOverrides=HashMap<String,Pair<Boolean,Long>>()
+    private fun memberMuteKey(groupId:String,userId:String)="$groupId|$userId"
+    private fun memberMuted(groupId:String,userId:String,sdkValue:Boolean):Boolean {
+        val key=memberMuteKey(groupId,userId)
+        val value=memberMuteOverrides[key]
+        if(value!=null&&System.currentTimeMillis()-value.second<=30_000)return value.first
+        if(value!=null)memberMuteOverrides.remove(key)
+        return sdkValue
+    }
+    private fun applyMuteResult(active:ChatConversation,message:ChatMessage,muted:Boolean) {
+        val sender=MessageContents.parse(message.serialized,message.text).senderId
+        if(sender.isNotBlank())memberMuteOverrides[memberMuteKey(active.target.groupId,sender)]=muted to System.currentTimeMillis()
+        if(snapshot.groupMembers.isNotEmpty()) {
+            val members=snapshot.groupMembers.mapValues { (id,member) -> if(id==sender)member.copy(muted=muted) else member }
+            if(members!=snapshot.groupMembers)emit(snapshot.copy(groupMembers=members))
+        }
+    }
     private fun dispatch(action:()->Unit) { dispatchQueue {
         try { action() } catch (_:Exception) { emit(snapshot.copy(error="聊天存储或资源暂不可用，数据已保留，请稍后重试。",historyLoading=false,conversationsLoading=false)) }
     } }
@@ -1469,7 +1487,7 @@ class ChatController(
                     val result=runCatching {
                         val role=api.request("GET","/im/groups/by-im/${active.target.groupId}").asJsonObject.string("role")
                         val canManage=member?.role!="owner"&&(role=="owner"||(role=="admin"&&member?.role!="admin"))
-                        ChatMessageMenu(canManage,member!=null,member?.muted==true,canManage,member?.name.orEmpty().ifBlank { message.sender })
+                        ChatMessageMenu(canManage,member!=null,memberMuted(active.target.groupId,sender,member?.muted==true),canManage,member?.name.orEmpty().ifBlank { message.sender })
                     }
                     dispatch { if(current(t)&&snapshot.active?.target==active.target)done(result) }
                 }
@@ -1560,8 +1578,14 @@ class ChatController(
                                 val purge=api.request("POST","/group-members/purge-messages",jsonBody("groupId" to groupId,"memberUserId" to userId))
                                 refreshedPurges=GroupPurges.parse(JsonArray().apply { add(purge) })
                             }
-                            ChatAction.UNMUTE -> api.request("POST","/group-members/unmute",jsonBody("groupId" to groupId,"memberUserId" to userId))
-                            else -> api.request("POST","/group-members/mute",jsonBody("groupId" to groupId,"memberUserId" to userId,"mutedSeconds" to action.muteSeconds()))
+                            ChatAction.UNMUTE -> {
+                                val response=api.request("POST","/group-members/unmute",jsonBody("groupId" to groupId,"memberUserId" to userId))
+                                mutedState=runCatching { response.asJsonObject.field("isMuted")?.asBoolean }.getOrNull() ?: false
+                            }
+                            else -> {
+                                val response=api.request("POST","/group-members/mute",jsonBody("groupId" to groupId,"memberUserId" to userId,"mutedSeconds" to action.muteSeconds()))
+                                mutedState=runCatching { response.asJsonObject.field("isMuted")?.asBoolean }.getOrNull() ?: true
+                            }
                         }
                         if(action==ChatAction.KICK_AND_DELETE) {
                             val response=runCatching { api.request("GET","/groups/$groupId/message-purges").asJsonObject }
@@ -1571,6 +1595,9 @@ class ChatController(
                     }
                     else -> error("不支持的消息操作")
                 }
+            }
+            if(result.isSuccess&&mutedState!=null) dispatch {
+                if(current(t)&&snapshot.active?.target==active.target)applyMuteResult(active,message,mutedState==true)
             }
             dispatch {
                 if(!current(t)) return@dispatch

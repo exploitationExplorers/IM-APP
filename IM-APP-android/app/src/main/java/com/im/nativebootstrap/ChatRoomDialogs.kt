@@ -280,7 +280,16 @@ internal fun ChatRoomDialogs(dlg:ChatDialogScope) {
             if(action==ChatAction.RECALL&&!message.mine)BasicTextField(recallReason,{ recallReason=it.take(500) },Modifier.fillMaxWidth().padding(top=12.dp).background(ChatGray,RoundedCornerShape(8.dp)).padding(12.dp),decorationBox={ inner -> if(recallReason.isEmpty())Text("请输入撤回原因",color=ChatHint);inner() })
         } },confirmButton={ TextButton(onClick={
             confirmManage=null
-            val complete:(Result<Unit>)->Unit={ result -> onUI { notice=if(result.isSuccess)"操作已完成" else result.exceptionOrNull()?.message ?: "操作未完成" } }
+            val successText=when(action) {
+                ChatAction.MUTE_10_MIN,ChatAction.MUTE_1_HOUR,ChatAction.MUTE_12_HOURS,ChatAction.MUTE_1_DAY,ChatAction.MUTE_7_DAYS,ChatAction.MUTE_30_DAYS -> "已禁言"
+                ChatAction.UNMUTE -> "已解除禁言"
+                ChatAction.RECALL -> ""
+                else -> "操作已完成"
+            }
+            val complete:(Result<Unit>)->Unit={ result -> onUI {
+                if(result.isFailure)notice=result.exceptionOrNull()?.message ?: "操作未完成"
+                else if(successText.isNotBlank())notice=successText
+            } }
             if(action==ChatAction.RECALL)callbacks.onRecall(message,recallReason,complete) else callbacks.onAction(message,action,complete)
         }) { Text("确定") } },dismissButton={ TextButton(onClick={ confirmManage=null }) { Text("取消") } })
     }

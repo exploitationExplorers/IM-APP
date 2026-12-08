@@ -14,10 +14,12 @@ class ChatSystemMessagesTest {
         assertEquals("新群创建成功，一起来聊天吧",ChatSystemMessages.format("""{"contentType":1501}"""))
         assertEquals("",ChatSystemMessages.format("""{"contentType":1502,"content":"private-json"}"""))
     }
-    @Test fun friendAndMuteNoticesUseTheOldVisibleWording() {
+    @Test fun friendAndMuteNoticesUseTheIosVisibleWording() {
         assertEquals("你们已成为好友，现在可以开始聊天了",ChatSystemMessages.format("""{"contentType":1204}"""))
         val mute="""{"ContentType":1514,"SenderNickname":"imAdmin","NotificationElem":{"Detail":{"OpUser":{"UserID":"imAdmin"}}}}"""
-        assertEquals("真正群主: [全体禁言]",ChatSystemMessages.format(mute,"真正群主"))
+        assertEquals("已开启全员禁言",ChatSystemMessages.format(mute,"真正群主"))
+        val memberMute="""{"ContentType":1512,"NotificationElem":{"Detail":{"OpUser":{"UserID":"imAdmin"},"MutedUser":{"UserID":"one","Nickname":"小明"}}}}"""
+        assertEquals("小明 已被禁言",ChatSystemMessages.format(memberMute,"真正群主"))
         assertEquals("",ChatSystemMessages.format("invalid json"))
     }
     @Test fun groupRenameNoticesShowOwnerLabelAndDedupeByGroupOperatorAndName() {
