@@ -969,6 +969,32 @@ class ChatFeaturesTest {
         assertEquals("",h.state.forwardSuccessId)
         assertEquals(id,h.awaitState { it.forwardFailureId==id }.forwardFailureId)
     }
+    @Test fun forwardNoticesDistinguishSuccessPartialAndUnconfirmedResults() {
+        assertEquals("转发成功",forwardNotice("completed",2,2))
+        assertEquals("部分成功：已送出 2 条，1 条未送达。请查看目标会话，避免重复转发。",forwardNotice("failed",3,2))
+        assertEquals("转发未送达，请检查接收对象的群状态或发言权限。",forwardNotice("failed",2,0))
+        assertEquals("转发结果尚未全部确认，请稍后查看聊天记录。",forwardNotice("uncertain",0,0,uncertain=true))
+    }
+    @Test fun successfulMuteFlipsMessageMenuBeforeSdkMemberEvent() {
+        val h=Harness(true);h.controller.open(h.gateway.peerResult)
+        val sender="abcdef12123412341234123456789abc"
+        val message=ChatMessage("member","你好",false,1,seq=15,serialized="""{"sendID":"$sender","contentType":101}""")
+        h.gateway.member=ChatGroupMember(sender,"member",false,"成员")
+        h.controller.attachBusiness(object:ChatBusiness {
+            override val baseUrl="https://service.invalid/api/v1"
+            override fun request(method:String,path:String,body:JsonObject?,query:Map<String,String>):JsonElement=when {
+                path.startsWith("/im/groups/by-im/") -> JsonParser.parseString("""{"businessGroupId":"123456","role":"owner"}""")
+                path=="/group-members/mute" -> JsonParser.parseString("""{"isMuted":true}""")
+                else -> JsonParser.parseString("""{"items":[]}""")
+            }
+        })
+        val muted=CountDownLatch(1)
+        h.controller.performAction(message,ChatAction.MUTE_10_MIN) { assertTrue(it.isSuccess);muted.countDown() }
+        assertTrue(muted.await(5,TimeUnit.SECONDS))
+        val menuDone=CountDownLatch(1);var menu:ChatMessageMenu?=null
+        h.controller.loadMessageMenu(message) { menu=it.getOrThrow();menuDone.countDown() }
+        assertTrue(menuDone.await(5,TimeUnit.SECONDS));assertTrue(menu!!.muted)
+    }
     @Test fun groupMenuDoesNotGrantAdministratorsAuthorityOverOtherAdmins() {
         val h=Harness(true);h.controller.open(h.gateway.peerResult)
         val sender="abcdef12123412341234123456789abc"
