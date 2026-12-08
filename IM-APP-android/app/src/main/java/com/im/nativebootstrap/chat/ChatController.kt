@@ -264,9 +264,27 @@ class ChatController(
         if(notice!=null)return row.copy(preview=notice.text,title=notice.title.ifBlank { row.title })
         if(row.preview.isNotBlank())return row
         val latestId=row.latestMessage?.id
+        // SDK 在同步/撤回/边界切换时会短暂把 latestMsg 或 preview 置空；先用手上的最新消息补齐，滚动时列表不闪白。
+        convLatest[cid]?.takeIf { it.id.isNotBlank()&&tombstones[it.id]!=true&&!it.pinSync&&!MessageContents.isPinSync(it.serialized) }?.let { latest ->
+            val preview=if(tombstones[latest.id]==false)recallLabel(latest,row.target) else conversationPreview(latest)
+            if(preview.isNotBlank())return row.copy(preview=preview)
+        }
         val known=recalledConversation[cid]
             ?: latestId?.takeIf { tombstones[it]==false }?.let { id -> recallLabelFor(id,row.target)?.also { recalledConversation[cid]=it } }
         return if(known.isNullOrBlank())row else row.copy(preview=known)
+    }
+    private fun conversationPreview(message:ChatMessage):String {
+        val text=message.text.trim()
+        if(text.isNotEmpty())return text
+        return when(message.contentType) {
+            102 -> "[图片]"
+            103 -> "[语音]"
+            104 -> "[视频]"
+            105 -> "[文件]"
+            108 -> "[名片]"
+            114 -> "[链接]"
+            else -> ""
+        }
     }
     private fun applyRecallPreview(rows:List<ChatConversation>,cid:String?,label:String?):List<ChatConversation> {
         if(cid!=null&&!label.isNullOrBlank())recalledConversation[cid]=label

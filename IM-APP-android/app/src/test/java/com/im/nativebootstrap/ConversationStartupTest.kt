@@ -51,9 +51,9 @@ class ConversationStartupTest {
             }
         })
         val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
-        while(h.gateway.snapshots.size<2&&System.nanoTime()<deadline)h.callbacks.poll(100,TimeUnit.MILLISECONDS)?.invoke()
+        while(requests<5&&System.nanoTime()<deadline)h.callbacks.poll(100,TimeUnit.MILLISECONDS)?.invoke()
         assertEquals(5,requests)
-        assertEquals("201 groups must not trigger five full queries",2,h.gateway.snapshots.size)
+        assertEquals("Boundary batches must not trigger another full conversation query",1,h.gateway.snapshots.size)
         h.gateway.snapshots.last()(Result.success(ConversationSnapshotPage(groups,true)))
         val before=h.publishes.size
         val rows=h.state.conversations

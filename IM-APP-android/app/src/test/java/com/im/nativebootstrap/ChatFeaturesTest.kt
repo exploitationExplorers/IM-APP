@@ -663,6 +663,13 @@ class ChatFeaturesTest {
         h.gateway.sendCallbacks.last()(Result.success(plan.last().message.copy(status=2,seq=21)))
         assertEquals("",h.state.forwardSuccessId)
     }
+    @Test fun conversationPreviewFallsBackToLatestMessageWhenSdkClearsIt() {
+        val h=Harness();h.controller.open(conversation)
+        val latest=ChatMessage("latest","列表预览不能空白",false,20,2,20,"""{"clientMsgID":"latest","contentType":101,"sendID":"peer","textElem":{"content":"列表预览不能空白"}}""")
+        h.gateway.events.messages(listOf(conversation.target to latest))
+        h.gateway.events.conversations(listOf(conversation.copy(preview="",latestMessage=latest)))
+        assertEquals("列表预览不能空白",h.state.conversations.single().preview)
+    }
     @Test fun multiRecipientVideoPreservesOnceAndTracksEachSdkIdWithoutServerBatch() {
         val h=Harness();h.controller.open(conversation);h.gateway.resolveEachPeer=true
         val preserveCalls=java.util.concurrent.atomic.AtomicInteger()
