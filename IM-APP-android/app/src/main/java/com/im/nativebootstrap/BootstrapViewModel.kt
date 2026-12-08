@@ -651,6 +651,10 @@ class BootstrapViewModel(application: Application) : AndroidViewModel(applicatio
     fun consumeForwardNotice(successId:String,failureId:String) {
         if(state.value.authenticated)chatAction{chatController.consumeForwardNotice(successId,failureId)}
     }
+    fun validateForward(selection:ChatForwardSelection,done:(Result<Unit>)->Unit) {
+        val tag=operation
+        chatAction{chatController.validateForward(selection){result->main.post{if(tag==operation)done(result)}}}
+    }
     fun submitForward(messages:List<ChatMessage>,selection:ChatForwardSelection,done:(Result<ChatForwardResult>)->Unit) {
         val tag=operation
         chatAction{chatController.submitForward(messages,selection,{result->main.post{if(tag==operation)done(result)}})}

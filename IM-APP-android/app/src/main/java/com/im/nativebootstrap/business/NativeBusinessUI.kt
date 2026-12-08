@@ -735,7 +735,7 @@ internal fun <T> orderByRecentConversations(items:List<T>,chatOrder:List<String>
     var managing by remember{mutableStateOf(false)};var selected by remember{mutableStateOf(emptySet<String>())}
     var forwarding by remember{mutableStateOf<com.im.nativebootstrap.chat.ChatMessage?>(null)};var source by remember{mutableStateOf("")};var preparing by remember{mutableStateOf(false)};var note by remember{mutableStateOf("")}
     forwarding?.let{message->androidx.compose.ui.window.Dialog(onDismissRequest={forwarding=null},properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)){
-        com.im.nativebootstrap.NativeForwardPicker(1,{forwarding=null},model::loadForwardTargets,{selection,done->model.submitFavoriteForward(listOf(message),source,selection,done)},{result->forwarding=null;note=if(result.queued)"转发任务已入队" else "消息已提交"})
+        com.im.nativebootstrap.NativeForwardPicker(1,{forwarding=null},model::loadForwardTargets,model::validateForward,{selection,done->model.submitFavoriteForward(listOf(message),source,selection,done)},{result->forwarding=null;note=if(result.queued)"转发任务已入队" else "消息已提交"})
     }}
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){TextButton(onClick={managing=!managing;selected=emptySet()}){Text(if(managing)"完成" else "管理")}}
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).background(C.card)){listOf("全部","文字","图片与视频","文件","语音").forEachIndexed{index,label->TextButton(onClick={filter=index;c.query(index.toString());selected=emptySet()}){Text(label,color=if(filter==index)Blue else Muted)}}}

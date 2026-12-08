@@ -148,7 +148,7 @@ fun UniParityApp(model: BootstrapViewModel = viewModel()) {
             onReconcile=model::reconcileMessage,onRetryFailed=model::retryFailedMessage,onRetryUpload=model::retryImageUpload,onDiscardUpload=model::discardImageUpload,onAction=model::messageAction,onForward=model::forwardMessage,
             onOpenPeer={model.closeChat();model.openPeerProfile(it)},onOpenDetails=model::openChatDetails,
             onOpenFavorites={chatPicker="favorite"},onOpenCards={chatPicker="card"},onLoadMentions=model::loadMentions,onSelectMention=model::selectMention,
-            onLoadForward=model::loadForwardTargets,onSubmitForward=model::submitForward,onForwardProgress=model::forwardProgress,onForwardTaskAction=model::forwardTaskAction,onConsumeForwardNotice=model::consumeForwardNotice,
+            onLoadForward=model::loadForwardTargets,onValidateForward=model::validateForward,onSubmitForward=model::submitForward,onForwardProgress=model::forwardProgress,onForwardTaskAction=model::forwardTaskAction,onConsumeForwardNotice=model::consumeForwardNotice,
             onReportUser=model::reportChatUser,onLoadMessageMenu=model::loadMessageMenu,onAddSticker=model::addChatSticker,
             onLoadStickers=model::loadChatStickers,onSendSticker=model::sendChatSticker,onDeleteSticker=model::deleteChatSticker,onManageStickers=model::manageChatStickers,
             onRefreshPermission=model::refreshChatPermission,onRecall=model::recallChatMessage,

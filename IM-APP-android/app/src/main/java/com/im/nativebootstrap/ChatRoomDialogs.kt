@@ -314,7 +314,7 @@ internal fun ChatRoomDialogs(dlg:ChatDialogScope) {
     confirmDelete?.let { message -> AlertDialog(onDismissRequest={ confirmDelete=null },title={ Text("删除本地消息？") },text={ Text("这条消息将从本机聊天记录移除。") },confirmButton={ TextButton(onClick={ confirmDelete=null;callbacks.onAction(message,ChatAction.DELETE_LOCAL) { result -> onUI { if(result.isFailure)notice=result.exceptionOrNull()?.message ?: "删除失败" else NativeNotices.show("已删除") } } }) { Text("删除") } },dismissButton={ TextButton(onClick={ confirmDelete=null }) { Text("取消") } }) }
     val forwardItems=multiForward ?: forward?.let { listOf(it) }
     forwardItems?.let { messages -> androidx.compose.ui.window.Dialog(onDismissRequest={ forward=null;multiForward=null },properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)) {
-        NativeForwardPicker(messages.size,{ forward=null;multiForward=null },callbacks.onLoadForward,{ plan,done -> callbacks.onSubmitForward(messages,plan,done) },{ result ->
+        NativeForwardPicker(messages.size,{ forward=null;multiForward=null },callbacks.onLoadForward,callbacks.onValidateForward,{ plan,done -> callbacks.onSubmitForward(messages,plan,done) },{ result ->
             forward=null;multiForward=null;multi=false;selection=emptySet();selectionOrder=emptyList();forwardMode=false
             if(!result.queued)NativeNotices.show("转发成功")
         })

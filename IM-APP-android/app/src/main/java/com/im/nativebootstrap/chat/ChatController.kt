@@ -110,7 +110,7 @@ class ChatController(
     private val announcedForwards=mutableSetOf<String>()
     private fun notifyForward(job:PendingForward) {
         if(job.status=="completed"&&announcedForwards.add("success:"+job.id))emit(snapshot.copy(forwardSuccessId=job.id))
-        else if(job.status in setOf("failed","uncertain")&&announcedForwards.add("failure:"+job.id))emit(snapshot.copy(forwardFailureId=job.id))
+        else if(job.status in setOf("failed","uncertain")&&(job.plan.isEmpty()||job.plan.all { it.settled }||job.failureStage in setOf("outbox","permission","prepare"))&&announcedForwards.add("failure:"+job.id))emit(snapshot.copy(forwardFailureId=job.id))
     }
     fun consumeForwardNotice(successId:String,failureId:String) {
         emit(snapshot.copy(forwardSuccessId=if(snapshot.forwardSuccessId==successId)"" else snapshot.forwardSuccessId,forwardFailureId=if(snapshot.forwardFailureId==failureId)"" else snapshot.forwardFailureId))
@@ -1691,7 +1691,12 @@ class ChatController(
             gateway.conversations(offset,80) { result -> dispatch {
                 if(!current(t))return@dispatch
                 done(result.map { values -> ChatForwardPage(values.filter { it.target.supported()&&it.matchesListSearch(keyword,friendRemarks) }.map { item ->
-                    ChatForwardTarget("r_${item.target.conversationId}",item.shownTitle(friendRemarks),if(item.target.sessionType==3)"group" else "contact",item.avatar,businessUserId=if(item.target.sessionType==1)businessUserId(item.target.userId) else "",imGroupId=item.target.groupId)
+                    val userId=if(item.target.sessionType==1)businessUserId(item.target.userId) else ""
+                    val groupId=if(item.target.sessionType==3)item.target.groupId else ""
+                    ChatForwardTarget("r_${item.target.conversationId}",item.shownTitle(friendRemarks),if(item.target.sessionType==3)"group" else "contact",item.avatar,businessUserId=userId,imGroupId=groupId)
+                }.filter { target ->
+                    // 系统/无效地址不能变成可选目标；否则提交时才失败或静默跳过。
+                    if(target.kind=="group")target.imGroupId.isNotBlank() else target.businessUserId.isNotBlank()
                 },nextOffset=offset+values.size,end=values.size<80) })
             } };return
         }
@@ -1703,7 +1708,9 @@ class ChatController(
                     if(tab=="contacts") { put("sort","recent");if(keyword.isNotBlank())put("keyword",keyword.trim()) }
                 })
                 val values=if(response.isJsonArray)response.asJsonArray else response.asJsonObject.getAsJsonArray("items") ?: error("转发目标列表格式无效")
-                val items=values.map { it.asJsonObject }.filter { it.string("status")!="dismissed" }.map { raw ->
+                val items=values.map { it.asJsonObject }.filter { raw ->
+                    raw.string("status")!="dismissed"&&raw.field("canChat")?.asBoolean!=false&&raw.string("denyReason") !in setOf("blocked","not_friend")
+                }.map { raw ->
                     val id=raw.string("id","ID").also { check(it.isNotEmpty()) }
                     val name=raw.string("remark","Remark").ifBlank { raw.string("nickname","Nickname").ifBlank { raw.string("name","Name") } }
                     ChatForwardTarget("${tab}_$id",name,if(tab=="contacts")"contact" else if(tab=="groups")"group" else "tag",raw.string("avatar","Avatar"),businessUserId=if(tab=="contacts")id else "",businessGroupId=if(tab=="groups")id else "",tagId=if(tab=="tags")id else "")
@@ -1716,6 +1723,73 @@ class ChatController(
             dispatch { if(current(t))done(result) }
         }
     }
+    /** 选择页提交前预检：群解散/被移出/禁言或好友关系变化时，不落任何待发任务。 */
+    fun validateForward(selection:ChatForwardSelection,done:(Result<Unit>)->Unit) {
+        val t=ticket ?: return done(Result.failure(IllegalStateException("请先登录")))
+        val api=business ?: return done(Result.failure(IllegalStateException("业务服务尚未就绪")))
+        businessIO.execute {
+            val result=runCatching { validateForwardTargets(selection,api) }
+            dispatch { if(current(t))done(result) }
+        }
+    }
+    private fun validateForwardTargets(selection:ChatForwardSelection,api:ChatBusiness) {
+        val targets=selection.targets.filter { it.kind!="tag" }.distinctBy { it.kind+":"+it.businessUserId+":"+it.businessGroupId+":"+it.imGroupId }
+        val refusals=linkedSetOf<String>()
+        targets.forEach { target ->
+            try {
+                when(target.kind) {
+                    "contact" -> {
+                        check(target.businessUserId.isNotBlank()) { "无法识别转发用户，请重新选择" }
+                        val peer=api.request("GET","/im/peers/${encodePath(target.businessUserId)}").asJsonObject
+                        val reason=peer.string("denyReason")
+                        if(peer.field("canChat")?.asBoolean!=true||reason in setOf("blocked","not_friend"))refusals+=forwardPeerRefusal(target.name,reason)
+                    }
+                    "group" -> {
+                        val group=forwardGroupTarget(target,api)
+                        val reason=group.string("denyReason")
+                        if(group.field("canChat")?.asBoolean!=true||reason in setOf("group_muted","member_muted","group_inactive","not_member"))refusals+=forwardGroupRefusal(target.name,reason)
+                    }
+                    else -> refusals+="转发目标类型无效，请重新选择"
+                }
+            } catch(error:APIException) {
+                if(error.httpStatus==404)refusals+=if(target.kind=="group")"群聊不存在或您已不在群内，无法转发消息。" else "「${target.name}」不存在或不是你的好友，无法转发消息。"
+                else throw error
+            } catch(error:Exception) {
+                val message=error.message.orEmpty()
+                if(message.contains("不存在")||message.contains("无权访问")||message.contains("群聊")) {
+                    refusals+=if(target.kind=="group")"群聊不存在或您已不在群内，无法转发消息。" else "「${target.name}」不存在或不是你的好友，无法转发消息。"
+                } else throw error
+            }
+        }
+        check(refusals.isEmpty()) { refusals.joinToString("\n") }
+    }
+    private fun forwardGroupTarget(target:ChatForwardTarget,api:ChatBusiness):JsonObject {
+        val value=when {
+            target.businessGroupId.isNotBlank() -> api.request("GET","/im/groups/${encodePath(target.businessGroupId)}")
+            target.imGroupId.isNotBlank() -> api.request("GET","/im/groups/by-im/${encodePath(target.imGroupId)}")
+            else -> error("无法识别群聊，请重新选择")
+        }
+        return value.asJsonObject
+    }
+    private fun forwardGroupRefusal(name:String,reason:String):String {
+        val title=name.trim().ifBlank { "该群聊" }.let { "「$it」" }
+        return when(reason) {
+            "group_muted" -> "${title}处于全员禁言状态，您当前无法向该群转发消息。"
+            "member_muted" -> "您在${title}中已被禁言，无法转发消息。"
+            "group_inactive" -> "${title}已解散，无法转发消息。"
+            "not_member" -> "您已不在${title}中，无法转发消息。"
+            else -> "${title}当前无法接收转发，请确认群状态和发言权限。"
+        }
+    }
+    private fun forwardPeerRefusal(name:String,reason:String):String {
+        val title=name.trim().ifBlank { "该好友" }.let { "「$it」" }
+        return when(reason) {
+            "blocked" -> "${title}已将你拉黑，无法转发消息。"
+            "not_friend" -> "${title}不是你的好友，无法转发消息。"
+            else -> "${title}当前无法接收转发，请确认好友关系和聊天权限。"
+        }
+    }
+    private fun encodePath(value:String)=java.net.URLEncoder.encode(value,"UTF-8").replace("+","%20")
     fun submitForward(messages:List<ChatMessage>,selection:ChatForwardSelection,done:(Result<ChatForwardResult>)->Unit,sourceConversationId:String="") {
         if(ticket==null||!snapshot.ready)return done(Result.failure(IllegalStateException("请先连接聊天")))
         val sourceId=sourceConversationId.ifBlank { snapshot.active?.target?.conversationId.orEmpty() }
@@ -1739,13 +1813,13 @@ class ChatController(
             runningForwards.remove(job.id)
             result.fold(onSuccess={ value -> store.update(job.id) { it.copy(status=if(value.queued)"processing" else "completed",remoteTaskIds=value.taskIds) } },onFailure={ error ->
                 Log.w("ChatForward","forward ${job.id} failed stage=${store.all().firstOrNull { it.id==job.id }?.failureStage.orEmpty()}",error)
-                store.update(job.id) { it.copy(status="failed",failureStage=it.failureStage.ifBlank { "prepare" },failureCode=failureCode(error)) }
+                store.update(job.id) { it.copy(status="failed",failureStage=it.failureStage.ifBlank { "prepare" },failureCode=failureCode(error),notice=error.message?.takeIf(String::isNotBlank) ?: "转发未完成，请稍后重试。") }
             })
             emit()
             store.all().firstOrNull { it.id==job.id }?.let(::notifyForward)
         }
         announcedForwards.remove("failure:"+job.id)
-        store.update(job.id) { it.copy(status="processing",failureStage="",failureCode=null) };emit()
+        store.update(job.id) { it.copy(status="processing",failureStage="",failureCode=null,notice="") };emit()
         if(job.plan.isNotEmpty()) { resumeForwardPlan(job,store);return }
 
         val t=ticket ?: return done(Result.failure(IllegalStateException("请先登录")))
@@ -1755,9 +1829,11 @@ class ChatController(
         require(messages.isNotEmpty()&&messages.size<=100)
         val frozen=runCatching { messages.map { message -> message to ForwardSnapshots.freeze(message.serialized) } }.getOrElse { return done(Result.failure(it)) }
         val directTargets=selection.targets.filter { it.kind!="tag" }.distinctBy { it.kind+":"+it.businessUserId+it.businessGroupId+it.imGroupId }
-        val direct=frozen.all { it.second.get("contentType").asInt in setOf(101,102,104) }&&!selection.allFriends&&selection.targets.none { it.kind=="tag" }&&directTargets.size in 1..12
+        // 群聊统一走服务端任务，先校验成员/禁言/解散；SDK 直发只保留纯单聊。
+        val direct=frozen.all { it.second.get("contentType").asInt in setOf(101,102,104) }&&!selection.allFriends&&selection.targets.none { it.kind=="tag"||it.kind=="group" }&&directTargets.size in 1..12
         businessIO.execute {
             val resolved=runCatching {
+                validateForwardTargets(selection,api)
                 // 无标识的目标（如系统会话 imAdmin 映射不到业务 ID）自动跳过，不因单个目标阻塞整个转发。
                 val usable=selection.targets.filter { when(it.kind) {
                     "contact" -> it.businessUserId.isNotEmpty()
@@ -1765,8 +1841,8 @@ class ChatController(
                     "tag" -> it.tagId.isNotEmpty()
                     else -> false
                 } }
+                check(usable.size==selection.targets.size) { "部分转发目标已失效，请重新选择" }
                 check(usable.isNotEmpty()) { "所选目标暂不可转发，请刷新后重试" }
-                var skipped=0
                 val users=linkedSetOf<String>();val groups=linkedSetOf<String>();val tags=linkedSetOf<String>()
                 val targets=mutableListOf<Pair<String,Boolean>>()
                 usable.forEach { item -> when(item.kind) {
@@ -1775,25 +1851,15 @@ class ChatController(
                         require(item.businessUserId.isNotEmpty()) { "无法识别转发用户" }
                         if(direct) {
                             val peer=api.request("GET","/im/peers/${item.businessUserId}").asJsonObject
-                            // 单个目标不可发送（解散/禁言/非好友）只跳过并记日志，不让整批转发失败。
-                            if(peer.field("canChat")?.asBoolean==true) targets.add(peer.string("imUserId").also { check(it.isNotEmpty()) } to false)
-                            else { skipped++;Log.w("ChatForward","skip peer ${item.businessUserId}: canChat=false") }
+                            check(peer.field("canChat")?.asBoolean==true) { forwardPeerRefusal(item.name,peer.string("denyReason")) }
+                            targets.add(peer.string("imUserId").also { check(it.isNotEmpty()) } to false)
                         } else users.add(item.businessUserId)
                     }
                     "group" -> {
-                        val group=runCatching {
-                            if(item.businessGroupId.isNotEmpty())api.request("GET","/im/groups/${item.businessGroupId}").asJsonObject else api.request("GET","/im/groups/by-im/${item.imGroupId}").asJsonObject
-                        }.getOrElse {
-                            skipped++;Log.w("ChatForward","skip group ${item.businessGroupId.ifEmpty { item.imGroupId }}: ${it.message}")
-                            return@forEach
-                        }
+                        val group=if(item.businessGroupId.isNotEmpty())api.request("GET","/im/groups/${encodePath(item.businessGroupId)}").asJsonObject else api.request("GET","/im/groups/by-im/${encodePath(item.imGroupId)}").asJsonObject
                         val id=group.string("businessGroupId")
-                        if(id.isEmpty()) { skipped++;Log.w("ChatForward","skip group ${item.businessGroupId.ifEmpty { item.imGroupId }}: 群已解散或不可用");return@forEach }
+                        check(id.isNotEmpty()) { forwardGroupRefusal(item.name,group.string("denyReason")) }
                         groups.add(id)
-                        if(direct) {
-                            if(group.field("canChat")?.asBoolean==true) targets.add(group.string("imGroupId").also { check(it.isNotEmpty()) } to true)
-                            else { skipped++;Log.w("ChatForward","skip group $id: canChat=false") }
-                        }
                     }
                     else -> error("转发目标类型无效")
                 } }
@@ -1869,7 +1935,7 @@ class ChatController(
         return ChatForwardProgress(id,status,total.toInt(),success.toInt(),failed.toInt(),(counts[5]+counts[6]).toInt())
     }
     private fun warmForwardTasks(t:SessionTicket,api:ChatBusiness,job:PendingForward,ids:List<String>,finalAttempt:Boolean=false) {
-        val states=ids.mapIndexed { index,id ->
+        val progressRows=ids.mapIndexed { index,id ->
             if(!current(t))return
             runCatching {
                 val task=api.request("GET","/forward-task-progress",query=mapOf("taskId" to id)).asJsonObject
@@ -1878,11 +1944,15 @@ class ChatController(
                     val preserved=task.get("sourceSnapshot")?.takeIf { it.isJsonObject }?.asJsonObject
                     if(preserved!=null)runCatching { api.rememberForwardMedia(job.sources[index],preserved) }
                 }
-                progress.status
-            }.getOrDefault("uncertain")
+                progress
+            }.getOrElse { ChatForwardProgress(id,"uncertain",0,0,0,0) }
         }
         dispatch { if(current(t)) {
             val completeCoverage=ids.size==job.sources.size&&ids.distinct().size==ids.size&&ids.isNotEmpty()
+            val states=progressRows.map { it.status }
+            val uncertain=states.any { it=="uncertain" }
+            val total=progressRows.filter { it.total>0 }.sumOf { it.total }
+            val success=progressRows.filter { it.total>0 }.sumOf { it.success }
             val status=when {
                 !completeCoverage -> if(finalAttempt)"uncertain" else "processing"
                 states.any { it=="failed" } -> "failed"
@@ -1890,8 +1960,14 @@ class ChatController(
                 finalAttempt -> "uncertain"
                 else -> "processing"
             }
+            val notice=when {
+                status=="completed" -> forwardNotice("completed",total,success)
+                status!="processing"&&uncertain -> forwardNotice("uncertain",total,success,uncertain=true)
+                status=="failed" -> forwardNotice("failed",total,success)
+                else -> ""
+            }
             // 同时发起的较早查询不得把已确认完成的任务降回处理中。
-            pendingForwards?.update(job.id) { if(it.status=="completed"||status=="processing"&&it.status in setOf("failed","uncertain"))it else it.copy(status=status,failureStage=when(status) { "failed"->"server";"uncertain"->"server_unconfirmed";else->"" }) }?.let(::notifyForward);emit()
+            pendingForwards?.update(job.id) { if(it.status=="completed"||status=="processing"&&it.status in setOf("failed","uncertain"))it else it.copy(status=status,targetTotal=total,targetSuccess=success,notice=notice,failureStage=when(status) { "failed"->"server";"uncertain"->"server_unconfirmed";else->"" }) }?.let(::notifyForward);emit()
         } }
     }
     /** 转发秒完成：条目落待发箱后立即开始提交；媒体归档仅作后台优化（成功后为未提交条目换归档 URL 并预热缓存），不阻塞提交。 */
@@ -1903,7 +1979,7 @@ class ChatController(
             // 先提交后归档：提交循环同步走完（attempted 全部落定），归档 settle 必然能读到最终提交状态。
             submitStagedForwardPlan(t,id,store,entries)
             if(mediaSources.isNotEmpty()&&api!=null)archiveForwardMedia(t,api,id,plan,mediaSources,store,entries)
-        } catch(_:Exception) { store.update(id) { it.copy(status="failed",failureStage="outbox") }?.let(::notifyForward);runningForwards.remove(id);emit() }
+        } catch(_:Exception) { store.update(id) { it.copy(status="failed",failureStage="outbox",notice="转发未完成，请稍后重试。") }?.let(::notifyForward);runningForwards.remove(id);emit() }
     }
     private fun submitStagedForwardPlan(t:SessionTicket,id:String,store:PendingForwards,entries:List<OutboxEntry>) {
         try {
@@ -1916,9 +1992,15 @@ class ChatController(
                     submit(t,entry) { result ->
                         if(!current(t)||pendingForwards!==store)return@submit
                         store.update(id) { job ->
-                            val items=job.plan.map { if(it.message.id==entry.id&&result.isSuccess)it.copy(accepted=true) else it }
+                            val items=job.plan.map { item ->
+                                if(item.message.id==entry.id)item.copy(attempted=true,settled=true,accepted=result.isSuccess) else item
+                            }
                             val failed=outbox?.all()?.firstOrNull { it.id==entry.id }?.state==OutboxState.FAILED
-                            job.copy(plan=items,status=if(items.all { it.accepted })"completed" else if(result.isFailure)if(failed)"failed" else "uncertain" else job.status,failureStage=if(result.isFailure)"sdk" else job.failureStage,failureCode=if(result.isFailure)failureCode(result.exceptionOrNull()) else job.failureCode)
+                            val nextStatus=if(items.all { it.accepted })"completed" else if(result.isFailure)if(failed)"failed" else "uncertain" else job.status
+                            job.copy(plan=items,status=nextStatus,
+                                failureStage=if(result.isFailure)"sdk" else job.failureStage,
+                                failureCode=if(result.isFailure)failureCode(result.exceptionOrNull()) else job.failureCode,
+                                notice=if(nextStatus in setOf("completed","failed","uncertain"))forwardNotice(nextStatus,items.size,items.count { it.accepted },nextStatus=="uncertain"&&items.any { !it.accepted }) else "")
                         }
                         if(store.all().firstOrNull { it.id==id }?.status in setOf("completed","failed","uncertain"))runningForwards.remove(id)
                         emit()
@@ -1931,8 +2013,8 @@ class ChatController(
                 }
                 next()
             }
-            if(entries.isEmpty()) { store.update(id) { it.copy(status="completed") }?.let(::notifyForward);runningForwards.remove(id);emit() }
-        } catch(_:Exception) { store.update(id) { it.copy(status="failed",failureStage="outbox") }?.let(::notifyForward);runningForwards.remove(id);emit() }
+            if(entries.isEmpty()) { store.update(id) { it.copy(status="completed",notice="转发成功") }?.let(::notifyForward);runningForwards.remove(id);emit() }
+        } catch(_:Exception) { store.update(id) { it.copy(status="failed",failureStage="outbox",notice="转发未完成，请稍后重试。") }?.let(::notifyForward);runningForwards.remove(id);emit() }
     }
     /** direct 转发秒显示：气泡已上屏（原始快照），后台归档源媒体；成功则发送前把 payload 换成远端副本 URL，失败降级用原始 URL 发送，均不阻塞用户。 */
     private fun archiveForwardMedia(t:SessionTicket,api:ChatBusiness,id:String,plan:List<PreparedForward>,mediaSources:List<Pair<ChatMessage,JsonObject>>,store:PendingForwards,entries:List<OutboxEntry>) {
@@ -1985,7 +2067,7 @@ class ChatController(
             dispatch {
                 if(!current(t)||pendingForwards!==store)return@dispatch
                 if(permitted.isSuccess)resumeForwardPlanVerified(job,store)
-                else { store.update(job.id) { it.copy(status="failed",failureStage="permission",failureCode=failureCode(permitted.exceptionOrNull())) }?.let(::notifyForward);runningForwards.remove(job.id);emit() }
+                else { store.update(job.id) { it.copy(status="failed",failureStage="permission",failureCode=failureCode(permitted.exceptionOrNull()),notice=permitted.exceptionOrNull()?.message?.takeIf(String::isNotBlank) ?: "转发目标当前无法接收消息，请核对后重试。") }?.let(::notifyForward);runningForwards.remove(job.id);emit() }
             }
         }
     }
@@ -2002,7 +2084,7 @@ class ChatController(
                 }
                 true
             } catch(error:Exception) {
-                store.update(job.id) { it.copy(status="failed",failureStage="prepare",failureCode=failureCode(error)) }?.let(::notifyForward)
+                store.update(job.id) { it.copy(status="failed",failureStage="prepare",failureCode=failureCode(error),notice=error.message?.takeIf(String::isNotBlank) ?: "转发未完成，请稍后重试。") }?.let(::notifyForward)
                 runningForwards.remove(job.id);emit();false
             }
         }
@@ -2745,7 +2827,7 @@ class ChatController(
         coordinator.logout();ticket=null;syncAttempt=null;outbox=null;mediaUploads=null;sentVideos=null;pendingForwards=null;runningForwards.clear();announcedForwards.clear();uploadAttempts.clear();retention=null;historyChecks=null;purges=null;purgeFresh.clear();purgeInFlight.clear();retentionFresh.clear();retentionInFlight.clear();retentionChecked.clear();readReporting.clear();readReported.clear();readMarkedAt.clear();clearing.clear();uploadingTargets.clear();notified.clear();ownIMId="";pageGeneration+=1;roomGeneration+=1;remoteHistoryOperation++;remoteHistoryLoading=false;cursor=null;offset=0
         gateway.shutdown()
         authRevoked=false;syncFinishedBeforeStore=false;tombstones.clear();sendAttempts.clear();sendCompletions.clear()
-        recallBy.clear();recallById.clear();convLatest.clear();recalledConversation.clear();convOfMessage.clear();inviteHandled.clear();localNotices.clear();recentMessages.clear();recentPrefetching.clear();recentPrefetchDone.clear();recentPrefetchAttempts.clear();serverRecentInFlight.clear();serverRecentDone.clear();serverRecentFailures=0;serverRecentUnavailable=false;priorityRetention.clear();serverGroupNames.clear();friendRemarks.clear();remarkWrites.clear();remarkWriteSeq=0;remarkLoad++;groupCacheSync=null;groupCacheSyncAt=0L;roomFirstPageRetry=false
+        recallBy.clear();recallById.clear();convLatest.clear();recalledConversation.clear();convOfMessage.clear();businessPeerIds.clear();businessPeerLoads.clear();memberMuteOverrides.clear();inviteHandled.clear();localNotices.clear();recentMessages.clear();recentPrefetching.clear();recentPrefetchDone.clear();recentPrefetchAttempts.clear();serverRecentInFlight.clear();serverRecentDone.clear();serverRecentFailures=0;serverRecentUnavailable=false;priorityRetention.clear();serverGroupNames.clear();friendRemarks.clear();remarkWrites.clear();remarkWriteSeq=0;remarkLoad++;groupCacheSync=null;groupCacheSyncAt=0L;roomFirstPageRetry=false
         snapshot=ChatState();changed(snapshot)
     }
 }

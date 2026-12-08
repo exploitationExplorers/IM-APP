@@ -9,12 +9,16 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /** archived=true 表示归档已处理（成功换副本 URL，或失败确认降级用原始 URL），resume 时不再重复 preserve。sourceId 指回源消息。 */
-data class PreparedForward(val target:ChatTarget,val message:ChatMessage,val attempted:Boolean=false,val accepted:Boolean=false,val archived:Boolean=false,val sourceId:String?=null)
+data class PreparedForward(val target:ChatTarget,val message:ChatMessage,val attempted:Boolean=false,val settled:Boolean=attempted,val accepted:Boolean=false,val archived:Boolean=false,val sourceId:String?=null)
 data class PendingForward(val id:String,val sourceConversationId:String,val sources:List<ChatMessage>,val selection:ChatForwardSelection,
     val status:String="queued",val plan:List<PreparedForward> = emptyList(),val remoteTaskIds:List<String> = emptyList(),val createdAt:Long=System.currentTimeMillis(),
-    val failureStage:String="",val failureCode:Int?=null) {
+    val failureStage:String="",val failureCode:Int?=null,val targetTotal:Int=0,val targetSuccess:Int=0,val notice:String="") {
     val idempotencyKey:String get()=id.removePrefix("local-forward-")
-    fun progress()=ChatForwardProgress(id,status,if(plan.isEmpty())sources.size*selection.targets.size else plan.size,plan.count { it.accepted },if(status=="failed")1 else 0,if(plan.isEmpty())sources.size*selection.targets.size else plan.count { !it.accepted })
+    fun progress():ChatForwardProgress {
+        val total=if(plan.isEmpty())targetTotal.takeIf { it>0 } ?: (sources.size*selection.targets.size) else plan.size
+        val success=if(plan.isEmpty())targetSuccess else plan.count { it.accepted }
+        return ChatForwardProgress(id,status,total,success,if(status=="failed")1 else 0,total-success)
+    }
 }
 private data class ForwardDocument(val schema:Int=1,val owner:String="",val entries:List<PendingForward> = emptyList())
 
@@ -29,7 +33,7 @@ class PendingForwards(private val file:File,private val owner:String) {
             gson.fromJson(raw,ForwardDocument::class.java).entries.also { values ->
                 check(values.map { it.id }.distinct().size==values.size)
                 check(values.all { it.id.startsWith("local-forward-")&&it.sourceConversationId.isNotBlank()&&it.sources.size in 1..100&&it.plan.all { p -> p.target.supported()&&p.message.id.isNotBlank() } })
-            }.map { it.copy(status=if(it.status in setOf("queued","processing"))"failed" else it.status,failureStage=it.failureStage.orEmpty()) }
+            }.map { it.copy(status=if(it.status in setOf("queued","processing"))"failed" else it.status,failureStage=it.failureStage.orEmpty(),notice=it.notice.orEmpty(),plan=it.plan.map { item -> if((item.attempted||item.accepted)&&!item.settled)item.copy(settled=true) else item }) }
         }
         if(file.exists())persist(entries)
     }

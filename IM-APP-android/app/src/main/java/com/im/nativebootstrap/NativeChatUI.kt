@@ -100,6 +100,7 @@ data class NativeChatCallbacks(
     val onLoadMentions:(String,(Result<ChatMentionPage>)->Unit)->Unit = { _,done -> done(Result.failure(IllegalStateException("成员服务尚未就绪"))) },
     val onSelectMention:(ChatMentionChoice,(Result<Unit>)->Unit)->Unit = { _,done -> done(Result.failure(IllegalStateException("成员服务尚未就绪"))) },
     val onLoadForward:(String,String,String,Int,(Result<ChatForwardPage>)->Unit)->Unit = { _,_,_,_,done -> done(Result.failure(IllegalStateException("转发服务尚未就绪"))) },
+    val onValidateForward:(ChatForwardSelection,(Result<Unit>)->Unit)->Unit = { _,done -> done(Result.success(Unit)) },
     val onSubmitForward:(List<ChatMessage>,ChatForwardSelection,(Result<ChatForwardResult>)->Unit)->Unit = { _,_,done -> done(Result.failure(IllegalStateException("转发服务尚未就绪"))) },
     val onForwardProgress:(List<String>,(Result<List<ChatForwardProgress>>)->Unit)->Unit = { _,done -> done(Result.failure(IllegalStateException("任务服务尚未就绪"))) },
     val onForwardTaskAction:(String,String,(Result<Unit>)->Unit)->Unit = { _,_,done -> done(Result.failure(IllegalStateException("任务服务尚未就绪"))) },
@@ -581,8 +582,16 @@ fun NativeChatRoom(state:ChatState,callbacks:NativeChatCallbacks,ownAvatar:Strin
     LaunchedEffect(latestMineId) { if(state.focusMessageId==null&&latestMineId!=null) list.scrollToItem(0) }
     LaunchedEffect(state.focusMessageId) { state.focusMessageId?.let { id -> val index=reversedMessages.indexOfFirst { it.id==id };if(index>=0)list.animateScrollToItem(index) } }
     LaunchedEffect(state.forwardSuccessId,state.forwardFailureId) {
-        if(state.forwardSuccessId.isNotBlank())NativeNotices.show("转发成功")
-        if(state.forwardFailureId.isNotBlank())NativeNotices.show(if(state.pendingForwards.firstOrNull { it.id==state.forwardFailureId }?.status=="uncertain")"转发结果待确认，请稍后查看" else "转发未完成，请稍后重试")
+        val id=state.forwardSuccessId.ifBlank { state.forwardFailureId }
+        if(id.isNotBlank()) {
+            val job=state.pendingForwards.firstOrNull { it.id==id }
+            val text=job?.notice?.takeIf { it.isNotBlank() } ?: when {
+                state.forwardSuccessId.isNotBlank() -> "转发成功"
+                job?.status=="uncertain" -> "转发结果待确认，请稍后查看"
+                else -> "转发未完成，请稍后重试"
+            }
+            NativeNotices.show(text)
+        }
         if(state.forwardSuccessId.isNotBlank()||state.forwardFailureId.isNotBlank())callbacks.onConsumeForwardNotice(state.forwardSuccessId,state.forwardFailureId)
     }
     val historyState by rememberUpdatedState(state)
@@ -1419,6 +1428,7 @@ internal fun GroupInviteDialog(
 fun NativeForwardPicker(
     messageCount:Int,onBack:()->Unit,
     load:(String,String,String,Int,(Result<ChatForwardPage>)->Unit)->Unit,
+    validate:(ChatForwardSelection,(Result<Unit>)->Unit)->Unit = { _,done -> done(Result.success(Unit)) },
     submit:(ChatForwardSelection,(Result<ChatForwardResult>)->Unit)->Unit,
     onComplete:(ChatForwardResult)->Unit,
 ) {
@@ -1461,7 +1471,12 @@ fun NativeForwardPicker(
             else Text("传送",Modifier.clickable(enabled=count>0||allFriends) {
                 busy=true;error=null
                 val targets=selected.values.filter { !allFriends||it.kind=="group" }
-                submit(ChatForwardSelection(targets,allFriends,excluded)) { result -> onUI { busy=false;result.fold(onSuccess=onComplete,onFailure={ error=it.message ?: "转发未完成，请回聊天核对" }) } }
+                val selection=ChatForwardSelection(targets,allFriends,excluded)
+                validate(selection) { checked -> onUI {
+                    checked.fold(onSuccess={
+                        submit(selection) { result -> onUI { busy=false;result.fold(onSuccess=onComplete,onFailure={ error=it.message ?: "转发未完成，请回聊天核对" }) } }
+                    },onFailure={ busy=false;error=it.message ?: "所选目标无法接收转发" })
+                } }
             }.padding(8.dp),color=if(count>0||allFriends)ChatBlue else ChatHint)
         }
         BasicTextField(keyword,{ if(!busy)keyword=it.take(200) },Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp).clip(RoundedCornerShape(7.dp)).background(C.field).padding(12.dp),singleLine=true,decorationBox={ inner -> if(keyword.isBlank())Text("搜索",color=ChatHint);inner() })
