@@ -207,11 +207,11 @@ final class NativeConversationViewController: UIViewController, UICollectionView
                 guard service.isActive else { return }
                 canManageGroup = group.canManage || group.ownerId == service.business.userID
                 groupDetails = group
-                if await service.groupCacheSyncEnabled() {
-                    service.applyServerGroupName(group.name, conversation: conversation)
-                    if !multiSelecting { heading.text = service.roomTitle(conversation) }
-                    try? await service.refreshGroupVisibility(conversation, requireFresh: true)
-                }
+                service.applyServerGroupName(group.name, conversation: conversation)
+                if !multiSelecting { heading.text = service.roomTitle(conversation) }
+                try? await service.refreshGroupVisibility(conversation, requireFresh: true)
+                try Task.checkCancellation()
+                guard service.isActive else { return }
                 let content = announcementContent
                 announcementRevision = content.isEmpty ? nil : (try? JSONEncoder().encode(content)).map { Data(SHA256.hash(data: $0)) }
                 updateAnnouncementBanner()

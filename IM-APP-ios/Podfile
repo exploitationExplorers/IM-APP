@@ -33,6 +33,23 @@ post_install do |installer|
       aggregate.user_project.save
     end
   end
+  # MJExtension 3.4.2 ships an empty required-reason API array (Apple TN3181).
+  # Point the resource target at the corrected manifest before Xcode copies it.
+  bundle = installer.pods_project.targets.find { |target| target.name == 'MJExtension-MJExtension' }
+  manifest = bundle&.resources_build_phase&.files_references&.find { |ref| ref.display_name == 'PrivacyInfo.xcprivacy' }
+  raise 'Missing MJExtension privacy manifest' unless manifest
+
+  upstream = Xcodeproj::Plist.read_from_path(manifest.real_path.to_s)
+  if upstream['NSPrivacyAccessedAPITypes'] == []
+    upstream.delete('NSPrivacyAccessedAPITypes')
+    corrected = installer.sandbox.root.parent + 'podspecs/MJExtension/PrivacyInfo.xcprivacy'
+    unless upstream == Xcodeproj::Plist.read_from_path(corrected.to_s)
+      raise 'MJExtension privacy declarations changed; review the replacement manifest'
+    end
+    manifest.source_tree = 'SOURCE_ROOT'
+    manifest.path = corrected.relative_path_from(installer.sandbox.root).to_s
+  end
+
   installer.pods_project.targets.each do |target|
     target.build_configurations.each do |configuration|
       deployment_target = configuration.build_settings['IPHONEOS_DEPLOYMENT_TARGET']

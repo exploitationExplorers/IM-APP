@@ -1,5 +1,4 @@
 import UIKit
-import UserNotifications
 import IMCore
 import AVKit
 
@@ -23,12 +22,7 @@ final class NativeSettingsController: NativeBusinessListController {
             view.backgroundColor = NativeUITheme.surface; tableView.backgroundColor = NativeUITheme.surface
             tableView.register(NativeNotificationSettingCell.self, forCellReuseIdentifier: "notification-setting")
         }
-        if kind == .notifications {
-            NotificationCenter.default.addObserver(self, selector: #selector(pushStatusChanged),
-                name: NativePushCoordinator.statusDidChange, object: NativePushCoordinator.shared)
-        }
     }
-    @objc private func pushStatusChanged() { reloadContent() }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard kind == .notifications || kind == .chat else { return super.tableView(tableView, cellForRowAt: indexPath) }
         let cell = tableView.dequeueReusableCell(withIdentifier: "notification-setting", for: indexPath) as! NativeNotificationSettingCell
@@ -50,9 +44,6 @@ final class NativeSettingsController: NativeBusinessListController {
         let full = prefix + key, value = defaults.object(forKey: full) == nil ? defaultValue : defaults.bool(forKey: full)
         return NativeBusinessRow(title: title, checked: value, toggle: { [weak self] value in
             self?.defaults.set(value, forKey: full)
-            if key == "message" || key == "noDisturb" {
-                NativePushCoordinator.shared.refresh(requestPermission: key == "message" && value)
-            }
             self?.reloadContent()
         })
     }
@@ -87,25 +78,13 @@ final class NativeSettingsController: NativeBusinessListController {
                 }) }])
             }
         case .notifications:
-            let push = NativePushCoordinator.shared
             var groups = [[localSwitch("消息免打扰", key: "noDisturb")]]
             var titles = [""]
             if !defaults.bool(forKey: prefix + "noDisturb") {
                 let message = localSwitch("新消息通知", key: "message", defaultValue: true)
                 let sound = localSwitch("声音", key: "sound", defaultValue: true)
-                if push.supportsRemotePush {
-                    groups.append([message, localSwitch("语音邀请", key: "voice", defaultValue: true)])
-                    titles.append("应用未打开时")
-                    groups.append([sound])
-                } else {
-                    groups.append([message, sound])
-                }
+                groups.append([message, sound])
                 titles.append("应用打开时")
-            }
-            if push.supportsRemotePush, let status = push.status {
-                groups.append([NativeBusinessRow(title: status, action: {
-                    push.refresh(requestPermission: true)
-                })])
             }
             setRows(groups, titles: titles)
         case .chat:
@@ -119,7 +98,7 @@ final class NativeSettingsController: NativeBusinessListController {
                 NativeBusinessRow(title: "切换语言", detail: "简体中文", action: { [weak self] in self?.showNativeNotice("暂仅支持简体中文") }),
                 NativeBusinessRow(title: "显示模式", detail: "行动版", action: { [weak self] in self?.showNativeNotice("暂仅支持行动版") }),
                 NativeBusinessRow(title: "意见反馈", action: { [weak self] in self?.openFeedback() }),
-                NativeBusinessRow(title: "关于我们", action: { [weak self] in guard let self = self else { return }; self.push(NativeAboutController(context: self.context)) }),
+                NativeBusinessRow(title: "关于我们", action: { [weak self] in guard let self = self else { return }; self.push(NativeAboutController()) }),
                 NativeBusinessRow(title: "清除缓存数据", action: { [weak self] in self?.clearMediaCache() }),
                 NativeBusinessRow(title: "重新连接", action: { [weak self] in
                     self?.confirm("重新连接聊天服务？", destructiveTitle: "确认") { [weak self] in
@@ -231,60 +210,64 @@ final class NativeSecurityController: UIViewController {
 
 @MainActor
 final class NativeAboutController: UIViewController {
-    private let context: NativeBusinessContext; private let logo = UIImageView(image: NativeUITheme.image("uni_logo")); private let name = UILabel(); private let version = UILabel(); private let check = UIButton(type: .system); private let agreement = UIButton(type: .system); private let privacy = UIButton(type: .system)
-    init(context: NativeBusinessContext) { self.context = context; super.init(nibName: nil, bundle: nil); title = "关于我们" }
-    required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
-    override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = NativeUITheme.surface; name.text = "易可聊"; version.text = "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""); version.textColor = NativeUITheme.secondary; check.setTitle("检查更新", for: .normal); check.setTitleColor(.white, for: .normal); check.backgroundColor = UIColor(hex: 0x0a2fc2); check.addTarget(self, action: #selector(checkUpdate), for: .touchUpInside); agreement.setTitle("用户协议", for: .normal); privacy.setTitle("隐私政策", for: .normal); agreement.addAction(UIAction { [weak self] _ in self?.navigationController?.pushViewController(LegalViewController(document: "agreement"), animated: true) }, for: .touchUpInside); privacy.addAction(UIAction { [weak self] _ in self?.navigationController?.pushViewController(LegalViewController(document: "privacy"), animated: true) }, for: .touchUpInside); [logo, name, version, check, agreement, privacy].forEach { view.addSubview($0) }; name.textAlignment = .center; version.textAlignment = .center; logo.clipsToBounds = true; logo.contentMode = .scaleAspectFit }
-    override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); let r = view.bounds.width / 750, center = view.bounds.midX, top = view.safeAreaInsets.top + 160 * r; logo.frame = CGRect(x: center - 80 * r, y: top, width: 160 * r, height: 160 * r); logo.layer.cornerRadius = 28 * r; name.frame = CGRect(x: 20, y: logo.frame.maxY + 32 * r, width: view.bounds.width - 40, height: 52 * r); name.font = .boldSystemFont(ofSize: 36 * r); version.frame = CGRect(x: 20, y: name.frame.maxY + 12 * r, width: view.bounds.width - 40, height: 40 * r); version.font = .systemFont(ofSize: 26 * r); check.frame = CGRect(x: center - 120 * r, y: version.frame.maxY + 48 * r, width: 240 * r, height: 80 * r); check.layer.cornerRadius = 12 * r; check.titleLabel?.font = .systemFont(ofSize: 28 * r, weight: .semibold); agreement.frame = CGRect(x: center - 180 * r, y: check.frame.maxY + 40 * r, width: 164 * r, height: 44 * r); privacy.frame = CGRect(x: center + 16 * r, y: agreement.frame.minY, width: 164 * r, height: 44 * r); [agreement, privacy].forEach { $0.titleLabel?.font = .systemFont(ofSize: 28 * r); $0.setTitleColor(NativeUITheme.accent, for: .normal) } }
-    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated) }
-    private struct Distribution: Decodable { let schemaVersion: Int; let ios: NativeDistributionLinks? }
-    private var task: Task<Void, Never>?
+    private let logo = UIImageView(image: NativeUITheme.image("uni_logo"))
+    private let name = UILabel()
+    private let version = UILabel()
+    private let agreement = UIButton(type: .system)
+    private let privacy = UIButton(type: .system)
 
-    @objc private func checkUpdate() {
-        guard task == nil else { return }; check.isEnabled = false; check.setTitle("检查中...", for: .normal)
-        task = Task { defer { task = nil; check.isEnabled = true; check.setTitle("检查更新", for: .normal) }; do {
-            if let update = NativeEnterpriseUpdate() {
-                let release = try await update.check()
-                try Task.checkCancellation()
-                guard navigationController?.topViewController === self, presentedViewController == nil else { return }
-                if let release {
-                    release.present(from: self)
-                } else {
-                    showNativeNotice("当前已是最新版本。")
-                }
-                return
-            }
-            if Bundle.main.object(forInfoDictionaryKey: "NativeDistributionChannel") as? String == "external" {
-                showNativeNotice("更新地址配置有误，请联系管理员。")
-                return
-            }
-#if !DEBUG && !NATIVE_TESTFLIGHT
-            guard let url = URL(string: "https://apps.apple.com/app/id6826850037") else { return }
-            if !(await UIApplication.shared.open(url)) {
-                showNativeNotice("无法打开 App Store，请稍后重试。")
-            }
-#else
-            let info = Bundle.main.infoDictionary ?? [:]
-            let configured: (String) -> String = { key in let value = (info[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return value.hasPrefix("$(") ? "" : value }
-            var links = NativeDistributionLinks(testFlightURL: configured("NativeTestFlightURL"), appStoreURL: configured("NativeAppStoreURL"))
-            let rawManifest = configured("NativeUpdateManifestURL")
-            if !rawManifest.isEmpty {
-                guard let parts = URLComponents(string: rawManifest), parts.scheme?.lowercased() == "https", parts.host != nil, parts.user == nil, parts.password == nil, let url = parts.url else { throw APIError.invalidConfiguration }
-                let file = try await NativeBoundedDownload(limit: 64 * 1024).download(url); defer { try? FileManager.default.removeItem(at: file) }
-                let manifest = try JSONDecoder().decode(Distribution.self, from: Data(contentsOf: file))
-                guard manifest.schemaVersion == 1 else { throw APIError.invalidResponse }
-                if let remote = manifest.ios { links = NativeDistributionLinks(testFlightURL: links.testFlight?.absoluteString ?? remote.testFlightURL, appStoreURL: links.appStore?.absoluteString ?? remote.appStoreURL) }
-            }
-            try Task.checkCancellation(); guard navigationController?.topViewController === self else { return }
-            guard links.testFlight != nil || links.appStore != nil else { showNativeNotice("原生版更新入口尚未配置，请联系管理员开通 TestFlight 或 App Store 分发。"); return }
-            let sheet = UIAlertController(title: "更新应用", message: "在 TestFlight 或 App Store 中安装新版本，可在对应应用中开启自动更新。", preferredStyle: .actionSheet)
-            if let url = links.testFlight { sheet.addAction(UIAlertAction(title: "打开 TestFlight", style: .default) { _ in UIApplication.shared.open(url) }) }
-            if let url = links.appStore { sheet.addAction(UIAlertAction(title: "打开 App Store", style: .default) { _ in UIApplication.shared.open(url) }) }
-            sheet.addAction(UIAlertAction(title: "取消", style: .cancel)); sheet.popoverPresentationController?.sourceView = check; present(sheet, animated: true)
-#endif
-        } catch { if !Task.isCancelled, navigationController?.topViewController === self, presentedViewController == nil { showNativeNotice(error.localizedDescription) } } }
+    init() {
+        super.init(nibName: nil, bundle: nil)
+        title = "关于我们"
     }
-    override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); if isMovingFromParent { task?.cancel() } }
+
+    required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = NativeUITheme.surface
+        name.text = "易可聊"
+        name.textAlignment = .center
+        version.text = "v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+        version.textAlignment = .center
+        version.textColor = NativeUITheme.secondary
+        logo.clipsToBounds = true
+        logo.contentMode = .scaleAspectFit
+        configureLegalButton(agreement, title: "用户协议", document: "agreement")
+        configureLegalButton(privacy, title: "隐私政策", document: "privacy")
+        [logo, name, version, agreement, privacy].forEach { view.addSubview($0) }
+    }
+
+    private func configureLegalButton(_ button: UIButton, title: String, document: String) {
+        button.setTitle(title, for: .normal)
+        button.setTitleColor(NativeUITheme.accent, for: .normal)
+        button.addAction(UIAction { [weak self] _ in
+            self?.navigationController?.pushViewController(LegalViewController(document: document), animated: true)
+        }, for: .touchUpInside)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let width = view.bounds.width
+        let r = width / 750
+        let center = view.bounds.midX
+        let top = view.safeAreaInsets.top + 160 * r
+        logo.frame = CGRect(x: center - 80 * r, y: top, width: 160 * r, height: 160 * r)
+        logo.layer.cornerRadius = 28 * r
+        name.frame = CGRect(x: 20, y: logo.frame.maxY + 32 * r, width: width - 40, height: 52 * r)
+        name.font = .boldSystemFont(ofSize: 36 * r)
+        version.frame = CGRect(x: 20, y: name.frame.maxY + 12 * r, width: width - 40, height: 40 * r)
+        version.font = .systemFont(ofSize: 26 * r)
+        let legalTop = version.frame.maxY + 40 * r
+        agreement.frame = CGRect(x: center - 180 * r, y: legalTop, width: 164 * r, height: 44 * r)
+        privacy.frame = CGRect(x: center + 16 * r, y: legalTop, width: 164 * r, height: 44 * r)
+        [agreement, privacy].forEach { $0.titleLabel?.font = .systemFont(ofSize: 28 * r) }
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
+    }
 }
 
 @MainActor

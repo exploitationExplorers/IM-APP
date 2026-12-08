@@ -116,7 +116,7 @@ SDK 独占自己的历史数据库，应用不读写私有表、不建立第二�
 
 Mac 编译成功后仍须验证：旧/新端媒体互通、头像/旧图片、分页和搜索定位、群权限/保留边界、登录恢复与切号、锁屏/前后台、断网与强杀期间同步/发送、磁盘不足、长历史性能。使用授权内测账号；同账号同平台登录会遵守现网 OpenIM 互踢策略。
 
-现有后端 `LoggingPushService` 是日志实现，登记 push-token 不等于 APNs 真正下发。实时音视频、后台推送、线上定制协议、正式身份/签名和旧库覆盖迁移分别验收。当前 staging 安装不覆盖旧正式 App，也不能证明覆盖迁移成功。
+此上架分支保留应用内新消息提醒，移除了 APNs 注册、远程通知跳转、外部安装和应用内更新入口。使用 App Store Connect 的正式构建可进行 Apple TestFlight 测试。
 
 Release / Archive 已切换到生产身份 `com.ykl.yklapp` 和团队 `8A6G2VSXD4`，只接受 iPhoneOS 设备 SDK，并保留显式 `NATIVE_RELEASE_READY=YES` 门禁。原生 iOS 不使用 uni-app 云打包。代码冻结后用 `scripts/archive_appstore.sh` 执行 Xcode Archive 和 IPA 导出，再在 Organizer 或 Transporter 上传 App Store Connect。正式步骤见 [原生分发与更新操作](../docs/原生分发与更新操作.md#最终-app-store-正式包)。当前仍需完成最终前后端回归、真实签名和审核资料核对。
 

@@ -487,9 +487,11 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
 - (void)sendSerialized:(NSString *)serialized target:(NSString *)target type:(NSInteger)type completion:(NativeIMResult)completion {
     OIMMessageInfo *message = [OIMMessageInfo mj_objectWithKeyValues:serialized];
     if (!message.clientMsgID.length || (type != 1 && type != 3) || !target.length) { completion(nil, NativeError(-1)); return; }
-    // 与原 App 参数一致：目标同时写入消息与调用参数，推送对象必须是完整 JSON。
     message.recvID = type == 1 ? target : @""; message.groupID = type == 3 ? target : @""; message.sessionType = (OIMConversationType)type;
-    OIMOfflinePushInfo *push = [OIMOfflinePushInfo new]; push.title = @"你收到一条新消息"; push.desc = @""; push.ex = @""; push.iOSPushSound = @"+1"; push.iOSBadgeCount = YES;
+    // The fixed SDK serializes this argument directly when sending already-uploaded media.
+    OIMOfflinePushInfo *emptyPushInfo = [OIMOfflinePushInfo new];
+    emptyPushInfo.iOSBadgeCount = NO;
+    message.offlinePush = emptyPushInfo;
     OIMMessageInfoCallback success = ^(OIMMessageInfo *result) {
         if (![result.clientMsgID isEqualToString:message.clientMsgID] || result.status != OIMMessageStatusSendSuccess) { completion(nil, NativeError(-1)); return; }
         completion(MessageData(result), nil);
@@ -507,9 +509,9 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
         || (message.contentType == OIMMessageContentTypeVideo && message.videoElem.videoUrl.length)
         || (message.contentType == OIMMessageContentTypeFile && message.fileElem.sourceUrl.length);
     if (remote) {
-        [OIMManager.manager sendMessageNotOss:message recvID:message.recvID groupID:message.groupID isOnlineOnly:NO offlinePushInfo:push onSuccess:success onProgress:^(NSInteger progress) {} onFailure:failure];
+        [OIMManager.manager sendMessageNotOss:message recvID:message.recvID groupID:message.groupID isOnlineOnly:NO offlinePushInfo:emptyPushInfo onSuccess:success onProgress:^(NSInteger progress) {} onFailure:failure];
     } else {
-        [OIMManager.manager sendMessage:message recvID:message.recvID groupID:message.groupID isOnlineOnly:NO offlinePushInfo:push onSuccess:success onProgress:^(NSInteger progress) {} onFailure:failure];
+        [OIMManager.manager sendMessage:message recvID:message.recvID groupID:message.groupID isOnlineOnly:NO offlinePushInfo:nil onSuccess:success onProgress:^(NSInteger progress) {} onFailure:failure];
     }
 }
 

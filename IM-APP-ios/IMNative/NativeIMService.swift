@@ -194,8 +194,6 @@ final class NativeIMService {
     private var lastKnownPreview: [String: NativeConversation] = [:]
     private var pendingGroupNames: [String: GroupRenamePresentation] = [:]
     private var serverGroupNames: [String: String] = [:]
-    private var groupCacheSync: Bool?
-    private var groupCacheSyncAt = Date.distantPast
     private var revokers: [String: (id: String, name: String)] = [:]
     private var inviteStatuses: [String: String] = [:]
     private var deletedIDs = Set<String>()
@@ -436,7 +434,6 @@ final class NativeIMService {
     private func resumeAfterSDKLogin() async {
         guard !needsAuthentication, stopTask == nil else { return }
         loggedIn = true
-        NativePushCoordinator.shared.attach(business)
         if retentionTask == nil {
             retentionTask = Task { [weak self] in
                 while !Task.isCancelled {
@@ -658,8 +655,6 @@ final class NativeIMService {
 
     private func performStop() async {
         guard !stopped else { return }
-        do { try await NativePushCoordinator.shared.detach(business) }
-        catch { business.logoutWarning = "推送解绑未确认：" + error.localizedDescription }
         stopped = true; generation = UUID(); loggedIn = false
         remarkLoad?.cancel(); remarkLoad = nil; friendRemarks.removeAll(); remarkWrites.removeAll()
         restoreProfileTask?.cancel(); restoreProfileTask = nil
@@ -680,8 +675,6 @@ final class NativeIMService {
         directForwardTasks.removeAll(); directForwardNotices.removeAll(); latestLocalForwards.removeAll()
         pendingGroupNames.removeAll()
         serverGroupNames.removeAll()
-        groupCacheSync = nil
-        groupCacheSyncAt = .distantPast
         await forwardDelivery?.stop()
         forwardDelivery = nil
         visibilityRefreshTasks.values.forEach { $0.cancel() }; visibilityRefreshTasks.removeAll()
@@ -743,8 +736,6 @@ final class NativeIMService {
         // stop与logout共用一个task；新owner.start必须等完整旧logout/unInit结束。
         let task = Task { @MainActor in
             self.needsAuthentication = true; self.loggedIn = false
-            do { try await NativePushCoordinator.shared.detach(self.business) }
-            catch { self.business.logoutWarning = "推送解绑未确认：" + error.localizedDescription }
             let refresh = self.business.refreshToken
             var warnings: [String] = self.business.logoutWarning.map { [$0] } ?? []
             do { try await NativeSessionVault.shared.clear(expectedUserID: self.account.profile.id, expectedRefreshToken: refresh) }
@@ -2153,20 +2144,6 @@ final class NativeIMService {
         let key = GroupVisibility.businessUserID(openIMUserID)
         guard !key.isEmpty else { return "" }
         return friendRemarks[key] ?? ""
-    }
-
-    func groupCacheSyncEnabled() async -> Bool {
-        if let groupCacheSync, Date().timeIntervalSince(groupCacheSyncAt) < 30 { return groupCacheSync }
-        struct Flags: Decodable { let groupCacheSync: Bool? }
-        do {
-            let flags: Flags = try await business.request("config/features")
-            let enabled = flags.groupCacheSync ?? true
-            groupCacheSync = enabled
-            groupCacheSyncAt = Date()
-            return enabled
-        } catch {
-            return groupCacheSync ?? true
-        }
     }
 
     func applyServerGroupName(_ name: String, conversation: NativeConversation) {

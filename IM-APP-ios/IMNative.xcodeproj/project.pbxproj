@@ -36,9 +36,9 @@
 		C1000000000000000000000C /* NativeReportAndFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000C /* NativeReportAndFeedback.swift */; };
 		C1000000000000000000000D /* NativeAccountDeletionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000D /* NativeAccountDeletionController.swift */; };
 		C1000000000000000000000E /* NativeGroupExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000E /* NativeGroupExtras.swift */; };
-		C30000000000000000000351 /* NativeOfficialAnnouncements.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000352 /* NativeOfficialAnnouncements.swift */; };
 		C1000000000000000000000F /* NativeForwardTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000F /* NativeForwardTasks.swift */; };
 		C10000000000000000000010 /* NativeChatExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000010 /* NativeChatExtras.swift */; };
+		C30000000000000000000351 /* NativeOfficialAnnouncements.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000352 /* NativeOfficialAnnouncements.swift */; };
 		D10000000000000000000001 /* NativePendingJoinRequests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000001 /* NativePendingJoinRequests.swift */; };
 		D10000000000000000000002 /* NativeComposerQuoteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000002 /* NativeComposerQuoteView.swift */; };
 		D10000000000000000000003 /* NativeForwardDeliveryCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000003 /* NativeForwardDeliveryCoordinator.swift */; };
@@ -49,10 +49,8 @@
 		D10000000000000000000008 /* NativeStickerAddition.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000008 /* NativeStickerAddition.swift */; };
 		D10000000000000000000009 /* NativeRecentMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000009 /* NativeRecentMedia.swift */; };
 		D1000000000000000000000A /* NativeRecentHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000000A /* NativeRecentHistory.swift */; };
-		D71000000000000000000001 /* NativeEnterpriseUpdate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D72000000000000000000001 /* NativeEnterpriseUpdate.swift */; };
-		E11000000000000000000001 /* NativePushCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E12000000000000000000001 /* NativePushCoordinator.swift */; };
-		E85944F97BE3FFA0F7B447E0 /* Pods_IMNative.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 23C1130E14499BBD77D99C7F /* Pods_IMNative.framework */; };
 		D73100000000000000000001 /* NativeComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D73200000000000000000001 /* NativeComposerTextView.swift */; };
+		E85944F97BE3FFA0F7B447E0 /* Pods_IMNative.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 23C1130E14499BBD77D99C7F /* Pods_IMNative.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -96,7 +94,6 @@
 /* Begin PBXFileReference section */
 		23C1130E14499BBD77D99C7F /* Pods_IMNative.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_IMNative.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		48E36AA5DAE711E5F2F80836 /* Pods-IMNative.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-IMNative.release.xcconfig"; path = "Target Support Files/Pods-IMNative/Pods-IMNative.release.xcconfig"; sourceTree = "<group>"; };
-		A01AB9C7C106B73101416D51 /* Pods-IMNative.testflight.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-IMNative.testflight.xcconfig"; path = "Target Support Files/Pods-IMNative/Pods-IMNative.testflight.xcconfig"; sourceTree = "<group>"; };
 		A20000000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		A20000000000000000000002 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		A20000000000000000000003 /* LoginViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginViewController.swift; sourceTree = "<group>"; };
@@ -129,9 +126,9 @@
 		C2000000000000000000000C /* NativeReportAndFeedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeReportAndFeedback.swift; sourceTree = "<group>"; };
 		C2000000000000000000000D /* NativeAccountDeletionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAccountDeletionController.swift; sourceTree = "<group>"; };
 		C2000000000000000000000E /* NativeGroupExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeGroupExtras.swift; sourceTree = "<group>"; };
-		C30000000000000000000352 /* NativeOfficialAnnouncements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeOfficialAnnouncements.swift; sourceTree = "<group>"; };
 		C2000000000000000000000F /* NativeForwardTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeForwardTasks.swift; sourceTree = "<group>"; };
 		C20000000000000000000010 /* NativeChatExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeChatExtras.swift; sourceTree = "<group>"; };
+		C30000000000000000000352 /* NativeOfficialAnnouncements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeOfficialAnnouncements.swift; sourceTree = "<group>"; };
 		C658FD59C6C7B02120EF1F01 /* Pods.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; name = Pods.xcodeproj; path = Pods/Pods.xcodeproj; sourceTree = "<group>"; };
 		D20000000000000000000001 /* NativePendingJoinRequests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePendingJoinRequests.swift; sourceTree = "<group>"; };
 		D20000000000000000000002 /* NativeComposerQuoteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeComposerQuoteView.swift; sourceTree = "<group>"; };
@@ -144,8 +141,6 @@
 		D20000000000000000000009 /* NativeRecentMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRecentMedia.swift; sourceTree = "<group>"; };
 		D2000000000000000000000A /* NativeRecentHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRecentHistory.swift; sourceTree = "<group>"; };
 		D5329F4C944BDC886E40B99B /* Pods-IMNative.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-IMNative.debug.xcconfig"; path = "Target Support Files/Pods-IMNative/Pods-IMNative.debug.xcconfig"; sourceTree = "<group>"; };
-		D72000000000000000000001 /* NativeEnterpriseUpdate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeEnterpriseUpdate.swift; sourceTree = "<group>"; };
-		E12000000000000000000001 /* NativePushCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePushCoordinator.swift; sourceTree = "<group>"; };
 		D73200000000000000000001 /* NativeComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeComposerTextView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -175,7 +170,6 @@
 			children = (
 				D5329F4C944BDC886E40B99B /* Pods-IMNative.debug.xcconfig */,
 				48E36AA5DAE711E5F2F80836 /* Pods-IMNative.release.xcconfig */,
-				A01AB9C7C106B73101416D51 /* Pods-IMNative.testflight.xcconfig */,
 			);
 			name = Pods;
 			path = Pods;
@@ -213,10 +207,8 @@
 				C20000000000000000000002 /* NativeBusiness.swift */,
 				C20000000000000000000001 /* NativeAuthFlowController.swift */,
 				A20000000000000000000001 /* AppDelegate.swift */,
-				D72000000000000000000001 /* NativeEnterpriseUpdate.swift */,
 				D73200000000000000000001 /* NativeComposerTextView.swift */,
 				A20000000000000000000002 /* SceneDelegate.swift */,
-				E12000000000000000000001 /* NativePushCoordinator.swift */,
 				A20000000000000000000003 /* LoginViewController.swift */,
 				A20000000000000000000004 /* SampleConversationViewController.swift */,
 				A20000000000000000000007 /* NativeUITheme.swift */,
@@ -297,11 +289,6 @@
 				TargetAttributes = {
 					A50000000000000000000001 = {
 						CreatedOnToolsVersion = 15.0;
-						SystemCapabilities = {
-							com.apple.Push = {
-								enabled = 1;
-							};
-						};
 					};
 				};
 			};
@@ -413,7 +400,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\ncase \"${CONFIGURATION}:${ACTION:-build}\" in\n  TestFlight:*)\n    if [ \"${PRODUCT_BUNDLE_IDENTIFIER:-}\" != 'com.ykl.yklapp.nativetest' ] ||\n       [ \"${DEVELOPMENT_TEAM:-}\" != '8A6G2VSXD4' ] ||\n       [ \"${PLATFORM_NAME:-}\" != 'iphoneos' ] ||\n       [ -n \"${NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ -n \"${NATIVE_APPSTORE_URL:-}\" ] ||\n       [ -n \"${NATIVE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ \"${NATIVE_DISTRIBUTION_CHANNEL:-}\" = 'external' ] ||\n       [ -n \"${NATIVE_IOS_DOWNLOAD_PAGE_URL:-}\" ]; then\n      echo \"error: TestFlight requires the dedicated native beta app, its Apple team, and the iOS device SDK. Only a TestFlight update URL may be configured.\" >&2\n      exit 1\n    fi\n    ;;\n  Release:*|*:install)\n    if [ \"${NATIVE_DISTRIBUTION_CHANNEL:-}\" = 'external' ]; then\n      if [ \"${PRODUCT_BUNDLE_IDENTIFIER:-}\" != 'com.ykl.yklapp' ] ||\n         [ \"${DEVELOPMENT_TEAM:-}\" != '8A6G2VSXD4' ] ||\n         [ \"${PLATFORM_NAME:-}\" != 'iphoneos' ] ||\n         [ \"${NATIVE_RELEASE_READY:-}\" != 'YES' ] ||\n         [ \"${NATIVE_RELEASE_VERSION:-}\" != \"${MARKETING_VERSION:-}\" ] ||\n         [ \"${NATIVE_RELEASE_BUILD:-}\" != \"${CURRENT_PROJECT_VERSION:-}\" ] ||\n         [ -n \"${NATIVE_UPDATE_MANIFEST_URL:-}\" ] ||\n         [ -n \"${NATIVE_TESTFLIGHT_URL:-}\" ] ||\n         [ -n \"${NATIVE_APPSTORE_URL:-}\" ]; then\n        echo \"error: External archive requires the production identity, iPhoneOS SDK, explicit release confirmation and only external update URLs.\" >&2\n        exit 1\n      fi\n      python3 \"${SRCROOT}/scripts/validate_ios_update_config.py\"\n    else\n    if [ \"${PRODUCT_BUNDLE_IDENTIFIER:-}\" != 'com.ykl.yklapp' ] ||\n       [ \"${DEVELOPMENT_TEAM:-}\" != '8A6G2VSXD4' ] ||\n       [ \"${PLATFORM_NAME:-}\" != 'iphoneos' ] ||\n       [ \"${NATIVE_RELEASE_READY:-}\" != 'YES' ] ||\n       [ \"${NATIVE_RELEASE_VERSION:-}\" != \"${MARKETING_VERSION:-}\" ] ||\n       [ \"${NATIVE_RELEASE_BUILD:-}\" != \"${CURRENT_PROJECT_VERSION:-}\" ] ||\n       [ -n \"${NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ -n \"${NATIVE_UPDATE_MANIFEST_URL:-}\" ] ||\n       [ -n \"${NATIVE_TESTFLIGHT_URL:-}\" ] ||\n       [ -n \"${NATIVE_IOS_DOWNLOAD_PAGE_URL:-}\" ]; then\n      echo \"error: Release archive requires the production identity, iPhoneOS SDK, explicit NATIVE_RELEASE_READY=YES, and no enterprise/TestFlight update manifest.\" >&2\n      exit 1\n    fi\n    fi\n    ;;\nesac\n";
+			shellScript = "set -eu\ncase \"${CONFIGURATION}:${ACTION:-build}\" in\n  Release:*|*:install)\n    if [ \"${CONFIGURATION}\" != 'Release' ] ||\n       [ \"${PRODUCT_BUNDLE_IDENTIFIER:-}\" != 'com.ykl.yklapp' ] ||\n       [ \"${DEVELOPMENT_TEAM:-}\" != '8A6G2VSXD4' ] ||\n       [ \"${PLATFORM_NAME:-}\" != 'iphoneos' ] ||\n       [ \"${NATIVE_RELEASE_READY:-}\" != 'YES' ] ||\n       [ \"${NATIVE_RELEASE_VERSION:-}\" != \"${MARKETING_VERSION:-}\" ] ||\n       [ \"${NATIVE_RELEASE_BUILD:-}\" != \"${CURRENT_PROJECT_VERSION:-}\" ]; then\n      echo \"error: Release archive requires the production identity, iPhoneOS SDK and explicit NATIVE_RELEASE_READY=YES.\" >&2\n      exit 1\n    fi\n    ;;\nesac\n";
 		};
 		C86923DEEAD3CEF3886864B7 /* [CP] Copy Pods Resources */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -457,10 +444,8 @@
 				C10000000000000000000002 /* NativeBusiness.swift in Sources */,
 				C10000000000000000000001 /* NativeAuthFlowController.swift in Sources */,
 				A10000000000000000000001 /* AppDelegate.swift in Sources */,
-				D71000000000000000000001 /* NativeEnterpriseUpdate.swift in Sources */,
 				D73100000000000000000001 /* NativeComposerTextView.swift in Sources */,
 				A10000000000000000000002 /* SceneDelegate.swift in Sources */,
-				E11000000000000000000001 /* NativePushCoordinator.swift in Sources */,
 				A10000000000000000000003 /* LoginViewController.swift in Sources */,
 				A10000000000000000000004 /* SampleConversationViewController.swift in Sources */,
 				A10000000000000000000006 /* NativeUITheme.swift in Sources */,
@@ -529,28 +514,11 @@
 			};
 			name = Release;
 		};
-		A80000000000000000000003 /* TestFlight */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CLANG_ENABLE_MODULES = YES;
-				CLANG_ENABLE_OBJC_ARC = YES;
-				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				SDKROOT = iphoneos;
-				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_OPTIMIZATION_LEVEL = "-O";
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = NATIVE_TESTFLIGHT;
-				SWIFT_VERSION = 5.0;
-			};
-			name = TestFlight;
-		};
 		A90000000000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = D5329F4C944BDC886E40B99B /* Pods-IMNative.debug.xcconfig */;
 			buildSettings = {
-				APNS_ENTITLEMENT_ENVIRONMENT = development;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = IMNative/IMNative.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -560,7 +528,6 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.3.0;
-				NATIVE_APNS_ENVIRONMENT = sandbox;
 				NATIVE_DISPLAY_NAME = "IM 原生验证";
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -585,7 +552,6 @@
 				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = 8A6G2VSXD4;
-				PROVISIONING_PROFILE_SPECIFIER = "MI-APP_AppStore_1.0.166-NewCert";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = IMNative/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -593,7 +559,6 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.3.0;
-				NATIVE_APNS_ENVIRONMENT = "";
 				NATIVE_DISPLAY_NAME = "易可聊";
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -601,44 +566,13 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ykl.yklapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "MI-APP_AppStore_1.0.166-NewCert";
 				SUPPORTED_PLATFORMS = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_OBJC_BRIDGING_HEADER = "IMNative/IMNative-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
-		};
-		A90000000000000000000003 /* TestFlight */ = {
-			isa = XCBuildConfiguration;
-			baseConfigurationReference = A01AB9C7C106B73101416D51 /* Pods-IMNative.testflight.xcconfig */;
-			buildSettings = {
-				APNS_ENTITLEMENT_ENVIRONMENT = production;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = IMNative/IMNative.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 8A6G2VSXD4;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = IMNative/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-				);
-				MARKETING_VERSION = 0.3.0;
-				NATIVE_APNS_ENVIRONMENT = production;
-				NATIVE_DISPLAY_NAME = "易可聊原生测试版";
-				OTHER_LDFLAGS = (
-					"$(inherited)",
-					"-ObjC",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.ykl.yklapp.nativetest;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SUPPORTED_PLATFORMS = iphoneos;
-				SUPPORTS_MACCATALYST = NO;
-				SWIFT_OBJC_BRIDGING_HEADER = "IMNative/IMNative-Bridging-Header.h";
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = TestFlight;
 		};
 /* End XCBuildConfiguration section */
 
@@ -648,7 +582,6 @@
 			buildConfigurations = (
 				A80000000000000000000001 /* Debug */,
 				A80000000000000000000002 /* Release */,
-				A80000000000000000000003 /* TestFlight */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -658,7 +591,6 @@
 			buildConfigurations = (
 				A90000000000000000000001 /* Debug */,
 				A90000000000000000000002 /* Release */,
-				A90000000000000000000003 /* TestFlight */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

@@ -1,14 +1,7 @@
 import UIKit
-import OSLog
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
-    private var updateTask: Task<Void, Never>?
-    private var lastUpdateCheck: Date?
-    private var pendingUpdate: NativeEnterpriseUpdate.Release?
-    private var updatePresentationTimer: Timer?
-    private var promptedUpdateBuild: Int?
-    private let updateLog = Logger(subsystem: "com.im.native", category: "AppUpdate")
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
@@ -16,82 +9,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = NativeNavigationController(rootViewController: LoginViewController())
         self.window = window
         window.makeKeyAndVisible()
-        if let response = connectionOptions.notificationResponse {
-            NativePushCoordinator.shared.receivedTap(response.notification.request.content.userInfo)
-        }
-    }
-
-    func sceneDidBecomeActive(_ scene: UIScene) {
-        NativePushCoordinator.shared.refresh()
-        resumeUpdatePresentation()
-        guard updateTask == nil,
-              lastUpdateCheck.map({ Date().timeIntervalSince($0) >= 15 * 60 }) ?? true,
-              let update = NativeEnterpriseUpdate() else { return }
-        updateTask = Task { [weak self] in
-            defer { self?.updateTask = nil }
-            do {
-                let release = try await update.check()
-                try Task.checkCancellation()
-                guard let self else { return }
-                self.lastUpdateCheck = Date()
-                self.pendingUpdate = release
-                self.resumeUpdatePresentation()
-            } catch {
-                guard !Task.isCancelled else { return }
-                // Startup stays usable offline; the next foreground activation retries.
-                self?.updateLog.error("更新检查失败：\(String(describing: type(of: error)), privacy: .public)")
-            }
-        }
-    }
-
-    private func resumeUpdatePresentation() {
-        guard let release = pendingUpdate, promptedUpdateBuild != release.build else { return }
-        presentPendingUpdate()
-        guard pendingUpdate != nil, updatePresentationTimer == nil,
-              window?.windowScene?.activationState == .foregroundActive else { return }
-        // Check actual UIKit readiness while an update is pending. A login transition or
-        // another alert may finish without another sceneDidBecomeActive notification.
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.presentPendingUpdate()
-        }
-        timer.tolerance = 0.1
-        updatePresentationTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
-    }
-
-    private func presentPendingUpdate() {
-        guard let release = pendingUpdate else {
-            stopUpdatePresentation()
-            return
-        }
-        guard promptedUpdateBuild != release.build else {
-            pendingUpdate = nil
-            stopUpdatePresentation()
-            return
-        }
-        guard
-              let window, window.isKeyWindow,
-              window.windowScene?.activationState == .foregroundActive,
-              let root = window.rootViewController, root.presentedViewController == nil,
-              root.transitionCoordinator == nil, root.viewIfLoaded?.window === window else { return }
-        release.present(from: root)
-        promptedUpdateBuild = release.build
-        pendingUpdate = nil
-        stopUpdatePresentation()
-    }
-
-    private func stopUpdatePresentation() {
-        updatePresentationTimer?.invalidate()
-        updatePresentationTimer = nil
-    }
-
-    func sceneWillResignActive(_ scene: UIScene) {
-        stopUpdatePresentation()
-    }
-
-    func sceneDidDisconnect(_ scene: UIScene) {
-        updateTask?.cancel()
-        stopUpdatePresentation()
     }
 }
 

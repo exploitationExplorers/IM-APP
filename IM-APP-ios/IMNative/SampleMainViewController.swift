@@ -329,25 +329,7 @@ final class SampleMainViewController: UIViewController, UITableViewDataSource, U
         minePage?.view.frame = CGRect(x: 0, y: 0, width: width, height: tabbar.frame.minY)
     }
 
-    private func openPendingPush() {
-        guard let chat, chat.isActive, chat.loggedIn,
-              let route = NativePushCoordinator.shared.takeRoute(accountID: chat.business.userID) else { return }
-        Task { [weak self, weak chat] in
-            guard let self, let chat else { return }
-            do {
-                let conversation = try await chat.openConversation(target: route.targetID, type: route.sessionType)
-                guard chat.isActive, let navigation = self.navigationController else { return }
-                navigation.popToViewController(self, animated: false)
-                navigation.pushViewController(NativeConversationViewController(service: chat, conversation: conversation), animated: true)
-            } catch {
-                if chat.isActive { self.showNativeNotice("无法打开推送会话：" + error.localizedDescription) }
-            }
-        }
-    }
-
     private func refreshTab() {
-        NativePushCoordinator.shared.installRouteHandler { [weak self] in self?.openPendingPush() }
-        openPendingPush()
         let names = ["contacts", "chat", "mine"]
         let titles = ["通讯录", "聊天", "我的"]
         titleLabel.text = titles[currentTab]

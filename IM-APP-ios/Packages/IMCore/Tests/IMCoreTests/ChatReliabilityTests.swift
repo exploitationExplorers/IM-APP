@@ -248,19 +248,6 @@ final class ChatReliabilityTests: XCTestCase {
         let text = try ForwardMessageSnapshot.make(serialized: "{\"contentType\":101,\"textElem\":{\"content\":\"hello\"}}")
         XCTAssertTrue(source.imageCopies(to: text).isEmpty)
     }
-    func testNativeUpdateAcceptsOnlySpecificAppleDistributionPages() throws {
-        let links = NativeDistributionLinks(testFlightURL: "https://testflight.apple.com/join/Ab12Cd34", appStoreURL: "https://apps.apple.com/cn/app/example/id123456789")
-        XCTAssertNotNil(links.testFlight); XCTAssertNotNil(links.appStore)
-        let decoded = try JSONDecoder().decode(NativeDistributionLinks.self, from: Data("{\"testFlightURL\":\"\",\"appStoreURL\":\"https://apps.apple.com/app/id123\"}".utf8))
-        XCTAssertNil(decoded.testFlight); XCTAssertNotNil(decoded.appStore)
-        for bad in ["https://testflight.apple.com.evil.invalid/join/Ab12Cd34", "http://testflight.apple.com/join/Ab12Cd34", "https://user@ testflight.apple.com/join/Ab12Cd34", "https://testflight.apple.com/join/invalid", "https://testflight.apple.com/"] {
-            XCTAssertNil(NativeDistributionLinks(testFlightURL: bad).testFlight)
-        }
-        for bad in ["https://apps.apple.com/file.ipa", "https://apps.apple.com/app/idabc", "https://evil.invalid/app/id123", "https://user@apps.apple.com/app/id123", "https://apps.apple.com:443/app/id123"] {
-            XCTAssertNil(NativeDistributionLinks(appStoreURL: bad).appStore)
-        }
-    }
-
     func testPendingLocalImageSurvivesRestartWithoutBeingMarkedSent() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -24,21 +24,6 @@ public enum ForwardBatchReceiptPolicy {
     }
 }
 
-/// 原生包只跳转 Apple 分发入口，不把旧 WGT/IPA 地址当作可安装更新。
-public struct NativeDistributionLinks: Decodable, Sendable {
-    public let testFlightURL: String
-    public let appStoreURL: String
-    public init(testFlightURL: String = "", appStoreURL: String = "") { self.testFlightURL = testFlightURL; self.appStoreURL = appStoreURL }
-    public var testFlight: URL? { Self.appleURL(testFlightURL, testFlight: true) }
-    public var appStore: URL? { Self.appleURL(appStoreURL, testFlight: false) }
-    private static func appleURL(_ raw: String, testFlight: Bool) -> URL? {
-        guard let parts = URLComponents(string: raw), parts.scheme?.lowercased() == "https", parts.user == nil, parts.password == nil, parts.port == nil,
-              parts.host?.lowercased() == (testFlight ? "testflight.apple.com" : "apps.apple.com"), let url = parts.url else { return nil }
-        let pattern = testFlight ? "^/join/[A-Za-z0-9]{8}/?$" : "^/(?:[A-Za-z]{2}/)?app/(?:[^/]+/)?id[0-9]+/?$"
-        guard parts.path.range(of: pattern, options: .regularExpression) != nil else { return nil }; return url
-    }
-}
-
 /// 仅用来编码已有业务接口参数；界面仍使用各自的领域模型。
 public enum JSONValue: Codable, Equatable, Sendable {
     case string(String), number(Double), bool(Bool), array([JSONValue]), object([String: JSONValue]), null

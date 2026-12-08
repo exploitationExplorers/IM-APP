@@ -118,18 +118,20 @@ class IOSProjectStaticTests(unittest.TestCase):
         self.assertIn("DEVELOPMENT_TEAM = 8A6G2VSXD4;", release)
         self.assertIn("SUPPORTED_PLATFORMS = iphoneos;", release)
         self.assertIn('NATIVE_DISPLAY_NAME = "易可聊";', release)
-        beta = re.search(
-            r'A900[0-9A-F]+ /\* TestFlight \*/ = \{(.*?)\n\t\t\};', self.project, re.S
-        ).group(1)
-        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER = com.ykl.yklapp.nativetest;", beta)
-        self.assertIn("DEVELOPMENT_TEAM = 8A6G2VSXD4;", beta)
-        self.assertIn("SUPPORTED_PLATFORMS = iphoneos;", beta)
-        self.assertRegex(beta, r"CURRENT_PROJECT_VERSION = [1-9][0-9]*;")
-        self.assertRegex(beta, r"MARKETING_VERSION = [0-9]+\.[0-9]+\.[0-9]+;")
-        schemes = IOS / "IMNative.xcodeproj/xcshareddata/xcschemes"
-        for scheme, configuration in [("IMNative", "Release"), ("IMNative-TestFlight", "TestFlight")]:
-            action = ET.parse(schemes / (scheme + ".xcscheme")).find("ArchiveAction")
-            self.assertEqual(action.attrib["buildConfiguration"], configuration)
+        for removed in [
+            "NativePushCoordinator.swift",
+            "NativeEnterpriseUpdate.swift",
+            "IMNative.entitlements",
+            "NATIVE_APNS_ENVIRONMENT",
+            "NativeUpdateManifestURL",
+            "NativeEnterpriseUpdateManifestURL",
+        ]:
+            self.assertNotIn(removed, self.project)
+        self.assertFalse((IOS / "IMNative/NativePushCoordinator.swift").exists())
+        self.assertFalse((IOS / "IMNative/NativeEnterpriseUpdate.swift").exists())
+        scheme = IOS / "IMNative.xcodeproj/xcshareddata/xcschemes/IMNative.xcscheme"
+        action = ET.parse(scheme).find("ArchiveAction")
+        self.assertEqual(action.attrib["buildConfiguration"], "Release")
         endpoints = json.loads((ROOT / "contracts/native-bootstrap/v1/runtime-endpoints.json").read_text(encoding="utf-8"))
         login = (IOS / "IMNative/LoginViewController.swift").read_text(encoding="utf-8")
         self.assertIn('private let serverAddress = "' + endpoints["api_base_url"] + '"', login)
@@ -222,72 +224,30 @@ class IOSProjectStaticTests(unittest.TestCase):
         shell = "/bin/sh" if os.name != "nt" else r"C:\Program Files\Git\bin\bash.exe"
         if not Path(shell).is_file():
             self.skipTest("本机无可执行 POSIX shell；发布脚本运行待验证")
-        beta = dict(
-            SRCROOT=str(IOS),
-            CONFIGURATION="TestFlight",
+        production = dict(
+            CONFIGURATION="Release",
             ACTION="install",
-            PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp.nativetest",
+            PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp",
             DEVELOPMENT_TEAM="8A6G2VSXD4",
             PLATFORM_NAME="iphoneos",
-            NATIVE_RELEASE_READY="",
-            NATIVE_RELEASE_VERSION="",
-            NATIVE_RELEASE_BUILD="",
-            MARKETING_VERSION="0.3.0",
-            CURRENT_PROJECT_VERSION="4",
-            NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="",
-            NATIVE_APPSTORE_URL="",
-            NATIVE_TESTFLIGHT_URL="",
-            NATIVE_UPDATE_MANIFEST_URL="",
-            NATIVE_DISTRIBUTION_CHANNEL="",
-            NATIVE_IOS_DOWNLOAD_PAGE_URL="",
-        )
-        production = dict(
-            beta,
-            CONFIGURATION="Release",
-            PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp",
             NATIVE_RELEASE_READY="YES",
-            NATIVE_RELEASE_VERSION="0.3.0",
+            NATIVE_RELEASE_VERSION="1.0.166",
             NATIVE_RELEASE_BUILD="4",
+            MARKETING_VERSION="1.0.166",
+            CURRENT_PROJECT_VERSION="4",
         )
         cases = [
-            (dict(beta, CONFIGURATION="Debug", ACTION="build"), 0),
-            (dict(production, ACTION="build"), 0),
-            (dict(production, ACTION="install"), 0),
-            (dict(beta, CONFIGURATION="Release", ACTION="build"), 1),
-            (dict(beta, CONFIGURATION="Release"), 1),
-            (dict(beta, CONFIGURATION="Debug"), 1),
-            (beta, 0),
+            (production, 0),
+            (dict(production, CONFIGURATION="Debug", ACTION="build"), 0),
+            (dict(production, CONFIGURATION="Debug"), 1),
+            (dict(production, CONFIGURATION="Release", ACTION="build", NATIVE_RELEASE_READY=""), 1),
+            (dict(production, CONFIGURATION="TestFlight"), 1),
             (dict(production, PRODUCT_BUNDLE_IDENTIFIER="com.ykl.yklapp.nativetest"), 1),
-            (dict(production, DEVELOPMENT_TEAM=""), 1),
+            (dict(production, DEVELOPMENT_TEAM="OTHER"), 1),
             (dict(production, PLATFORM_NAME="iphonesimulator"), 1),
-            (dict(production, NATIVE_RELEASE_READY="NO"), 1),
-            (dict(production, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/update.json"), 1),
-            (dict(production, NATIVE_TESTFLIGHT_URL="https://testflight.apple.com/join/example"), 1),
-            (dict(beta, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/update.json"), 1),
-            (dict(beta, NATIVE_APPSTORE_URL="https://apps.apple.com/app/id1"), 1),
-            (dict(beta, NATIVE_UPDATE_MANIFEST_URL="https://example.org/update.json"), 1),
-        ]
-        external = dict(production, NATIVE_DISTRIBUTION_CHANNEL="external",
-                        NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/native/update.json",
-                        NATIVE_IOS_DOWNLOAD_PAGE_URL="https://example.org/app/")
-        cases += [
-            (external, 0),
-            (dict(external, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https://example.org/update.json?channel=ios"), 0),
-            (dict(external, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="https:///update.json"), 1),
-            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL="https:///"), 1),
-            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL="https://user:password@example.org/app/"), 1),
-            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL="https://example.org/app/#install"), 1),
-            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL="https://example.org:bad/app/"), 1),
-            (dict(external, NATIVE_RELEASE_READY="NO"), 1),
-            (dict(external, PLATFORM_NAME="iphonesimulator"), 1),
-            (dict(external, DEVELOPMENT_TEAM=""), 1),
-            (dict(external, NATIVE_RELEASE_BUILD="3"), 1),
-            (dict(external, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL=""), 1),
-            (dict(external, NATIVE_ENTERPRISE_UPDATE_MANIFEST_URL="http://example.org/update.json"), 1),
-            (dict(external, NATIVE_IOS_DOWNLOAD_PAGE_URL=""), 1),
-            (dict(external, NATIVE_TESTFLIGHT_URL="https://testflight.apple.com/join/example"), 1),
-            (dict(production, NATIVE_IOS_DOWNLOAD_PAGE_URL="https://example.org/app/"), 1),
-            (dict(beta, NATIVE_DISTRIBUTION_CHANNEL="external"), 1),
+            (dict(production, NATIVE_RELEASE_READY=""), 1),
+            (dict(production, NATIVE_RELEASE_VERSION="1.0.165"), 1),
+            (dict(production, NATIVE_RELEASE_BUILD="3"), 1),
         ]
         for settings, expected in cases:
             with self.subTest(settings=settings):
