@@ -217,7 +217,7 @@ internal fun ChatRoomDialogs(dlg:ChatDialogScope) {
             when(entry.action) {
                 MessageMenuAction.RETRY -> callbacks.onRetryFailed(message.id)
                 MessageMenuAction.RECONCILE -> callbacks.onReconcile(message.id)
-                MessageMenuAction.RECALL -> { recallReason="";confirmManage=message to ChatAction.RECALL }
+                MessageMenuAction.RECALL -> { recallReason=if(message.mine)"" else "管理员撤回";confirmManage=message to ChatAction.RECALL }
                 MessageMenuAction.FORWARD -> { multi=true;forwardMode=true;selection=setOf(message.id);selectionOrder=listOf(message.id);plus=false;composerPanels.setEmoji(false) }
                 MessageMenuAction.QUOTE -> { quoted=message;voiceMode=false }
                 MessageMenuAction.COPY -> { clipboard.setText(AnnotatedString(content.text));notice="已复制" }

@@ -9,6 +9,8 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.im.nativebootstrap.media.*
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 private const val READ_ID_WINDOW=2_000
@@ -152,6 +154,9 @@ class ChatController(
     private val localNotices=HashMap<String,LocalNotice>()
     // 消息 → 会话映射：撤回回调只带消息 ID，靠它定位要改写预览的会话行。
     private val convOfMessage=LinkedHashMap<String,String>()
+    // 群业务 ID 查一次即可：撤回/禁言/转发共用，避免同一会话反复等 /im/groups/by-im。
+    private val businessPeerIds=ConcurrentHashMap<String,String>()
+    private val businessPeerLoads=ConcurrentHashMap<String,CompletableFuture<String>>()
     private val inviteHandled=HashMap<String,String>()
     private val recentMessages=HashMap<String,List<ChatMessage>>()
     private var roomFirstPageRetry=false
@@ -220,8 +225,10 @@ class ChatController(
     // 撤回提示文案：本人撤回 / 私聊对方撤回 / 群聊按撤回人昵称展示（管理员代撤时标注）。
     private fun recallLabel(message:ChatMessage,target:ChatTarget?):String {
         val revoker=recallBy[message.id]?.takeIf { it.isNotBlank() }
-        val byOther=recallById[message.id]?.takeIf { it.isNotBlank() }?.let { it!=message.senderId } ?: false
+        val revokerId=recallById[message.id]?.takeIf { it.isNotBlank() }
+        val byOther=revokerId?.let { it!=message.senderId } ?: false
         return when {
+            revokerId==ownIMId -> "你撤回了一条消息"
             message.mine&&byOther -> "${revoker ?: "管理员"}撤回了你的消息"
             message.mine -> "你撤回了一条消息"
             target?.sessionType==1 -> "对方撤回了一条消息"
@@ -1308,10 +1315,32 @@ class ChatController(
             dispatch { if(current(t))done(result) }
         }
     }
-    private fun resolvePeer(target:ChatTarget,api:ChatBusiness):String = if(target.sessionType==3) {
-        val value=api.request("GET","/im/groups/by-im/${target.groupId}").asJsonObject
-        value.string("businessGroupId").also { check(it.isNotEmpty()) { "群资料暂不可用" } }
-    } else businessUserId(target.userId).also { check(it.isNotEmpty()) { "用户标识不可用" } }
+    private fun resolvePeer(target:ChatTarget,api:ChatBusiness):String=resolvePeer(target.conversationId,target,api)
+    private fun resolvePeer(cacheKey:String,target:ChatTarget,api:ChatBusiness):String {
+        if(target.sessionType==3) {
+            businessPeerIds[cacheKey]?.takeIf { it.isNotBlank() }?.let { return it }
+            val pending=CompletableFuture<String>()
+            val existing=businessPeerLoads.putIfAbsent(cacheKey,pending)
+            if(existing!=null) {
+                return try { existing.join() }
+                catch(error:java.util.concurrent.CompletionException) { throw error.cause ?: error }
+            }
+            return try {
+                val value=api.request("GET","/im/groups/by-im/${target.groupId}").asJsonObject
+                value.string("businessGroupId").also {
+                    check(it.isNotEmpty()) { "群资料暂不可用" }
+                    businessPeerIds[cacheKey]=it
+                    pending.complete(it)
+                }
+            } catch(error:Throwable) {
+                pending.completeExceptionally(error)
+                throw error
+            } finally {
+                businessPeerLoads.remove(cacheKey,pending)
+            }
+        }
+        return businessUserId(target.userId).also { check(it.isNotEmpty()) { "用户标识不可用" } }
+    }
     private fun ensureCanSend(target:ChatTarget,api:ChatBusiness?=business) {
         check(target.conversationId !in clearing) { "聊天记录正在清理，请稍后发送" }
         api ?: return
@@ -1477,10 +1506,12 @@ class ChatController(
         if(action==ChatAction.RECALL&&message.seq>0) {
             // 乐观撤回：确认后立即本地呈现「[消息已撤回]」，服务端结果回来后确认或回滚（见 dispatch）。
             tombstones[message.id]=false
+            if(ownIMId.isNotBlank())recallById[message.id]=ownIMId
             if(snapshot.active?.target==active.target) emit(snapshot.copy(messages=visible(snapshot.messages)))
         }
         businessIO.execute {
             var refreshedPurges:List<GroupMessagePurge>?=null
+            var mutedState:Boolean?=null
             val result=runCatching {
                 when(action) {
                     ChatAction.RECALL -> {
@@ -1489,7 +1520,7 @@ class ChatController(
                             check(api.request("GET","/im/groups/by-im/${active.target.groupId}").asJsonObject.string("role") in setOf("owner","admin")) { "仅群主或管理员可撤回成员消息" }
                         }
                         check(message.seq>0) { "消息发送结果尚未确认" }
-                        api.request("POST","/im/messages/recall",jsonBody("peerType" to if(active.target.sessionType==3) "group" else "c2c","peerId" to resolvePeer(active.target,api),"clientMsgId" to message.id,"seq" to message.seq,"reason" to if(message.mine)null else recallReason.trim().take(500).ifBlank { "管理员撤回" }))
+                        api.request("POST","/im/messages/recall",jsonBody("peerType" to if(active.target.sessionType==3) "group" else "c2c","peerId" to resolvePeer(active.target.conversationId,active.target,api),"clientMsgId" to message.id,"seq" to message.seq,"reason" to if(message.mine)null else recallReason.trim().take(500).ifBlank { "管理员撤回" }))
                     }
                     ChatAction.FAVORITE -> {
                         val content=MessageContents.parse(message.serialized,message.text)
@@ -1539,7 +1570,11 @@ class ChatController(
                     val rows=applyRecallPreview(snapshot.conversations.map { row -> if(row.latestMessage?.id==message.id)row.copy(preview=label) else row },cid,label)
                     if(snapshot.active?.target==active.target) emit(snapshot.copy(messages=visible(snapshot.messages),conversations=rows)) else if(rows!==snapshot.conversations) emit(snapshot.copy(conversations=rows))
                 }
-                if(result.isFailure&&action==ChatAction.RECALL) { tombstones.remove(message.id);emit(snapshot.copy(messages=visible(snapshot.messages.map { if(it.id==message.id) message else it }))) }
+                if(result.isFailure&&action==ChatAction.RECALL) {
+                    tombstones.remove(message.id)
+                    if(recallById[message.id]==ownIMId)recallById.remove(message.id)
+                    emit(snapshot.copy(messages=visible(snapshot.messages.map { if(it.id==message.id) message else it })))
+                }
                 done(result.map { Unit })
             }
         }

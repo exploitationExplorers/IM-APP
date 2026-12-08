@@ -120,15 +120,17 @@ class UiParityInteractionInstrumentation:Instrumentation() {
             click("撤回(1)")
             await("multi seq0 recall confirmation") { findText("撤回 1 条消息")!=null }
             click("撤回")
-            await("multi seq0 callback and failure notice") { recalls==listOf(message.id,message.id)&&findText("撤回未完成，1 条消息保留选择，可核对或重试")!=null }
-            check(findText(message.text)!=null&&findText("删除(1)")!=null) { "Failed multi recall removed message or cleared selection" }
-            await("multi failure notice expires") { findText("撤回未完成，1 条消息保留选择，可核对或重试")==null }
+            await("multi seq0 callback and failure notice") { recalls==listOf(message.id,message.id)&&findText("撤回未完成：撤回失败测试")!=null }
+            check(findText(message.text)!=null&&findText("删除(1)")==null) { "Failed multi recall removed message or kept selection" }
+            await("multi failure notice expires") { findText("撤回未完成：撤回失败测试")==null }
+            openMenu();click("多选")
+            await("multi toolbar after failed recall") { findText("删除(1)")!=null }
             click("删除(1)")
             await("multi delete confirmation") { findText("删除 1 条本地消息？")!=null }
             click("删除")
             await("delete callback") { actions.contains(ChatAction.DELETE_LOCAL) }
             check(actions.count { it==ChatAction.DELETE_LOCAL }==1) { "Selection dispatched duplicate delete" }
-            result.putString("messageMenu","passed: long press, system copy/selection, centered 3s notice, confirmed seq0 single and multi recall both dispatch callbacks; failure preserves message and multi selection; quote, favorite, pin, one delete dispatch")
+            result.putString("messageMenu","passed: long press, system copy/selection, centered 3s notice, confirmed seq0 single and multi recall both dispatch callbacks; failure preserves message and exits multi selection; quote, favorite, pin, one delete dispatch")
             result.putString("scope","Synthetic local UI callbacks only; production server actions and media permissions are not exercised")
             finish(Activity.RESULT_OK,result)
         } catch(error:Throwable) {

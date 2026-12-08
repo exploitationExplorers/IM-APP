@@ -69,6 +69,9 @@ import com.im.nativebootstrap.core.StoreStatus
 import com.im.nativebootstrap.core.SyncStatus
 import com.im.nativebootstrap.media.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -534,22 +537,29 @@ fun NativeChatRoom(state:ChatState,callbacks:NativeChatCallbacks,ownAvatar:Strin
     fun recallSelected() {
         val messages=selectedMessages()
         if(messages.isEmpty()||messages.size!=selection.size||messages.any { !canRecall(it) }) { notice="所选消息尚未确认或没有撤回权限，请重新选择";return }
-        recalling=true
-        var index=0;var success=0;var failed=0
-        fun next() {
-            if(index>=messages.size) {
-                recalling=false
-                if(failed==0) { multi=false;selection=emptySet();selectionOrder=emptyList() }
-                notice=if(success==0)"撤回未完成，$failed 条消息保留选择，可核对或重试" else "已撤回 $success 条"+if(failed>0)"，$failed 条未完成，保留选择可核对或重试" else ""
-                return
+        val reason=recallReason
+        // 与 iOS 一致：确认后立即退出多选并先乐观改写气泡，网络结果只决定是否回滚/提示。
+        multi=false;selection=emptySet();selectionOrder=emptyList();forwardMode=false
+        scope.launch {
+            var success=0
+            val failures=mutableListOf<String>()
+            messages.chunked(4).forEach { batch ->
+                val results=coroutineScope {
+                    batch.map { message -> async {
+                        suspendCancellableCoroutine<Result<Unit>> { continuation ->
+                            callbacks.onRecall(message,reason) { result -> onUI { if(continuation.isActive)continuation.resume(result) } }
+                        }
+                    } }.awaitAll()
+                }
+                results.forEach { result ->
+                    if(result.isSuccess)success++ else failures+=(result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "撤回未完成")
+                }
             }
-            val message=messages[index++]
-            callbacks.onRecall(message,recallReason) { result -> onUI {
-                if(result.isSuccess) { success++;selection=selection-message.id;selectionOrder=selectionOrder-message.id } else failed++
-                next()
-            } }
+            if(failures.isNotEmpty()) {
+                val detail=failures.distinct().joinToString("\n")
+                notice=if(success==0)"撤回未完成：$detail" else "已撤回 $success 条，${failures.size} 条失败：$detail"
+            }
         }
-        next()
     }
     val reversedMessages=remember(state.messages) { state.messages.asReversed() }
     val uploadsById=remember(state.mediaUploads) { state.mediaUploads.associateBy { it.id } }

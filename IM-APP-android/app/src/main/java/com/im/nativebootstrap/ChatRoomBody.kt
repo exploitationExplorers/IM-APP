@@ -181,7 +181,7 @@ internal fun ChatRoomBody(dlg:ChatDialogScope) {
             val idle=!deleting&&!forwarding&&!recalling
             MultiSelectButton("取消",Modifier.weight(1f),idle) { multi=false;selection=emptySet();selectionOrder=emptyList();forwardMode=false }
             MultiSelectButton("转发(${selection.size})",Modifier.weight(1f),selection.isNotEmpty()&&idle,primary=true) { multiForward=selectedMessages() }
-            if(!forwardMode)MultiSelectButton(if(recalling)"撤回中…" else "撤回(${selection.size})",Modifier.weight(1f),selection.isNotEmpty()&&selectedMessages().size==selection.size&&selectedMessages().all(::canRecall)&&idle,danger=true) { recallReason="";confirmMultiRecall=true }
+            if(!forwardMode)MultiSelectButton("撤回(${selection.size})",Modifier.weight(1f),selection.isNotEmpty()&&selectedMessages().size==selection.size&&selectedMessages().all(::canRecall)&&idle,danger=true) { recallReason=if(selectedMessages().any { !it.mine })"管理员撤回" else "";confirmMultiRecall=true }
             if(!forwardMode)MultiSelectButton(if(deleting)"删除中…" else "删除(${selection.size})",Modifier.weight(1f),selection.isNotEmpty()&&idle,danger=true) { confirmMultiDelete=true }
         }
         else {
