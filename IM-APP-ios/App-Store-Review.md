@@ -1,6 +1,6 @@
 # 易可聊 iOS 送审核对记录
 
-2026 年 12 月 8 日 · `codex/ios-app-store-release` · 基线 `955d1d3`
+2026 年 12 月 8 日 · `codex/ios-app-store-release` · 基线 `955d1d3` · 模拟器验证代码 `16d1142`
 
 Apple 拒绝的是 1.0.166（Build 283）。已在 App Store Connect 核对 2026 年 12 月 1 日和 12 月 7 日的反馈，两条均引用 Guideline 5.6，指出有功能似乎在审核期间被隐藏。两条反馈均未列出功能名称、页面或复现步骤。2026 年 12 月 8 日后台已有一条请求 Apple 澄清的消息。Ad Hoc Build 298 属于另一条分发流程。
 
@@ -31,10 +31,28 @@ iPad 初次打开已同步的视频时，播放器报 `AVFoundationErrorDomain -
 
 ## 商店资料和正式构建
 
-- 后台技术支持页为 `/official/`，隐私政策页为 `/legal/`。从当前 Mac 直连检查，两个配置地址和正式后端的公开国家区号接口均返回 HTTP 200。该检查未覆盖审核员网络、登录、消息网关和媒体上传。支持页含联系邮箱，也有引导安装旧版 iOS 的站外下载入口。建议改用有联系方式的独立支持页，并保持测试分发页独立。此前看到的线上群内容和这个下载入口，都没有证据表明就是 Apple 的 5.6 触发点。
-- App Store 隐私标签目前只声明姓名、音频、照片或视频，其中姓名标为用于追踪，媒体标为不关联用户。仓库可核对到手机号和随机设备标识随登录请求发送，聊天内容和媒体由服务端处理以投递和同步。隐私标签需按实际用途、账号关联性和数据保留情况填写，至少核对手机号、用户 ID、设备 ID、电子邮件或短信类别下的站内私信、媒体和其他用户内容。包内政策列出开放即时通讯服务、阿里云对象存储及内容安全等处理方。手机号、账号标识、消息及媒体应按实际的数据用途申报，聊天投递和内容安全通常对应 App 功能。当前源码和固定依赖清单未找到广告跟踪 SDK 或 ATT 调用，是否构成追踪仍需结合服务方和处理方实际用途核实。参考 [Apple 的 App Privacy Details](https://developer.apple.com/app-store/app-privacy-details/)。
-- App Store Connect 的 1.0.166 构建列表最高为 283，可预留一个更高且未占用的构建号。本机正式归档配置有匹配的分发证书和 App Store 描述文件。描述文件允许生产 APNs，最终必须检查 IPA 实际签入的权限，重点确认没有 `aps-environment` 和调试权限，并检查图标、发布配置、二进制和隐私清单。
-- 前后端冻结并完成设备回归后，使用 [正式归档脚本](scripts/archive_appstore.sh) 打包，再用 Xcode Organizer 验证。当前没有签名归档、上传或重新送审。后台标签和线上站点未修改。
+App Store Connect 原技术支持页为 `/official/`，隐私政策页为 `/legal/`。当前 Mac 直连检查中，两个地址和正式后端的公开国家区号接口均返回 HTTP 200。检查覆盖公开页面和接口，实际审核网络、登录、消息网关和媒体上传另行验证。原支持页含旧版 iOS 站外下载入口。[独立技术支持页](../官网/support.html)已备好，可部署到 `/official/support.html`，上线后核对 HTTPS 和邮箱入口，再将后台技术支持 URL 指向该页。此前看到的线上群内容、旧下载入口和下述灰度配置，均无证据表明是 Apple 的 5.6 触发点。
+
+### 生产配置核对
+
+服务端有 OpenIM 移动端会话接管及消息同步的账号灰度。仓库默认值为关闭。启用后，[移动端灰度配置](../IM-APP-server/internal/config/mobile_seat.go)按业务账号 ID 匹配，[登录会话](../IM-APP-server/internal/handler/auth.go)和 [IM 令牌](../IM-APP-server/internal/service/im.go)执行不同的会话控制。部署时只核对 `OPENIM_MOBILE_SESSION_TAKEOVER`、`OPENIM_MOBILE_DELIVERY_SYNC` 的开关，以及 `IM_APP_MOBILE_SEAT_USER` 是否匹配审核账号，记录匹配结果即可。生产实际值待核对。若审核账号被单独纳入灰度，应以普通用户的正式配置验证审核流程，再决定是否调整灰度范围。此项涉及会话和投递，修改需先核对生产版本与影响。
+
+### 隐私标签核对
+
+现有商店标签只声明姓名、音频、照片或视频。姓名标为追踪，媒体标为不关联用户。下表是基于仓库证据的填写草稿，发布前按正在运行的后端、服务商用途和留存确认。参考 [Apple 的 App Privacy Details](https://developer.apple.com/app-store/app-privacy-details/) 和[包内隐私政策](IMNative/Legal/privacy.html)。
+
+| Apple 数据类别 | 仓库证据与待确认项 |
+| --- | --- |
+| 电话号码、用户 ID | [业务账号模型](../IM-APP-server/internal/models/models.go)含手机号及用户 ID。用于注册、鉴权及消息功能，关联账号。 |
+| 设备 ID | [登录会话](../IM-APP-server/internal/handler/auth.go)存入设备标识、账号 ID、IP、User-Agent 和平台。设备标识用于登录会话管理，关联账号。另核对 IP 及运行日志实际留存和用途后确认适用类别。 |
+| 电子邮件或短信 | 站内私信和群消息含正文和参与者标识，用于投递、历史和同步。本轮跨设备实测可重新取回聊天文字。 |
+| 照片或视频、音频数据 | [文件记录](../IM-APP-server/internal/repository/file.go)包含上传者与对象存储信息，[收藏记录](../IM-APP-server/internal/repository/favorite.go)可带发送者、会话和媒体信息。复核现有「不关联用户」标记，按头像、聊天媒体、举报或反馈附件的实际关联和留存填写。 |
+| 其他用户内容、客户支持 | 个人简介、通用文件、举报说明等按用途核对其他用户内容。[反馈记录](../IM-APP-server/internal/repository/feedback.go)可关联用户、联系方式、正文和附件。核对客户支持是否符合 Apple 的可选披露条件。 |
+| 姓名及追踪 | [业务账号模型](../IM-APP-server/internal/models/models.go)提供昵称字段。核对是否另行要求真实姓名。当前源码和固定依赖清单未找到广告追踪 SDK 或 ATT 调用；商店现有追踪声明须结合实际跨 App／网站广告、广告衡量及数据代理用途核实。 |
+
+### 正式归档
+
+App Store Connect 的 1.0.166 构建列表在 12 月 8 日显示最高为 283，进入分发详情时后台要求重新登录。正式归档前确认版本和可用构建号。前后端冻结并完成设备回归后，使用[正式归档脚本](scripts/archive_appstore.sh)打包。本机正式归档配置有匹配的分发证书和 App Store 描述文件。描述文件允许生产 APNs，导出后检查 IPA 实际签入的权限，确认无 `aps-environment` 和调试权限，并核对图标、发布配置、二进制和隐私清单，再用 Xcode Organizer 验证。当前尚未归档、上传或重新送审，后台标签和线上站点尚未更新。
 
 ## 原审核消息回复草稿
 
