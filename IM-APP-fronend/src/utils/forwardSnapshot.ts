@@ -1,5 +1,6 @@
 import type { MessageItem } from 'openim-uniapp-polyfill'
 import type { ForwardMessageSnapshot } from '@/types/forward'
+import { isPermanentChatCDNHost } from '@/utils/storage-hosts'
 
 // 仅需协议固定值；避免纯函数测试加载会初始化 uni/OpenIM 的运行时 SDK。
 const MESSAGE_TYPE = {
@@ -56,7 +57,7 @@ function contentFromMessage(item: MessageItem, contentType: number, depth: numbe
     case MESSAGE_TYPE.Voice: {
       const elem = asObject(raw.soundElem ?? raw.SoundElem) ?? asObject(stored()) ?? {}
       return {
-        uuid: stringOf(elem, ['uuid', 'UUID']),
+        uuid: stringOf(elem, ['uuid', 'UUID', 'uuID']),
         soundPath: '',
         sourceUrl: preferHttpUrl(
           stringOf(elem, ['sourceUrl', 'SourceUrl', 'SourceURL']),
@@ -69,7 +70,7 @@ function contentFromMessage(item: MessageItem, contentType: number, depth: numbe
     case MESSAGE_TYPE.File: {
       const elem = asObject(raw.fileElem ?? raw.FileElem) ?? asObject(stored()) ?? {}
       return {
-        uuid: stringOf(elem, ['uuid', 'UUID']),
+        uuid: stringOf(elem, ['uuid', 'UUID', 'uuID']),
         filePath: '',
         sourceUrl: preferHttpUrl(
           stringOf(elem, ['sourceUrl', 'SourceUrl', 'SourceURL']),
@@ -375,7 +376,7 @@ function normalizePictureElem(elem: unknown): unknown {
     const p = asObject(value)
     if (!p) return undefined
     return {
-      uuid: stringOf(p, ['uuid', 'UUID']),
+      uuid: stringOf(p, ['uuid', 'UUID', 'uuID']),
       type: stringOf(p, ['type', 'Type']),
       url: stringOf(p, ['url', 'Url', 'URL']),
       size: numberOf(p, ['size', 'Size']),
@@ -426,6 +427,52 @@ export function withForwardImageOriginal(
       bigPicture: withUrl(bigBase, original),
       snapshotPicture: withUrl(displayBase, String(displayUrl || original).trim() || original),
     },
+  }
+}
+
+export interface ForwardPicturePayload {
+  url: string
+  uuid: string
+  type: string
+  size: number
+  width: number
+  height: number
+}
+
+/** Extract stable uploaded-file identity and dimensions from either SDK casing. */
+export function forwardPicturePayload(content: unknown): ForwardPicturePayload | null {
+  const elem = asObject(normalizePictureElem(content))
+  if (!elem) return null
+  const picture =
+    asObject(elem.sourcePicture) ??
+    asObject(elem.bigPicture) ??
+    asObject(elem.snapshotPicture)
+  if (!picture) return null
+  const url = stringOf(picture, ['url', 'Url', 'URL'])
+  if (!/^https?:\/\//i.test(url)) return null
+  return {
+    url,
+    uuid: stringOf(picture, ['uuid', 'UUID', 'uuID']),
+    type: stringOf(picture, ['type', 'Type']) || DEFAULT_PICTURE_TYPE,
+    size: numberOf(picture, ['size', 'Size']),
+    width: numberOf(picture, ['width', 'Width']),
+    height: numberOf(picture, ['height', 'Height']),
+  }
+}
+
+/**
+ * 永久 CDN 原图可以直接转发，不必先经过 /forward-media/preserve 再复制一份。
+ * 带查询参数的地址可能是签名 URL，必须继续走归档流程，避免转发后过期。
+ */
+export function canReuseStableForwardPicture(content: unknown): boolean {
+  const picture = forwardPicturePayload(content)
+  if (!picture) return false
+  try {
+    const url = new URL(picture.url)
+    if (url.protocol !== 'https:' || url.search || url.hash) return false
+    return isPermanentChatCDNHost(url.hostname)
+  } catch {
+    return false
   }
 }
 

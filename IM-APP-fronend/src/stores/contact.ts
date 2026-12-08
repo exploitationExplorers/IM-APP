@@ -39,6 +39,8 @@ export const useContactStore = defineStore('contact', () => {
   const contactsLoading = ref(false)
   const contactKeyword = ref('')
   const contactSort = ref<ContactListSort>('recent')
+  /** True only after the full paged friend index has loaded successfully. */
+  const friendIndexReady = ref(false)
   const groups = ref<GroupPreview[]>([])
   const pendingFriendRequests = ref<FriendRequest[]>([])
   const recentFriendRequests = ref<FriendRequest[]>([])
@@ -136,6 +138,7 @@ export const useContactStore = defineStore('contact', () => {
       const collected: Record<string, string> = {}
       const friendKeys: Record<string, true> = {}
       let cursor = ''
+      let complete = false
       for (let pageNo = 0; pageNo < REMARK_INDEX_MAX_PAGES; pageNo += 1) {
         const page = await fetchContacts({
           keyword: '',
@@ -150,11 +153,15 @@ export const useContactStore = defineStore('contact', () => {
           const remark = item.remark?.trim() || ''
           if (remark) collected[key] = remark
         }
-        if (!page.hasMore || !page.nextCursor) break
+        if (!page.hasMore || !page.nextCursor) {
+          complete = true
+          break
+        }
         cursor = page.nextCursor
       }
       remarkByUserId.value = collected
       friendKeySet.value = friendKeys
+      friendIndexReady.value = complete
     })()
       .catch((e) => {
         if (import.meta.env.DEV) console.warn('[contact] 备注索引加载失败', e)
@@ -392,6 +399,7 @@ export const useContactStore = defineStore('contact', () => {
     contactTotal.value = 0
     contactCursor.value = ''
     contactHasMore.value = false
+    friendIndexReady.value = false
     remarkByUserId.value = {}
     friendKeySet.value = {}
     groups.value = []
@@ -408,6 +416,7 @@ export const useContactStore = defineStore('contact', () => {
     contactsLoading,
     contactKeyword,
     contactSort,
+    friendIndexReady,
     remarkByUserId,
     groups,
     pendingFriendRequests,

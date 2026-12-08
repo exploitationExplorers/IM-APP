@@ -204,10 +204,10 @@ SDK 原始消息与解密后的展示数据分离。禁止把解密结果回写�
 {
   "businessKey": "e2ee_message",
   "version": 1,
-  "suiteId": "selected-profile-v1",
-  "logicalMessageId": "client-generated-id",
-  "senderDeviceId": "device-a",
-  "conversationBinding": "stable-logical-conversation-id",
+  "conversationId": "stable-logical-conversation-id",
+  "messageId": "client-generated-id",
+  "transcriptHash": "sha256-of-the-agreed-MLS-transcript",
+  "policyRevision": 1,
   "protocolMessage": "base64-encoded-MLS-PrivateMessage"
 }
 ```
@@ -324,20 +324,48 @@ UI 边界：`ConversationSecurityStatus` 仅接收安全状态并触发查看详
 
 实际迁移编号按开发时仓库最新版本分配。密码学秘密不进入数据库、Redis、Kafka 任务、审计表或监控日志；队列里仅存可公开的路由信息和密文。
 
-### 10.3 API 草案
+### 10.3 设备目录封闭试点
+
+- `E2EE_PILOT_ENABLED` 是默认关闭的后端总开关，开启后仍限于 `E2EE_PILOT_DEVICE_KEYS` 中的账号。名单格式是试点账户 UUID 与首台设备签名公钥的 SHA-256 指纹。运维通过独立渠道核对指纹后配置。首台设备需同时拥有该账号的有效业务凭证和对应私钥。三个阶段开关可在隔离测试中进一步限制范围，总开关关闭时均不生效。
+- 后续设备提交持有证明后处于待审批状态。批准和撤销必须由该账户当前已授权设备签名。审批设备须先扫码或通过独立渠道核对目标设备 UUID 和公钥指纹，并明确显示批准或撤销动作。撤销全部设备后目录锁定，后续身份恢复与重置需要单独设计。
+- `GET /api/v1/e2ee/devices` 仅返回当前账号的目录版本和待审批、已授权设备。`POST /api/v1/e2ee/devices/challenges` 生成五分钟有效的一次性挑战，`POST /api/v1/e2ee/devices/register`、`authorize`、`revoke` 分别提交 `challengeToken` 和签名。服务端认证挑战并绑定登录会话，无需为每次申请写入数据库。账号目录更新后，旧目录版本签发的挑战全部失效。挑战绑定业务登录会话与凭证版本。会话注销后不能提交，切换会话或凭证版本变化后需要重新生成挑战。
+- 此设备授权签名使用 ECDSA P-256。公钥为 65 字节的未压缩 SEC1 格式。客户端先解码 `signingPayload` 并核对 `domain`、`userId`、`action`、`deviceId`、`actorDeviceId`、`publicKey`、`newStatus`、`revision`、`challengeId` 和 `expiresAt`，再对原始字节做 ECDSA SHA-256 签名。域标识为 `im-app:e2ee:device-intent:v1`。签名为 64 字节的 `r` 拼接 `s`，使用标准 Base64 编码。设备授权密钥与 MLS 密钥分开，后续通过设备签名将设备身份绑定到 MLS KeyPackage。
+- `076_e2ee_devices.sql` 只新增设备和签名事件两张表。生产候选实例在 `MIGRATIONS_MODE=verify` 下启用配置时才要求新表。设备目录试点可以关掉开关或将流量切回原实例，保留增量表便于恢复验证。签名事件目前供服务端留档，跨账户查阅和客户端验证目录变更链仍需实现。
+
+### 10.4 MLS 密钥包封闭试点
+
+MLS 密钥包受总开关控制，且启用时需要设备目录。双方都在试点名单内、互为好友且未拉黑，并提前独立核对对方的设备 UUID 和公钥指纹。每次只领取一台设备的一份包。自动发现、多设备建群和可验证的目录变更链仍待实现。
+
+- `POST /api/v1/e2ee/key-packages/upload` 上传 `deviceId`、`keyPackage`、`expiresAt`、`signature`。`keyPackage` 为 Base64 编码的完整 MLS KeyPackage 消息，最多 8192 字节。`expiresAt` 为 Unix 秒，最长七天，且必须在 MLS 包内部有效期内。签名载荷如下。
+
+```text
+["im-app:e2ee:mls-package-upload:v1", "userId", "deviceId", "packageSha256Hex", "expiresAt"]
+```
+
+- `POST /api/v1/e2ee/key-packages/claim` 提交 `deviceId`、`peerUserId`、`peerDeviceId`、`peerKeyFingerprint`、`requestId`、`proofExpiresAt`、`signature`。`proofExpiresAt` 为 Unix 秒，最长五分钟。`sessionId` 取业务 access token 的 `jti`，由服务端从经过验证的凭证读取。签名载荷如下。
+
+```text
+["im-app:e2ee:mls-package-claim:v1", "userId", "sessionId", "deviceId", "peerUserId", "peerDeviceId", "peerKeyFingerprint", "requestId", "proofExpiresAt"]
+```
+
+载荷使用无空白的 UTF-8 JSON 字符串数组，UUID 用小写标准形式，哈希用小写十六进制，时间用十进制字符串。两种请求均使用当前已授权设备的 P-256 密钥进行 ECDSA SHA-256 签名。签名为 64 字节的 `r` 拼接 `s`，使用标准 Base64 编码。
+
+发起端收到包后，以独立核对过的指纹校验返回的设备公钥，以该公钥验上传签名，并用 MLS 库校验包格式、套件、内部签名和有效期。试点的 MLS 基础凭证必须等于 `userId/deviceId`。校验失败时停止建会话。接收端处理 Welcome 时也要验证发起设备与会话成员授权。Go 后端保存签名绑定的公共包字节，MLS 结构和凭证由端侧协议库验证。
+
+重复领取必须复用已持久化的 `requestId`。在设备未撤销、关系仍有效且包未过期时返回原包；过期后不能把相同请求号用于其他包。每台设备最多八份可用库存，24 小时最多上传 32 份。每个账户十分钟最多领取 16 份，其中同一目标设备最多两份。账号删除会级联清理自己的包，并从其他账号的已领记录移除其身份。试点保留已消费或过期包的指纹，防止重新上传后被再领；扩大范围前需要确定密钥包和领取记录的保留周期。
+
+### 10.5 后续 API 草案
 
 遵守当前后端约定：查询使用静态路径 `GET`，参数放 query；写操作使用静态路径 `POST`，全部业务参数放 JSON body。鉴权凭证放请求头。以下均为拟新增接口。
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| `GET /api/v1/e2ee/devices?userId=...` | 查询有权通信的对象的授权设备、公钥及目录版本 |
-| `POST /api/v1/e2ee/devices/register` | 登记设备公钥、能力及持有证明，后端按授权流程设置状态 |
-| `POST /api/v1/e2ee/devices/authorize` | 已有可信设备批准新设备，校验挑战、签名及有效期 |
-| `POST /api/v1/e2ee/devices/revoke` | 撤销设备并触发目录失效及群状态更新 |
-| `POST /api/v1/e2ee/key-packages/upload` | 上传 MLS KeyPackage，校验签名、配额和有效期 |
-| `POST /api/v1/e2ee/key-packages/claim` | 原子领取 MLS KeyPackage，重复请求返回同一次领取结果 |
-| `GET /api/v1/e2ee/conversations/policy?conversationId=...` | 查询当前会话策略和版本 |
-| `POST /api/v1/e2ee/conversations/enable` | 校验参与设备能力后发起启用流程，客户端验证协商结果 |
+| `GET /api/v1/e2ee/pilot` | 已实现：只返回当前账号是否加入名单、是否已配对设备指纹，以及会话试点接口是否可用 |
+| `GET /api/v1/e2ee/peer-devices?userId=...` | 已实现：查询试点好友的已授权设备、公钥、指纹和目录版本；要求双向好友且未拉黑 |
+| `POST /api/v1/e2ee/conversations/proposals` | 已实现（关闭试点）：以 transcript SHA-256 和当前目录版本创建五分钟提案，返回双方共同签名的原始 payload |
+| `GET /api/v1/e2ee/conversations/proposals/detail?proposalId=...` | 已实现（关闭试点）：读取提案、过期时间、签名状态和待核对 payload |
+| `POST /api/v1/e2ee/conversations/proposals/sign` | 已实现（关闭试点）：当前授权设备签名，提案 ID 在 JSON 请求体；双方签名完成后才创建 active 策略 |
+| `GET /api/v1/e2ee/conversations/policy?conversationId=...` | 后续客户端查询接口；当前发送前策略由 OpenIM webhook 在服务端校验 |
 | `POST /api/v1/e2ee/groups/events` | 按所选群协议提交成员／设备变更事件及版本 |
 | `GET /api/v1/e2ee/groups/events?groupId=...&afterVersion=...` | 拉取该设备获准取得的群协议更新 |
 | `POST /api/v1/e2ee/backups/save`（可选） | 保存客户端已加密的备份及元信息 |
@@ -346,6 +374,8 @@ UI 边界：`ConversationSecurityStatus` 仅接收安全状态并触发查看详
 KeyPackage 领取需要会话授权、限流、幂等与防耗尽机制；设备授权不能仅靠一个长期登录 token；群协议事件需校验操作者权限、版本冲突及可投递对象。首次设备登记、设备全丢后的身份重置应作为明确流程，不能伪装成旧身份续用。
 
 附件复用经过适配的上传凭证与完成接口；业务控制请求仍用 JSON，二进制密文通过预签名 URL 直传对象存储。API、OpenAPI、Postman 与测试同步更新。
+
+当前后端试点新增 `078_e2ee_conversation_policies.sql`：双方签名只写入公钥签名、设备目录版本和 transcript 哈希，不保存 MLS 会话秘密。会话试点受默认关闭的 `E2EE_PILOT_ENABLED` 启动配置和管理后台的明确名单控制。已激活会话只有在双方仍符合名单条件时才可发送；OpenIM 单聊发送前回调要求匹配策略的 `contentType=110`、`e2ee_message` 信封。任一方退出名单、试点暂停、策略查询失败或目录版本变化时暂停发送。Web 已提供设备登记入口；客户端还需接入 Welcome 投递、协议状态持久化、密文收发和历史恢复。
 
 ## 11. 兼容、历史及灰度发布
 
@@ -470,7 +500,9 @@ P0 冻结支持的最大群成员数、每账户设备数、最大文件、最�
 | P4 | 各端、管理后台、QA | 本地搜索、转发任务、收藏、举报、历史迁移。私密会话改用行为风控，官方公告走独立消息类型 | P2／P3 对应消息类型；内容治理评审 |
 | P5 | 安全、运维、QA | 独立协议集成审查、真实发布包互通、灰度扩容和回滚演练；加密相关的 App Store Connect 出口合规申报交给发行负责人核对 | 对应功能验收通过；更新签名安装、H5 发布和最低版本计划 |
 
-原生在 `codex/native-bootstrap` 实现，uni-app 在 `feat/chat-image-speed` 实现。两个分支采用同版协议契约和测试向量。业务后端先以兼容方式发布，随后发客户端，最后按账号或会话开关开启。H5 构建与 uni-app App 不能互相替代验收；App 的桥接变更使用新版安装包，已有桥能力的界面和 JS 才能按 WGT 流程评估更新。
+2026-12-06 的预研已验证 OpenMLS 与 TypeScript 在 iPhone 17 模拟器和 Chrome 的双向文字互通，Android ARM64 的 Rust 目标检查已通过。跨端测试用的信封仍为原型。实际 App、Safari、Android JNI、可信设备目录、持久化及隔离 OpenIM 留待各自的验收。复验命令见 [MLS 单聊原型](../verification/e2ee/README.md#openmls-与-typescript-互通)。
+
+`codex/e2ee` 同步 `codex/native-bootstrap` 的原生代码，并从 `feat/chat-image-speed` 同步 `IM-APP-fronend`。H5 和两个原生客户端在同一加密分支接入，以便使用同版协议契约和测试向量。业务后端先以兼容方式发布，随后发客户端，最后按账号或会话开关开启。H5 构建与 uni-app App 不能互相替代验收；App 的桥接变更使用新版安装包，已有桥能力的界面和 JS 才能按 WGT 流程评估更新。
 
 ### 17.3 消息安全与可靠性验收
 
@@ -482,6 +514,8 @@ P0 冻结支持的最大群成员数、每账户设备数、最大文件、最�
 6. 建立发布记录，逐条附客户端版本、测试环境、事件编号、关键结果和复验前提。客户端收发成功、服务端留存密文、撤销设备无法读取后续内容三项全部通过，才开放对应范围。
 
 ### 17.4 灰度和故障处理
+
+首批开发和实测入口见 [MLS 单聊原型](../verification/e2ee/README.md) 以及 [生产发布与恢复](../deploy/PRODUCTION.md#端到端加密后端的发布与恢复)。
 
 - **放量顺序：**隔离测试环境 → 内部账号 → 指定客户 → 按实际版本与稳定性扩大。每一阶段核对解密失败率、密钥目录过期、设备身份变更、MLS 更新滞后、积压和转发完成率。
 - **暂停触发条件：**发现明文旁路、未经授权的设备可读、会话降级、协议状态回滚、错误投递或历史不可恢复时，立即暂停新启用和受影响的加密发送。保留客户端密钥、密文和读取入口，修复后按原会话恢复。加密会话保持原策略，服务端回滚只涉及可逆流量和兼容代码。

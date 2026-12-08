@@ -30,8 +30,14 @@ func (r *UserRepo) ActiveCredential(ctx context.Context, userID, version string)
 }
 
 func (r *UserRepo) active(ctx context.Context, userID string, version *string) (bool, error) {
+	return activeUser(ctx, r.DB, userID, version)
+}
+
+func activeUser(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, userID string, version *string) (bool, error) {
 	var active bool
-	err := r.DB.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM users u
 			WHERE u.id=$1::uuid AND u.status='active' AND u.canceled_at IS NULL

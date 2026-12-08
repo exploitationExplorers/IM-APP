@@ -7,7 +7,7 @@ import { APP_CONFIG } from '@/config'
 import type { GroupPreview } from '@/types'
 
 const contactStore = useContactStore()
-const tab = ref<'all' | 'created' | 'joined'>('all')
+const tab = ref<'created' | 'joined'>('created')
 const pageGroups = ref<GroupPreview[]>([])
 const loading = ref(false)
 
@@ -16,7 +16,7 @@ const visibleGroups = computed(() => pageGroups.value.filter((g) => g.status !==
 async function loadGroups() {
   loading.value = true
   try {
-    const role = tab.value === 'created' ? 'owner' : tab.value === 'joined' ? 'member' : undefined
+    const role = tab.value === 'created' ? 'owner' : 'member'
     pageGroups.value = await fetchGroups(role)
   } catch (e) {
     pageGroups.value = []
@@ -63,13 +63,6 @@ function goCreate() {
 <template>
   <view class="page">
     <view class="tabs">
-      <view
-        class="tab"
-        :class="{ active: tab === 'all' }"
-        @click="tab = 'all'"
-      >
-        全部
-      </view>
       <view
         class="tab"
         :class="{ active: tab === 'created' }"

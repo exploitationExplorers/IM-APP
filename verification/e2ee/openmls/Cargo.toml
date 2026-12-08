@@ -1,0 +1,11 @@
+[package]
+name = "im-e2ee-openmls-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+im-e2ee-core = { path = "../../../IM-APP-e2ee" }
+serde_json = "1.0"

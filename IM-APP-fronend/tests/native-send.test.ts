@@ -33,6 +33,7 @@ vi.mock('@/stores/contact', () => ({ useContactStore: vi.fn() }))
 
 import { IMMethods, MessageStatus, MessageType, SessionType } from 'openim-uniapp-polyfill'
 import {
+  sendImageMessage,
   sendImageUrlMessage,
   sendTextMessage,
   sendVoiceMessage,
@@ -46,6 +47,7 @@ import {
   isLocalDatabaseWriteError,
 } from '@/utils/openim'
 import { groupRetention } from '@/utils/groupRetention'
+import { createDirectForward } from '@/utils/directForward'
 
 const group = {
   conversationId: 'sg_group-test',
@@ -80,6 +82,68 @@ beforeEach(() => {
       sendMessage: mocks.sendMessage,
       sendMessageNotOss: mocks.sendMessageNotOss,
     }),
+  })
+})
+
+describe('local chat image addresses', () => {
+  it.each([false, true])('rejects direct send of a local address before calling the SDK (native=%s)', async (app) => {
+    mocks.app = app
+    for (const url of ['blob:https://chat.example/local', 'file:///private/photo.jpg']) {
+      await expect(sendImageUrlMessage(peer, url)).rejects.toThrow('请重新选择原图发送')
+    }
+    expect(mocks.asyncApi).not.toHaveBeenCalled()
+    expect(mocks.sendMessageNotOss).not.toHaveBeenCalled()
+  })
+
+  it('asks the sender to pick the original again when the H5 object URL is gone', async () => {
+    mocks.app = false
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const url = 'blob:https://chat.example/expired'
+      await expect(sendImageMessage(peer, url)).rejects.toThrow('请重新选择原图发送')
+      expect(fetchMock).toHaveBeenCalledWith(url)
+      expect(mocks.asyncApi).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('uploads a readable H5 object URL before sending the image message', async () => {
+    mocks.app = false
+    const url = 'blob:https://chat.example/readable'
+    const uploaded = 'https://media.example/photo.jpg'
+    const bytes = new Blob([new Uint8Array([255, 216, 255, 217])], { type: 'image/jpeg' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(bytes)))
+    vi.stubGlobal('uni', {
+      getImageInfo: ({ success }: { success: (size: { width: number; height: number }) => void }) =>
+        success({ width: 100, height: 200 }),
+    })
+    mocks.asyncApi.mockImplementation(async (method, _operation, payload) => {
+      if (method === IMMethods.UploadFile) return { url: uploaded }
+      if (method === IMMethods.CreateImageMessageByURL) {
+        return { clientMsgID: 'retry-image', contentType: 102, pictureElem: payload }
+      }
+      if (method === IMMethods.SendMessageNotOss) {
+        return { ...payload.message, status: MessageStatus.Succeed }
+      }
+      throw new Error('Unexpected method ' + method)
+    })
+    try {
+      await expect(sendImageMessage(peer, url)).resolves.toMatchObject({ status: MessageStatus.Succeed })
+      expect(mocks.asyncApi.mock.calls.map(([method]) => method)).toEqual([
+        IMMethods.UploadFile, IMMethods.CreateImageMessageByURL, IMMethods.SendMessageNotOss,
+      ])
+      const [, , { message }] = mocks.asyncApi.mock.calls[2]
+      expect(message.pictureElem).toMatchObject({
+        sourcePath: uploaded,
+        sourcePicture: { url: uploaded },
+        bigPicture: { url: uploaded },
+        snapshotPicture: { url: uploaded },
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 
@@ -251,6 +315,72 @@ describe.each([true, false])('protected media sends (native=%s)', (app) => {
   })
 })
 afterEach(() => vi.unstubAllGlobals())
+
+describe('H5 image forwarding receipts', () => {
+  it('confirms all 40 deliveries after a lost receipt and a brief disconnect', async () => {
+    vi.useFakeTimers()
+    mocks.app = false
+    const targets = [group, peer]
+    const attempts = new Map<string, number>()
+    const accepted = new Map<string, MessageItem>()
+    const delivered: string[] = []
+    const urls = Array.from({ length: 20 }, (_, index) => `https://images.example/${index + 1}.png`)
+
+    mocks.asyncApi.mockImplementation(async (method: IMMethods, _operation: string, params) => {
+      if (method === IMMethods.CreateImageMessageByURL) {
+        return { clientMsgID: 'created', contentType: 102, status: MessageStatus.Sending, pictureElem: params }
+      }
+      if (method === IMMethods.FindMessageList) {
+        const id = params[0].clientMsgIDList[0]
+        const message = accepted.get(id)
+        return {
+          findResultItems: [{
+            messageList: message && attempts.get(id) === 1
+              ? [{ ...message, status: MessageStatus.Sending, serverMsgID: '', seq: 0 }]
+              : message ? [message] : [],
+          }],
+        }
+      }
+      if (method !== IMMethods.SendMessageNotOss) throw new Error(`Unexpected method ${method}`)
+      const message: MessageItem = params.message
+      const id = message.clientMsgID
+      const count = (attempts.get(id) ?? 0) + 1
+      attempts.set(id, count)
+      const url = message.pictureElem.sourcePicture.url
+      if (params.recvID && url === urls[10] && count === 1) throw { errCode: 10000 }
+      if (!accepted.has(id)) {
+        accepted.set(id, { ...message, status: MessageStatus.Succeed, serverMsgID: `server-${id}` })
+        delivered.push(`${params.groupID || params.recvID}:${url}`)
+      }
+      if (params.groupID && url === urls[1]) throw { errCode: 10204 }
+      return accepted.get(id)
+    })
+
+    try {
+      const send = createDirectForward(
+        targets.map((target) => ({ resolveConversation: async () => target.conversationId })),
+        urls,
+        async (conversationId, url, clientMsgID) => {
+          const target = targets.find((item) => item.conversationId === conversationId)!
+          await sendImageUrlMessage(target, url, clientMsgID)
+        },
+      )
+      const result = send()
+      await vi.runAllTimersAsync()
+      expect(await result).toMatchObject({ sentCount: 40, failedCount: 0 })
+      expect([...attempts.values()].filter((count) => count === 2)).toHaveLength(2)
+      expect(accepted.size).toBe(40)
+      for (const byTarget of ['group-test', 'peer']) {
+        expect(delivered.filter((item) => item.startsWith(`${byTarget}:`))).toEqual(
+          urls.map((url) => `${byTarget}:${url}`),
+        )
+      }
+      expect(mocks.reportSendFailure).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 // 只针对 App 原生桥：H5 走 client-sdk，创建结果由 SDK 自己保证
 describe('quote creation on the App native bridge', () => {

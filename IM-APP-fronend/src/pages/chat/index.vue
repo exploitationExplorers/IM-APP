@@ -20,9 +20,12 @@ import { useDesktopListResize } from '@/composables/useDesktopListResize'
 import type { Conversation } from '@/types'
 import { getStatusBarHeight } from '@/utils/status-bar'
 import { isDissolvedGroupConversationPreview, isGroupUnavailableError, notifyGroupUnavailable } from '@/utils/im-notification'
-import { imSyncPending, imSyncProgress, isIMSyncPendingError, setConversationRecvOpt } from '@/utils/openim'
+import { setConversationRecvOpt } from '@/utils/openim'
 import { resolveIMGroupByIM } from '@/api/im'
 import {
+  ensureLocalConversationHistory,
+  imSyncProgress,
+  imSyncing,
   messageSearchPreview,
   searchConversationMessagesPage,
   searchLocalMessages,
@@ -82,18 +85,10 @@ watch(
 )
 
 const filterLabel = computed(() => (filterKey.value === 'unread' ? '未读' : '全部'))
-const conversationLoadStatus = computed(() => {
-  if (chatStore.conversations.length) return ''
-  if (imSyncPending.value) {
-    const progress = imSyncProgress.value === null ? '' : `（${imSyncProgress.value}%）`
-    return `正在同步聊天记录${progress}，请保持 App 在前台，完成后会自动显示`
-  }
-  if (chatStore.loading) return '正在加载聊天记录…'
-  if (chatStore.conversationLoadError) return '聊天记录暂时无法加载，请下拉重试'
-  return ''
-})
 
 const activeSwipeId = ref<string | null>(null)
+/** 从通讯录点进的会话：未读筛选里暂时没有它时，不要被自动选中顶成另一个群 */
+const openedFromOutside = ref(false)
 const convMenu = ref<{ item: Conversation; x: number; y: number } | null>(null)
 let convMenuOpenedAt = 0
 
@@ -346,6 +341,8 @@ function rebuildDigQueue(keywordText: string, map: Map<string, MessageHitBucket>
       seenIds: existing.map((m) => m.clientMsgId).filter(Boolean),
       pending: [],
     })
+    // 兜底的长尾会话不抢先预热，避免一次搜索把所有会话的历史都并发拉一遍；真正挖到它时再预热
+    if (prioritized.has(id)) void ensureLocalConversationHistory(id)
   }
 }
 
@@ -437,9 +434,11 @@ async function loadMoreMessageSearch() {
     }
 
     if (gained < 15) {
-        const id = digQueue.find((cid) => !digDone.has(cid) && digCursors.has(cid))
-        if (id) {
-          const cursor = digCursors.get(id)!
+      const id = digQueue.find((cid) => !digDone.has(cid) && digCursors.has(cid))
+      if (id) {
+        // 长尾会话到这一步才真正要挖，预热是幂等的（已预热过直接命中缓存）
+        void ensureLocalConversationHistory(id)
+        const cursor = digCursors.get(id)!
         // 同步已展示命中，避免历史补扫重复入列
         const seenIds = new Set(cursor.seenIds)
         for (const row of map.get(id)?.messages || []) {
@@ -500,7 +499,9 @@ watch(keyword, (value) => {
   }
   // 输入法组字中会频繁触发，短防抖后再打本地库
   messageSearchTimer = setTimeout(() => {
-    void runMessageSearch(k)
+    void runMessageSearch(k).then(() => {
+      if (!searchRows.value.length) void autoDigUntilHit(messageSearchSeq)
+    })
   }, 280)
 })
 
@@ -518,6 +519,25 @@ const filtered = computed(() => {
         c.lastMessage.toLowerCase().includes(k) ||
         messageHitMeta.value.has(c.id),
     )
+})
+
+/**
+ * 空列表 + 服务端同步未完成 ≠ 没有会话。
+ * 大账号首次同步时会话还没写进本地库，这里改成显示同步进度，避免「无聊天消息」误导。
+ */
+const showSyncPending = computed(
+  () => !filtered.value.length && filterKey.value === 'all' && imSyncing.value,
+)
+/** 进度条宽度：0% 时也留一点，避免看起来像没反应 */
+const syncBannerPercent = computed(() => Math.min(100, Math.max(3, imSyncProgress.value)))
+const syncBannerText = computed(() => {
+  const p = imSyncProgress.value
+  if (p >= 100) return '消息同步完成'
+  return p > 0 ? `正在同步消息 ${p}%` : '正在同步消息…'
+})
+const syncEmptyTitle = computed(() => {
+  const p = imSyncProgress.value
+  return p > 0 && p < 100 ? `正在同步聊天记录 ${p}%，请稍候…` : '正在同步聊天记录，请稍候…'
 })
 
 /** 搜索时按「每条命中消息一行」展开，同一会话里的历史都列出来 */
@@ -547,12 +567,24 @@ const searchRows = computed(() => {
   return rows
 })
 
+/**
+ * 首屏零命中时自动续挖，而不是直接判「无匹配聊天」。
+ * 列表是空的，没有行可以触发上滑/点击加载更多，必须自己跑完整个 digQueue 才罢休。
+ * 换关键词 / 已出结果 / 彻底挖完都会让条件不成立，循环自然收尾。
+ */
+async function autoDigUntilHit(seq: number) {
+  while (seq === messageSearchSeq && !searchRows.value.length && messageSearchHasMore.value) {
+    await loadMoreMessageSearch()
+    if (seq !== messageSearchSeq) return
+    const wait = searchLoadCooldownUntil - Date.now()
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+  }
+}
 
 async function reloadConversations() {
   try {
     await chatStore.loadConversations()
   } catch (e) {
-    if (isIMSyncPendingError(e)) return
     const message = (e as Error)?.message || '会话加载失败'
     // 登录过期由 request 层 reLaunch 登录页，这里不再挡在聊天页只弹 toast
     if (message.includes('登录已过期') || message.includes('未登录')) return
@@ -587,6 +619,7 @@ function openSearchRow(row: { item: Conversation; clientMsgId: string }) {
 }
 
 async function openConversation(item: Conversation) {
+  openedFromOutside.value = false
   showAddMenu.value = false
   showFilter.value = false
   const hits = messageHitMeta.value.get(item.id)?.messages || []
@@ -771,6 +804,7 @@ async function consumePendingDesktopChat() {
   if (!isDesktop.value) return
   const pending = contactStore.takePendingDesktopChat()
   if (!pending) return
+  openedFromOutside.value = true
   try {
     if (!chatStore.conversations.length) {
       await chatStore.loadConversations()
@@ -794,6 +828,7 @@ async function consumePendingDesktopChat() {
         pinned: false,
       } as Conversation)
     if (isDissolvedGroupConversation(candidate)) {
+      openedFromOutside.value = false
       notifyGroupUnavailable(true)
       return
     }
@@ -802,6 +837,7 @@ async function consumePendingDesktopChat() {
     } catch (e) {
       const msg = (e as Error)?.message || ''
       if (isGroupUnavailableError(msg)) {
+        openedFromOutside.value = false
         notifyGroupUnavailable(true)
         return
       }
@@ -811,9 +847,11 @@ async function consumePendingDesktopChat() {
   } catch (e) {
     const msg = (e as Error)?.message || ''
     if (isGroupUnavailableError(msg)) {
+      openedFromOutside.value = false
       notifyGroupUnavailable(true)
       return
     }
+    openedFromOutside.value = false
     uni.showToast({ title: msg || '打开会话失败', icon: 'none' })
   }
 }
@@ -845,6 +883,51 @@ onMounted(startJoinRequestPolling)
 onHide(stopJoinRequestPolling)
 onUnload(stopJoinRequestPolling)
 
+/**
+ * 同步进行中且列表仍为空时，每 15 秒轻量重拉一次本地会话表。
+ * 会话是在离线消息同步之前就写进本地库的，靠这一步能提前把列表顶出来，
+ * 不必干等 OnSyncServerFinish（大账号要等好几分钟）。最多轮询 10 分钟。
+ */
+const SYNC_POLL_INTERVAL_MS = 15_000
+const SYNC_POLL_MAX_TICKS = 40
+let syncPollTimer: ReturnType<typeof setTimeout> | undefined
+let syncPollTicksLeft = 0
+
+function stopSyncPolling() {
+  if (syncPollTimer !== undefined) {
+    clearTimeout(syncPollTimer)
+    syncPollTimer = undefined
+  }
+  syncPollTicksLeft = 0
+}
+
+function tickSyncPolling() {
+  syncPollTimer = undefined
+  if (!imSyncing.value || chatStore.conversations.length || syncPollTicksLeft <= 0) {
+    syncPollTicksLeft = 0
+    return
+  }
+  syncPollTicksLeft -= 1
+  // 只读本地库：同步期间别再做黑名单/退群/备注这些网络对账，也别重登
+  void chatStore.loadConversations({ localOnly: true }).catch(() => undefined)
+  syncPollTimer = setTimeout(tickSyncPolling, SYNC_POLL_INTERVAL_MS)
+}
+
+function startSyncPollingIfNeeded() {
+  if (!imSyncing.value || chatStore.conversations.length) return
+  syncPollTicksLeft = SYNC_POLL_MAX_TICKS
+  if (syncPollTimer === undefined) syncPollTimer = setTimeout(tickSyncPolling, SYNC_POLL_INTERVAL_MS)
+}
+
+watch(imSyncing, (syncing) => {
+  if (syncing) startSyncPollingIfNeeded()
+  else stopSyncPolling()
+})
+
+onShow(startSyncPollingIfNeeded)
+onHide(stopSyncPolling)
+onUnload(stopSyncPolling)
+
 watch(
   () => contactStore.pendingDesktopChat?.token,
   (token) => {
@@ -856,6 +939,11 @@ watch(
 /** PC 宽屏：默认选中第一条可用会话，跳过已解散群聊 */
 watchEffect(() => {
   if (!isDesktop.value) return
+  if (openedFromOutside.value && selectedConv.value) {
+    const stillThere = chatStore.conversations.some((c) => c.id === selectedConv.value!.id)
+    if (stillThere) return
+    openedFromOutside.value = false
+  }
   const list = filtered.value
   if (!list.length) {
     selectedConv.value = null
@@ -971,6 +1059,21 @@ watchEffect(() => {
         v-model="keyword"
         placeholder="搜索聊天 / 关键词"
       />
+
+      <view
+        v-if="imSyncing"
+        class="sync-banner"
+      >
+        <view class="sync-banner-bar">
+          <view
+            class="sync-banner-fill"
+            :style="{ width: syncBannerPercent + '%' }"
+          />
+        </view>
+        <view class="sync-banner-text">
+          {{ syncBannerText }}
+        </view>
+      </view>
 
       <view class="filter-row">
         <view
@@ -1093,23 +1196,29 @@ watchEffect(() => {
           </ImSwipeActionItem>
         </uni-swipe-action>
         <view
-          v-if="keyword.trim() && !searchRows.length && messageSearchLoadingMore"
+          v-if="keyword.trim() && !searchRows.length && (messageSearchLoadingMore || messageSearchHasMore)"
           class="search-footer"
         >
           搜索中…
         </view>
         <view
-          v-else-if="keyword.trim() && !searchRows.length && messageSearchHasMore"
-          class="search-footer"
-          @click="onSearchFooterLoadMore"
-        >
-          点击查找更早的聊天记录
-        </view>
-        <view
           v-else-if="keyword.trim() ? !searchRows.length : !filtered.length"
           class="empty"
         >
-          {{ keyword.trim() ? '无匹配聊天' : conversationLoadStatus || '无聊天消息' }}
+          <template v-if="showSyncPending">
+            <view class="empty-sync-title">
+              {{ syncEmptyTitle }}
+            </view>
+            <view class="empty-sync-sub">
+              首次同步数据量大时需要几分钟，保持 App 在前台会自动完成
+            </view>
+            <view class="empty-sync-sub">
+              也可以下拉刷新，先看已经同步下来的会话
+            </view>
+          </template>
+          <template v-else>
+            {{ keyword.trim() ? '无匹配聊天' : '无聊天消息' }}
+          </template>
         </view>
       </scroll-view>
     </view>
@@ -1345,6 +1454,45 @@ watchEffect(() => {
   color: #212121;
   padding: 80rpx 40rpx;
   font-size: 32rpx;
+}
+
+.empty-sync-title {
+  font-size: 30rpx;
+  color: #3b4150;
+}
+
+.empty-sync-sub {
+  margin-top: 16rpx;
+  font-size: 24rpx;
+  line-height: 1.6;
+  color: #9aa0ad;
+}
+
+.sync-banner {
+  margin: 12rpx 24rpx 4rpx;
+  padding: 16rpx 20rpx;
+  background: #f2f6ff;
+  border-radius: 12rpx;
+}
+
+.sync-banner-bar {
+  height: 6rpx;
+  border-radius: 3rpx;
+  background: rgba(59, 124, 255, 0.16);
+  overflow: hidden;
+}
+
+.sync-banner-fill {
+  height: 100%;
+  border-radius: 3rpx;
+  background: #3b7cff;
+  transition: width 0.3s ease;
+}
+
+.sync-banner-text {
+  margin-top: 10rpx;
+  font-size: 22rpx;
+  color: #4a5670;
 }
 
 .search-footer {

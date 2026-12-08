@@ -63,7 +63,7 @@ final class NativeMineViewController: UIViewController {
                 guard let self = self else { return }; Task { await self.service.logout(); let root = self.navigationController?.viewControllers.first; self.navigationController?.popToRootViewController(animated: true); if let warning = self.service.business.logoutWarning { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { root?.showNativeNotice(warning) } } }
             }); present(alert, animated: true); return
         }
-        if sender.tag == 4 { navigationController?.pushViewController(NativeSecurityController(context: service.business), animated: true); return }
+        if sender.tag == 4 { navigationController?.pushViewController(NativeSecurityController(context: service.business, encryption: service.e2ee), animated: true); return }
         let kinds: [NativeSettingsController.Kind] = [.notifications, .chat, .privacy, .security, .general]
         navigationController?.pushViewController(NativeSettingsController(context: service.business, service: service, kind: kinds[sender.tag - 1]), animated: true)
     }

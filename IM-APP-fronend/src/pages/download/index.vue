@@ -265,7 +265,7 @@ onShow(() => {
     </view>
 
     <view class="footer">
-      <text>Copyright © 2026 66 Chat</text>
+      <text>Copyright © 2026 易可聊</text>
     </view>
   </view>
 </template>

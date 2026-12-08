@@ -4056,6 +4056,56 @@
         ]
       }
     },
+    "/api/admin/v1/e2ee/pilot": {
+      "get": {
+        "summary": "查看端到端加密试点",
+        "description": "需要 e2ee.pilot.read 权限；未保存时返回关闭及空名单。",
+        "responses": {
+          "200": { "description": "返回 enabled 和 accounts" },
+          "401": { "description": "未登录或会话过期" },
+          "403": { "description": "管理员不可用或没有权限" },
+          "500": { "description": "读取配置失败" }
+        }
+      },
+      "post": {
+        "summary": "保存端到端加密试点名单",
+        "description": "需要 e2ee.pilot.write 权限；启用时配置 2 至 20 个专用测试账号。设备指纹允许暂空。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["enabled", "accounts", "reason"],
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "reason": { "type": "string", "minLength": 1, "maxLength": 200 },
+                  "accounts": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": {
+                      "type": "object",
+                      "required": ["userId"],
+                      "properties": {
+                        "userId": { "type": "string", "format": "uuid" },
+                        "fingerprint": { "type": "string", "pattern": "^([a-fA-F0-9]{64})?$" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "返回已保存的 enabled 和 accounts" },
+          "400": { "description": "输入无效或账号不可用" },
+          "401": { "description": "未登录或会话过期" },
+          "403": { "description": "管理员不可用或没有权限" },
+          "500": { "description": "保存配置或审计失败" }
+        }
+      }
+    },
     "/api/admin/v1/features": {
       "get": {
         "description": "获取功能开关（MFA/举报）。接口路径：/api/admin/v1/features",

@@ -8,6 +8,9 @@ import { stashOldPassword, userHasPassword } from '@/utils/password-state'
 import { verifyPassword } from '@/api/user'
 import ImNavBar from '@/components/ImNavBar.vue'
 import ImSuccessToast from '@/components/ImSuccessToast.vue'
+// #ifdef H5
+import E2EEWebDevice from '@/components/E2EEWebDevice.vue'
+// #endif
 
 useAuthGuard()
 const userStore = useUserStore()
@@ -92,6 +95,9 @@ async function onNext() {
       </view>
 
       <view class="divider" />
+      <!-- #ifdef H5 -->
+      <E2EEWebDevice :user-id="userStore.profile?.id" />
+      <!-- #endif -->
 
       <view class="password-block">
         <text class="section-title">

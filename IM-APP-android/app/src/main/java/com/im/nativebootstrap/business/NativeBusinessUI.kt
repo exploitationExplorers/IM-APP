@@ -4,7 +4,11 @@ import com.im.nativebootstrap.AppTheme
 import com.im.nativebootstrap.C
 import com.im.nativebootstrap.NativeNotices
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import com.im.nativebootstrap.security.NativeE2EEDeviceSetup
+import kotlinx.coroutines.CancellationException
 import android.provider.Settings
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -325,7 +329,7 @@ internal fun <T> orderByRecentConversations(items:List<T>,chatOrder:List<String>
         BusinessStatus(state,controller)
         if(uploading)LinearProgressIndicator(Modifier.fillMaxWidth(),color=Blue)
         if(uploadNote.isNotBlank())Section(uploadNote)
-        if(r.page=="security")Security(state,controller,Modifier.weight(1f))
+        if(r.page=="security")Security(state,controller,model,Modifier.weight(1f))
         else if(r.page=="announcements")NativeAnnouncements(state,controller,model,Modifier.weight(1f))
         else if(r.page=="admin-add")AdminMemberPicker(state,controller,Modifier.weight(1f))
         else NativePullRefresh(state.loading,{controller.refresh()},Modifier.weight(1f)) {Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -570,7 +574,7 @@ internal fun <T> orderByRecentConversations(items:List<T>,chatOrder:List<String>
                 "blacklist" -> {SearchBox(state.keyword){controller.query(it)};state.items.forEach{p->PersonRow(p,p.text("publicId"),trailing={TextButton(onClick={confirm="将该用户移出黑名单？" to {controller.mutate("DELETE","/contacts/${encoded(p.identifier())}/block")}}){Text("移出",color=Blue)}}){controller.open("user",p.identifier())}};ListFooter(state,controller,"暂无黑名单用户")}
                 "privacy" -> {PrivacyToggleRow("加我为好友需验证",d.flag("requireFriendApproval",true),state.privacyEditable){controller.savePrivacy("requireFriendApproval",it)};PrivacyToggleRow("邀请我加入群聊需验证",d.flag("requireGroupApproval",true),state.privacyEditable){controller.savePrivacy("requireGroupApproval",it)};RowItem("黑名单"){controller.open("blacklist")}}
                 "favorites" -> Favorites(state,controller,model){text,action->confirm=text to action}
-                "security" -> Security(state,controller)
+                "security" -> Security(state,controller,model)
                 "reset-password" -> {
                     var password by remember(r){mutableStateOf("")};var again by remember(r){mutableStateOf("")}
                     Input("新密码",password,{password=it},true);Input("确认新密码",again,{again=it},true)
@@ -757,7 +761,7 @@ internal fun <T> orderByRecentConversations(items:List<T>,chatOrder:List<String>
     }};ListFooter(state,c,"暂无收藏")
 }
 
-@Composable private fun Security(state:BusinessState,c:BusinessController,modifier:Modifier=Modifier) {
+@Composable private fun Security(state:BusinessState,c:BusinessController,model:BootstrapViewModel,modifier:Modifier=Modifier) {
     val s=scale()
     var old by remember{mutableStateOf("")}
     var show by remember{mutableStateOf(false)}
@@ -770,10 +774,62 @@ internal fun <T> orderByRecentConversations(items:List<T>,chatOrder:List<String>
             Text("旧密码",Modifier.padding(top=(24*s).dp,bottom=(20*s).dp),fontSize=(28*s).sp,color=Body)
             Row(Modifier.fillMaxWidth().height((96*s).dp).clip(RoundedCornerShape((8*s).dp)).border(1.dp,C.line,RoundedCornerShape((8*s).dp)).padding(horizontal=(32*s).dp),verticalAlignment=Alignment.CenterVertically){BasicTextField(old,{old=it},Modifier.weight(1f),singleLine=true,textStyle=TextStyle(fontSize=(32*s).sp,color=Body),visualTransformation=if(show)VisualTransformation.None else PasswordVisualTransformation(),decorationBox={inner->if(old.isBlank())Text("请输入旧密码",fontSize=(32*s).sp,color=C.hint);inner()});Text(if(show)"◉" else "⊘",Modifier.size((72*s).dp).clickable{show=!show}.wrapContentSize(),fontSize=(36*s).sp,color=C.hint)}
         }
+        EncryptionDeviceSetup(model)
         Spacer(Modifier.weight(1f))
         val enabled=!state.loading&&(!state.detail.flag("hasPassword")||old.isNotBlank())
         Box(Modifier.fillMaxWidth().height((96*s).dp).clip(RoundedCornerShape((8*s).dp)).background(if(enabled)C.primary else C.field).clickable(enabled=enabled){if(state.detail.flag("hasPassword")){c.verifyOldPassword(old);old=""}else c.open("reset-password",context="init")},contentAlignment=Alignment.Center){Text("下一步",fontSize=(28*s).sp,fontWeight=FontWeight.SemiBold,color=if(enabled)Color.White else C.placeholder)}
     }
+}
+
+@Composable private fun EncryptionDeviceSetup(model: BootstrapViewModel) {
+    val context = LocalContext.current
+    val session by model.state.collectAsStateWithLifecycle()
+    val account = session.profile?.businessUserId ?: return
+    var setup by remember(account) { mutableStateOf<NativeE2EEDeviceSetup?>(null) }
+    var open by remember(account) { mutableStateOf(false) }
+    var registering by remember(account) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(account) {
+        setup = try {
+            model.encryptionDeviceSetup(register = false)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val device = setup ?: return
+    TextButton(onClick = { open = true }) { Text("加密设备") }
+    if (open) AlertDialog(
+        onDismissRequest = { if (!registering) open = false },
+        title = { Text("加密设备") },
+        text = { Text(device.state.label + "\n\n" + device.fingerprint) },
+        confirmButton = {
+            if (device.state == NativeE2EEDeviceSetup.State.READY) {
+                TextButton(enabled = !registering, onClick = {
+                    registering = true
+                    scope.launch {
+                        try {
+                            setup = model.encryptionDeviceSetup(register = true)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            NativeNotices.show(error.message ?: "设备登记失败，请重试")
+                        } finally {
+                            registering = false
+                        }
+                    }
+                }) { Text(if (registering) "正在登记" else "登记设备") }
+            } else TextButton(onClick = { open = false }) { Text("关闭") }
+        },
+        dismissButton = {
+            TextButton(enabled = !registering, onClick = {
+                context.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("加密设备指纹", device.fingerprint))
+                NativeNotices.show("已复制")
+            }) { Text("复制指纹") }
+        },
+    )
 }
 
 @Composable private fun Deletion(state:BusinessState,c:BusinessController,model:BootstrapViewModel,confirm:(String,()->Unit)->Unit) {

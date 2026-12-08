@@ -66,6 +66,7 @@ interface ChatGateway {
     /** 真实网关才支持首屏最近消息预取；测试/轻量网关默认关闭，避免额外查询。 */
     val supportsRecentPrefetch: Boolean get() = false
     fun useMobileDelivery(baseURL: String, token: String?) { require(token == null) }
+    fun useBusinessAPI(baseURL: String, businessUserID: String, token: String) {}
     fun watchPeer(userId:String?,done:(Result<Boolean?>)->Unit) { done(Result.success(null)) }
     fun start(userId: String, token: String, api: String, ws: String, directory: File, events: ChatEvents, done: (Result<Unit>) -> Unit)
     fun conversations(offset: Int, count: Int, done: (Result<List<ChatConversation>>) -> Unit)

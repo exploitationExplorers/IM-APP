@@ -29,6 +29,14 @@ import (
 
 func main() {
 	cfg := config.Load()
+	startWorkers, err := cfg.StartAPIWorkers()
+	if err != nil {
+		log.Fatalf("API process configuration: %v", err)
+	}
+	pilotKeys, err := cfg.E2EEPilotKeys()
+	if err != nil {
+		log.Fatalf("E2EE device pilot configuration: %v", err)
+	}
 	if err := cfg.ValidateMobileSeat(); err != nil {
 		log.Fatalf("mobile seat configuration: %v", err)
 	}
@@ -95,8 +103,20 @@ func main() {
 	if cfg.OpenIM.MobileDeliverySync {
 		requiredColumns["im_mobile_delivery"] = []string{"user_id", "conversation_id", "received"}
 	}
+	if cfg.E2EEDevicesEnabled {
+		requiredColumns["app_configs"] = []string{"key", "value"}
+		requiredColumns["e2ee_devices"] = []string{"user_id", "device_id", "public_key", "status"}
+		requiredColumns["e2ee_device_events"] = []string{"user_id", "revision", "signed_intent", "signature", "occurred_at"}
+	}
+	if cfg.E2EEKeyPackagesEnabled {
+		requiredColumns["e2ee_key_packages"] = []string{"package_hash", "user_id", "device_id", "wire_data", "upload_signature", "expires_at", "uploaded_at", "claimed_at", "claimant_user_id", "claimant_device_id", "claim_id"}
+	}
+	if cfg.E2EEConversationsEnabled {
+		requiredColumns["e2ee_conversation_policies"] = []string{"user_low", "user_high", "transcript_hash", "policy_revision", "low_device_id", "high_device_id", "low_directory_revision", "high_directory_revision", "low_signature", "high_signature", "proposal_id"}
+		requiredColumns["e2ee_conversation_proposals"] = []string{"id", "user_low", "user_high", "transcript_hash", "policy_revision", "expires_at", "status", "low_device_id", "high_device_id", "low_signature", "high_signature"}
+	}
 	if err := db.RequireColumns(context.Background(), pool, requiredColumns); err != nil {
-		log.Fatalf("schema check: %v; required migrations include 052 through 058, 070, 073 and 074, plus 071/072 when mobile features are enabled", err)
+		log.Fatalf("schema check: %v; required migrations include 052 through 058, 070, 073 and 074, plus 071/072 for mobile features and 076/077/078 for the E2EE pilot features", err)
 	}
 	if cfg.MigrationsMode == "verify" {
 		log.Println("database schema verified; startup migration replay disabled")
@@ -351,6 +371,17 @@ func main() {
 	openIMWebhookH.Words = sensitiveWords
 	groupSvc.Words = sensitiveWords
 	openIMWebhookH.AccountActive = userRepo.Active
+	openIMWebhookH.E2EEConversations = repository.E2EEConversationRepo{DB: pool}
+	openIMWebhookH.E2EEConversationsEnabled = cfg.E2EEConversationsEnabled
+	var pilot handler.E2EEPilotSource
+	if cfg.E2EEDevicesEnabled {
+		pilot = handler.NewE2EEPilotSource(pool, pilotKeys)
+	}
+	if cfg.E2EEConversationsEnabled {
+		openIMWebhookH.E2EEPilot = pilot
+	} else {
+		openIMWebhookH.E2EEPilot = func(context.Context) (handler.E2EEPilotKeys, error) { return nil, nil }
+	}
 	forwardH := &handler.ForwardHandler{Svc: forwardSvc}
 	adminForwardH := &handler.AdminForwardHandler{Forward: forwardSvc}
 	adminUserH := &handler.AdminUserHandler{Restrictions: &repository.RestrictionRepo{DB: pool}, Client: imClient, Sessions: imSessions, LegacyHub: hub}
@@ -487,6 +518,15 @@ func main() {
 		auth.Use(apiAuth, middleware.ActiveCredential(userRepo.ActiveCredential), middleware.TouchLastSeen(userRepo.TouchLastSeen), middleware.NoStore())
 		if mediaProtection != nil {
 			auth.Use(middleware.ProtectMedia(mediaProtection))
+		}
+		deviceRepo := repository.NewE2EEDeviceRepo(pool, cfg.JWTSecret)
+		handler.RegisterE2EEPilotStatus(auth, pilot, cfg.E2EEConversationsEnabled)
+		handler.RegisterE2EEDeviceRoutes(auth, deviceRepo, pilot, redisClient)
+		if cfg.E2EEKeyPackagesEnabled {
+			handler.RegisterE2EEKeyPackageRoutes(auth, deviceRepo, pilot, redisClient)
+		}
+		if cfg.E2EEConversationsEnabled {
+			handler.RegisterE2EEConversationRoutes(auth, repository.E2EEConversationRepo{DB: pool}, pilot, redisClient)
 		}
 		{
 			auth.POST("/auth/logout-all", authH.LogoutAll)
@@ -652,78 +692,82 @@ func main() {
 	}
 
 	workerCtx, stopWorker := context.WithCancel(context.Background())
-	if apns != nil {
-		if err := apns.Start(workerCtx); err != nil {
-			log.Fatalf("APNs queue initialization failed: %v", err)
+	if !startWorkers {
+		log.Println("API serving HTTP with background workers disabled")
+	} else {
+		if apns != nil {
+			if err := apns.Start(workerCtx); err != nil {
+				log.Fatalf("APNs queue initialization failed: %v", err)
+			}
 		}
-	}
-	if cfg.FavoriteArchiveWorkerEnabled {
-		if cfg.StorageBackend() != "oss" {
-			log.Fatal("legacy favorite archive worker requires OSS")
+		if cfg.FavoriteArchiveWorkerEnabled {
+			if cfg.StorageBackend() != "oss" {
+				log.Fatal("legacy favorite archive worker requires OSS")
+			}
+			go (&service.LegacyFavoriteArchiveWorker{Pending: favRepo, Archiver: favSvc}).Run(workerCtx)
+			log.Println("legacy favorite archive worker enabled; bounded copying only, no source deletion")
 		}
-		go (&service.LegacyFavoriteArchiveWorker{Pending: favRepo, Archiver: favSvc}).Run(workerCtx)
-		log.Println("legacy favorite archive worker enabled; bounded copying only, no source deletion")
-	}
-	if cfg.GroupRetentionMode != "off" {
-		if err := db.RequireColumns(workerCtx, pool, map[string][]string{
-			"group_retention_jobs": {"id", "group_id", "run_day", "status", "lease_token", "plan", "committed_watermark"},
-		}); err != nil {
-			log.Fatalf("retention schema check: %v; requires 054_group_retention_plans.sql", err)
-		}
-		retentionRepo := &repository.GroupRetentionRepo{DB: pool, GroupIDs: cfg.GroupRetentionGroupIDs}
-		retentionScheduler := &service.GroupRetentionScheduler{Store: retentionRepo}
-		if cfg.GroupRetentionMode == "queue_only" {
-			go retentionScheduler.RunQueueOnly(workerCtx)
-			log.Println("group retention queue_only enabled; no messages/files are deleted and no client cleanup state is published")
-		} else {
+		if cfg.GroupRetentionMode != "off" {
 			if err := db.RequireColumns(workerCtx, pool, map[string][]string{
-				"group_retention_applications": {"job_id", "status", "attempts", "lease_token", "locked_until", "next_attempt_at"},
+				"group_retention_jobs": {"id", "group_id", "run_day", "status", "lease_token", "plan", "committed_watermark"},
 			}); err != nil {
-				log.Fatalf("retention apply schema requires migration 055: %v", err)
+				log.Fatalf("retention schema check: %v; requires 054_group_retention_plans.sql", err)
 			}
-			adapter, err := service.NewRetentionHTTPAdapter(cfg.GroupRetentionAdapterURL, cfg.GroupRetentionAdapterKey)
-			if err != nil {
-				log.Fatal("invalid private retention adapter")
+			retentionRepo := &repository.GroupRetentionRepo{DB: pool, GroupIDs: cfg.GroupRetentionGroupIDs}
+			retentionScheduler := &service.GroupRetentionScheduler{Store: retentionRepo}
+			if cfg.GroupRetentionMode == "queue_only" {
+				go retentionScheduler.RunQueueOnly(workerCtx)
+				log.Println("group retention queue_only enabled; no messages/files are deleted and no client cleanup state is published")
+			} else {
+				if err := db.RequireColumns(workerCtx, pool, map[string][]string{
+					"group_retention_applications": {"job_id", "status", "attempts", "lease_token", "locked_until", "next_attempt_at"},
+				}); err != nil {
+					log.Fatalf("retention apply schema requires migration 055: %v", err)
+				}
+				adapter, err := service.NewRetentionHTTPAdapter(cfg.GroupRetentionAdapterURL, cfg.GroupRetentionAdapterKey)
+				if err != nil {
+					log.Fatal("invalid private retention adapter")
+				}
+				worker := &service.GroupRetentionWorker{Scheduler: retentionScheduler,
+					Applier: &service.GroupRetentionApplier{Store: retentionRepo}, Provider: adapter}
+				go worker.Run(workerCtx)
+				log.Println("group retention visibility_only enabled; source messages and OSS files remain protected")
 			}
-			worker := &service.GroupRetentionWorker{Scheduler: retentionScheduler,
-				Applier: &service.GroupRetentionApplier{Store: retentionRepo}, Provider: adapter}
-			go worker.Run(workerCtx)
-			log.Println("group retention visibility_only enabled; source messages and OSS files remain protected")
 		}
-	}
-	if kafkaQueue.Available() {
-		outboxPublisher := &service.ForwardOutboxPublisher{
-			Repo: forwardRepo, Kafka: kafkaQueue,
-			BatchSize: 20, PollInterval: time.Duration(cfg.Forward.PollSeconds) * time.Second,
-			LockTTL: time.Minute,
-		}
-		go outboxPublisher.Run(workerCtx)
-		log.Printf("forward Kafka enabled: brokers=%s topic=%s group=%s",
-			cfg.Kafka.Brokers, cfg.Kafka.Topic, cfg.Kafka.GroupID)
-	} else {
-		log.Println("forward Kafka disabled: tasks remain persisted in the outbox until Kafka is configured")
-	}
-	if imClient.Available() {
-		imWorker := &service.IMSyncWorker{
-			Outbox: imOutboxRepo, Users: userRepo, Groups: groupRepo, Access: imAccessRepo, Client: imClient,
-			BatchSize: 20, MaxAttempts: 10, PollInterval: 2 * time.Second,
-		}
-		go imWorker.Run(workerCtx)
-		if cfg.Forward.WorkerEnabled {
-			forwardWorker := &service.ForwardWorker{
-				Repo: forwardRepo, Client: imClient, Kafka: kafkaQueue,
-				Media:     forwardMedia,
-				BatchSize: cfg.Forward.BatchSize, MaxAttempts: cfg.Forward.MaxAttempts,
-				Concurrency: cfg.Forward.Concurrency, QPS: cfg.Forward.QPS,
-				PollInterval: time.Duration(cfg.Forward.PollSeconds) * time.Second,
-				LockTTL:      time.Duration(cfg.Forward.LockSeconds) * time.Second,
+		if kafkaQueue.Available() {
+			outboxPublisher := &service.ForwardOutboxPublisher{
+				Repo: forwardRepo, Kafka: kafkaQueue,
+				BatchSize: 20, PollInterval: time.Duration(cfg.Forward.PollSeconds) * time.Second,
+				LockTTL: time.Minute,
 			}
-			go forwardWorker.RunPolling(workerCtx)
-			log.Printf("forward worker enabled: batch=%d concurrency=%d qps=%d",
-				cfg.Forward.BatchSize, cfg.Forward.Concurrency, cfg.Forward.QPS)
+			go outboxPublisher.Run(workerCtx)
+			log.Printf("forward Kafka enabled: brokers=%s topic=%s group=%s",
+				cfg.Kafka.Brokers, cfg.Kafka.Topic, cfg.Kafka.GroupID)
+		} else {
+			log.Println("forward Kafka disabled: tasks remain persisted in the outbox until Kafka is configured")
 		}
-	} else {
-		log.Println("OpenIM sync worker disabled: OPENIM_API_URL or OPENIM_SECRET is missing")
+		if imClient.Available() {
+			imWorker := &service.IMSyncWorker{
+				Outbox: imOutboxRepo, Users: userRepo, Groups: groupRepo, Access: imAccessRepo, Client: imClient,
+				BatchSize: 20, MaxAttempts: 10, PollInterval: 2 * time.Second,
+			}
+			go imWorker.Run(workerCtx)
+			if cfg.Forward.WorkerEnabled {
+				forwardWorker := &service.ForwardWorker{
+					Repo: forwardRepo, Client: imClient, Kafka: kafkaQueue,
+					Media:     forwardMedia,
+					BatchSize: cfg.Forward.BatchSize, MaxAttempts: cfg.Forward.MaxAttempts,
+					Concurrency: cfg.Forward.Concurrency, QPS: cfg.Forward.QPS,
+					PollInterval: time.Duration(cfg.Forward.PollSeconds) * time.Second,
+					LockTTL:      time.Duration(cfg.Forward.LockSeconds) * time.Second,
+				}
+				go forwardWorker.RunPolling(workerCtx)
+				log.Printf("forward worker enabled: batch=%d concurrency=%d qps=%d",
+					cfg.Forward.BatchSize, cfg.Forward.Concurrency, cfg.Forward.QPS)
+			}
+		} else {
+			log.Println("OpenIM sync worker disabled: OPENIM_API_URL or OPENIM_SECRET is missing")
+		}
 	}
 
 	go func() {

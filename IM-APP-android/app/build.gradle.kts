@@ -28,6 +28,10 @@ require(nativeSigningValues.all { it.isBlank() } || nativeSigningValues.all { it
 // 只保留真机架构，把安装包从 ~98MB 砍到 ~32MB（跨境下载速度受限）。
 val nativeAbis = (providers.gradleProperty("NATIVE_ABIS").orNull ?: providers.environmentVariable("NATIVE_ABIS").orNull ?: "")
     .split(',').map { it.trim() }.filter { it.isNotEmpty() }
+val mlsJniRoot = providers.gradleProperty("NATIVE_MLS_JNI_DIR").orNull?.let { path ->
+    require(nativeAbis == listOf("arm64-v8a")) { "The MLS test library requires NATIVE_ABIS=arm64-v8a" }
+    file(path).also { require(it.resolve("arm64-v8a/libim_e2ee_jni.so").isFile) { "MLS ARM64 JNI library is missing" } }
+}
 
 // 正式应用身份与签名尚未核实，本阶段明确禁止构建 release。
 gradle.taskGraph.whenReady {
@@ -50,7 +54,9 @@ android {
         }
         buildConfigField("String", "NATIVE_UPDATE_MANIFEST_URL", kotlinString(nativeManifestURL))
         buildConfigField("String", "NATIVE_DOWNLOAD_PAGE_URL", kotlinString(nativeDownloadPageURL))
-        testInstrumentationRunner = "com.im.nativebootstrap.SDKSmokeInstrumentation"
+        buildConfigField("Boolean", "NATIVE_MLS_ENGINE", (mlsJniRoot != null).toString())
+        testInstrumentationRunner = if (mlsJniRoot == null) "com.im.nativebootstrap.SDKSmokeInstrumentation"
+            else "com.im.nativebootstrap.security.NativeMLSInstrumentation"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -71,6 +77,7 @@ android {
         }
     }
     buildFeatures { compose = true; buildConfig = true }
+    if (mlsJniRoot != null) sourceSets.getByName("debug").jniLibs.srcDir(mlsJniRoot)
     sourceSets.getByName("test").resources.srcDir("../../contracts/native-bootstrap/v1/fixtures")
     testOptions { unitTests.isReturnDefaultValues = false }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }

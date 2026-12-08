@@ -3,22 +3,28 @@ import { computed, ref, watch } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { fetchContactTags } from '@/api/contact'
 import { resolveIMGroup, resolveIMGroupByIM } from '@/api/im'
+import { preserveForwardMedia } from '@/api/forward'
 import { useAuthGuard } from '@/composables/useAuthGuard'
 import { APP_CONFIG } from '@/config'
 import { useChatStore } from '@/stores/chat'
 import { useContactStore } from '@/stores/contact'
 import { useForwardStore } from '@/stores/forward'
 import type { ContactTagItem, Conversation, FriendForwardPlan } from '@/types'
+import { createDirectForward } from '@/utils/directForward'
 import {
   mergeVideoSnapshotFromChatContent,
   patchVideoSnapshotCover,
   snapshotFromMessage,
+  forwardPicturePayload,
+  canReuseStableForwardPicture,
   videoSnapshotNeedsRemoteCover,
   withForwardImageOriginal,
 } from '@/utils/forwardSnapshot'
 import { safeBack } from '@/utils/nav'
-import { businessUserIdFromIM, ensureIMLogin, imUserId, uploadLocalImageForForward, extractVideoCoverForForward } from '@/utils/openim'
+import { businessUserIdFromIM, ensureIMLogin, imUserId, peerIdFromSingleConversation, uploadLocalImageForForward, extractVideoCoverForForward } from '@/utils/openim'
+import { isApp } from '@/utils/platform'
 import { captureVideoPosterFromUrl, listThumbnailUrl, parseVideoMeta } from '@/utils/chatMedia'
+import { isForwardTargetSelectable } from '@/utils/forwardTargets'
 import ImNavBar from '@/components/ImNavBar.vue'
 
 useAuthGuard()
@@ -108,6 +114,7 @@ onLoad(async () => {
   }
   await Promise.all([
     contactStore.reloadContacts({ keyword: '', sort: 'recent' }).catch(() => undefined),
+    contactStore.ensureFriendIndex(),
     refreshDismissedForwardBlocklist(),
   ])
   tags.value = await fetchContactTags().catch(() => [])
@@ -129,6 +136,16 @@ watch(keyword, () => {
   }, 300)
 })
 
+function isTargetDisabled(item: ForwardTarget) {
+  return !isForwardTargetSelectable(item, (id) => contactStore.isFriend(id))
+}
+
+function unavailableReason(item: ForwardTarget) {
+  if (!isTargetDisabled(item)) return ''
+  if (!contactStore.friendIndexReady) return '好友关系未核实，暂不能转发'
+  return item.businessUserId ? '非好友，不能转发' : '无法确认好友关系'
+}
+
 const selectedCount = computed(() => {
   if (allFriendsSelected.value) {
     let extra = Math.max(0, contactStore.contactTotal - excludedFriendIds.value.size)
@@ -137,7 +154,7 @@ const selectedCount = computed(() => {
     })
     return extra
   }
-  return selected.value.size
+  return [...selected.value.values()].filter((item) => !isTargetDisabled(item)).length
 })
 
 const listRecent = computed<ForwardTarget[]>(() =>
@@ -150,7 +167,11 @@ const listRecent = computed<ForwardTarget[]>(() =>
       avatar: c.avatar || APP_CONFIG.defaultAvatarUrl,
       conversationId: c.id,
       conversationType: c.type,
-      businessUserId: c.type === 'private' ? businessUserIdFromIM(c.peerUserId || '') || undefined : undefined,
+      businessUserId: c.type === 'private'
+        ? businessUserIdFromIM(c.peerUserId || '')
+          || businessUserIdFromIM(peerIdFromSingleConversation(c.id, imUserId.value))
+          || undefined
+        : undefined,
     })),
 )
 
@@ -202,6 +223,8 @@ const filteredList = computed(() => {
   return currentRaw.value.filter((i) => i.name.includes(k))
 })
 
+const selectableList = computed(() => filteredList.value.filter((item) => !isTargetDisabled(item)))
+
 const currentList = computed(() => {
   if (active.value === 'contacts') return filteredList.value
   return filteredList.value.slice(0, visibleLimit.value)
@@ -211,11 +234,12 @@ const allSelectedInView = computed(() => {
   if (active.value === 'contacts' && !keyword.value.trim()) {
     return allFriendsSelected.value && excludedFriendIds.value.size === 0 && contactStore.contactTotal > 0
   }
-  const list = filteredList.value
+  const list = selectableList.value
   return !!list.length && list.every((i) => isSelected(i))
 })
 
 function isSelected(item: ForwardTarget) {
+  if (isTargetDisabled(item)) return false
   if (allFriendsSelected.value && item.kind === 'contact' && item.businessUserId) {
     return !excludedFriendIds.value.has(item.businessUserId)
   }
@@ -223,6 +247,10 @@ function isSelected(item: ForwardTarget) {
 }
 
 function toggle(item: ForwardTarget) {
+  if (isTargetDisabled(item)) {
+    uni.showToast({ title: unavailableReason(item), icon: 'none' })
+    return
+  }
   if (allFriendsSelected.value && item.kind === 'contact' && item.businessUserId) {
     const next = new Set(excludedFriendIds.value)
     if (next.has(item.businessUserId)) next.delete(item.businessUserId)
@@ -259,9 +287,9 @@ function toggleSelectAll() {
   }
   const next = new Map(selected.value)
   if (allSelectedInView.value) {
-    filteredList.value.forEach((i) => next.delete(i.id))
+    selectableList.value.forEach((i) => next.delete(i.id))
   } else {
-    filteredList.value.forEach((i) => next.set(i.id, i))
+    selectableList.value.forEach((i) => next.set(i.id, i))
   }
   selected.value = next
 }
@@ -297,6 +325,7 @@ function collectPlan(): { friendPlan: FriendForwardPlan | null; groupTargets: Fo
   const userIds = new Set<string>()
   const tagIds: string[] = []
   selected.value.forEach((item) => {
+    if (isTargetDisabled(item)) return
     if (item.kind === 'group') {
       groupTargets.push(item)
       return
@@ -331,11 +360,13 @@ function selectedPreviewNames() {
       pushName(item.name)
     })
     selected.value.forEach((item) => {
-      if (item.kind !== 'contact') pushName(item.name)
+      if (item.kind !== 'contact' && !isTargetDisabled(item)) pushName(item.name)
     })
     return names
   }
-  selected.value.forEach((item) => pushName(item.name))
+  selected.value.forEach((item) => {
+    if (!isTargetDisabled(item)) pushName(item.name)
+  })
   return names
 }
 
@@ -352,6 +383,7 @@ function confirmSend(content: string) {
       confirmText: '确认',
       cancelText: '取消',
       success: (res) => resolve(!!res.confirm),
+      fail: () => resolve(false),
     })
   })
 }
@@ -426,20 +458,6 @@ async function resolveGroupTargetIds(groupTargets: ForwardTarget[]) {
   return [...new Set(ids)]
 }
 
-function pictureUrlOf(content: unknown): string {
-  if (!content || typeof content !== 'object') return ''
-  const obj = content as Record<string, unknown>
-  const keys = ['sourcePicture', 'bigPicture', 'snapshotPicture', 'SourcePicture', 'BigPicture', 'SnapshotPicture']
-  for (const key of keys) {
-    const pic = obj[key]
-    if (!pic || typeof pic !== 'object') continue
-    const url = String((pic as { url?: string; URL?: string }).url || (pic as { URL?: string }).URL || '')
-    if (/^https?:\/\//i.test(url)) return url
-  }
-  const direct = String(obj.url || obj.URL || '')
-  return /^https?:\/\//i.test(direct) ? direct : ''
-}
-
 function textOfSnapshot(content: unknown): string {
   if (typeof content === 'string') return content.trim()
   if (!content || typeof content !== 'object') return ''
@@ -448,7 +466,6 @@ function textOfSnapshot(content: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-/** 少量文字/图片不进排队，按勾选顺序逐条发出，避免后台并发打乱顺序 */
 async function sendDirectNow(
   userIds: string[],
   groupTargets: ForwardTarget[],
@@ -456,49 +473,73 @@ async function sendDirectNow(
 ) {
   await ensureIMLogin()
   const senderId = imUserId.value
-  const payloads = sources.map((source) => {
+  const payloads = await Promise.all(sources.map(async (source) => {
     if (source.snapshot.contentType === 102) {
-      const url = pictureUrlOf(source.snapshot.content)
-      return url ? { kind: 'image' as const, url } : null
+      // Production CDN originals are already stable; reusing them removes the
+      // download -> re-upload round trip that made the iOS UI stay on “提交中”.
+      if (canReuseStableForwardPicture(source.snapshot.content)) {
+        const picture = forwardPicturePayload(source.snapshot.content)
+        if (picture) return { kind: 'image' as const, ...picture }
+      }
+      // Signed/legacy URLs still need one archive copy before fan-out.
+      const preserved = await preserveForwardMedia(source.snapshot)
+      const picture = forwardPicturePayload(preserved.content)
+      return picture ? { kind: 'image' as const, ...picture } : null
     }
     if (source.snapshot.contentType === 101) {
       const text = textOfSnapshot(source.snapshot.content)
       return text ? { kind: 'text' as const, text } : null
     }
     return null
-  })
-  if (payloads.some((item) => !item)) throw new Error('有消息无法直接转发')
-  const jobs: Array<{ type: 'private' | 'group'; businessId: string; conversationId?: string }> = [
-    ...userIds.map((businessId) => ({ type: 'private' as const, businessId })),
+  }))
+  const jobs = [
+    ...userIds.map((businessId) => ({
+      resolveConversation: async () => (await chatStore.enterConversation({ type: 'private', businessId })).id,
+    })),
+    ...groupTargets.map((target) => ({
+      resolveConversation: async () => {
+        const group = target.conversationType === 'group' || target.kind === 'group'
+        const conversation = await chatStore.enterConversation({
+          conversationId: target.conversationId,
+          type: group ? 'group' : 'private',
+          businessId: target.businessGroupId,
+        })
+        return conversation.id
+      },
+    })),
   ]
-  for (const target of groupTargets) {
-    let businessId = target.businessGroupId || ''
-    if (!businessId) {
-      const conversation = chatStore.conversations.find((item) => item.id === target.conversationId)
-      if (!conversation?.groupId) throw new Error(`无法识别群聊「${target.name}」`)
-      businessId = (await resolveIMGroupByIM(conversation.groupId)).businessGroupId
+  const sendPending = createDirectForward(jobs, payloads, async (conversationId, item, clientMsgID) => {
+    if (imUserId.value !== senderId) throw new Error('登录状态已变化，请重新转发')
+    if (!item) throw new Error('有消息内容无效，无法转发')
+    if (item.kind === 'image') {
+      await chatStore.sendImageUrl(conversationId, item.url, senderId, clientMsgID, item)
+    } else {
+      await chatStore.sendText(conversationId, item.text, senderId)
     }
-    jobs.push({ type: 'group', businessId, conversationId: target.conversationId })
-  }
-  let cursor = 0
-  const run = async () => {
-    while (cursor < jobs.length) {
-      const job = jobs[cursor]
-      cursor += 1
-      const conv = await chatStore.enterConversation({
-        conversationId: job.conversationId,
-        type: job.type,
-        businessId: job.businessId,
+  }, isApp() ? 1 : 4)
+
+  while (true) {
+    const { sentCount, failedCount, firstError } = await sendPending()
+    if (!failedCount) return true
+
+    uni.hideLoading()
+    const retry = await new Promise<boolean>((resolve) => {
+      uni.showModal({
+        title: '转发未完成',
+        content: `已发送 ${sentCount} 条，${failedCount} 条未确认。\n${forwardSubmitErrorMessage(firstError)}`,
+        confirmText: '重试',
+        cancelText: '返回',
+        success: (res) => resolve(res.confirm),
+        fail: () => resolve(false),
       })
-      for (const item of payloads) {
-        if (!item) continue
-        if (item.kind === 'image') await chatStore.sendImageUrl(conv.id, item.url, senderId)
-        else await chatStore.sendText(conv.id, item.text, senderId)
-      }
+    })
+    if (!retry) {
+      if (sentCount) forwardStore.markSucceeded()
+      return false
     }
+    await afterNativeModal()
+    uni.showLoading({ title: '重试中', mask: true })
   }
-  const workers = Math.min(4, jobs.length)
-  await Promise.all(Array.from({ length: workers }, () => run()))
 }
 
 async function onSend() {
@@ -514,19 +555,21 @@ async function onSend() {
   if (aliveGroupTargets.length < groupTargets.length) {
     uni.showToast({ title: '已忽略已解散的群聊', icon: 'none' })
   }
-  const ok = await confirmSend(confirmHint())
-  if (!ok) return
   sending.value = true
-  uni.showLoading({ title: '提交中', mask: true })
   try {
+    if (!(await confirmSend(confirmHint()))) return
     await afterNativeModal()
+    uni.showLoading({ title: '提交中', mask: true })
     const sources = await buildSources()
     const directUserIds = friendPlan?.kind === 'ids' ? friendPlan.userIds : []
     const directCount = directUserIds.length + aliveGroupTargets.length
     const directable = sources.every((source) => source.snapshot.contentType === 101 || source.snapshot.contentType === 102)
     const sendNow = directable && friendPlan?.kind !== 'all_friends' && friendPlan?.kind !== 'generate' && directCount > 0 && directCount <= 12
     if (sendNow) {
-      await sendDirectNow(directUserIds, aliveGroupTargets, sources)
+      if (!(await sendDirectNow(directUserIds, aliveGroupTargets, sources))) {
+        goBack()
+        return
+      }
     } else {
       const targetGroupIds = await resolveGroupTargetIds(aliveGroupTargets)
       await forwardStore.submitBatch(sources, friendPlan, targetGroupIds)
@@ -653,16 +696,25 @@ function goBack() {
         v-for="item in currentList"
         :key="item.id"
         class="row"
-        @click="toggle(item)"
+        :class="{ unavailable: isTargetDisabled(item) }"
+        @tap.stop="toggle(item)"
       >
         <image
           class="avatar"
           :src="item.avatar"
           mode="aspectFill"
         />
-        <text class="name">
-          {{ item.name }}
-        </text>
+        <view class="name-wrap">
+          <text class="name">
+            {{ item.name }}
+          </text>
+          <text
+            v-if="unavailableReason(item)"
+            class="unavailable-hint"
+          >
+            {{ unavailableReason(item) }}
+          </text>
+        </view>
         <view
           class="check"
           :class="{ on: isSelected(item) }"
@@ -791,9 +843,25 @@ function goBack() {
 }
 
 .name {
-  flex: 1;
   font-size: 30rpx;
   color: #212121;
+}
+
+.name-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.row.unavailable {
+  opacity: 0.58;
+}
+
+.unavailable-hint {
+  margin-top: 4rpx;
+  color: #a0a4ad;
+  font-size: 22rpx;
 }
 
 .check {

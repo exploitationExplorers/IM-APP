@@ -1,4 +1,4 @@
-import { ref, shallowRef } from 'vue'
+import { ref } from 'vue'
 import IMSDK, {
   IMEvents,
   IMMethods,
@@ -35,6 +35,7 @@ import {
   isRemoteMediaUrl,
   listThumbnailUrl,
 } from '@/utils/chatMedia'
+import { isSharedChatImageUrl } from '@/utils/chatMediaUrl'
 import { devLog, devWarn } from '@/utils/devLog'
 import { isAndroid, isApp } from '@/utils/platform'
 import { isOSSStorageUrl } from '@/utils/storage-url'
@@ -48,8 +49,18 @@ import {
   slimQuotedMessage,
 } from '@/utils/quotePayload'
 import { groupRetention, retentionSeq } from '@/utils/groupRetention'
-import { backupAppSdkDataDir, getAppSdkDataDir } from '@/utils/openimDataDir'
+import { getAppSdkDataDir } from '@/utils/openimDataDir'
 import { parseGroupJoinRequestPayload } from '@/utils/groupJoinRequest'
+// #ifdef H5
+import {
+  encryptText,
+  ensureConversation,
+  markBootstrapSent,
+  pilotStatus,
+  waitForActive,
+  normalizeBusinessUserId,
+} from '@/utils/e2ee'
+// #endif
 
 /** @openim/client-sdk LogLevel：H5 WASM 登录参数 */
 const H5_SDK_LOG_LEVEL = import.meta.env.DEV ? 3 : 5 // Warn : Silent
@@ -94,25 +105,6 @@ function assertAppNativeIMSDK(): void {
 
 /** 当前登录的 OpenIM 用户 ID，消息里的 sendID 就是它 */
 export const imUserId = ref('')
-/** 同步与资源加载尚未完成时，页面保留加载态，不能展示成没有聊天记录。 */
-export const imSyncPending = shallowRef(false)
-export const imSyncProgress = shallowRef<number | null>(null)
-
-class IMSyncPendingError extends Error {
-  constructor() {
-    super('聊天记录正在同步，完成后会自动刷新')
-    this.name = 'IMSyncPendingError'
-  }
-}
-
-export function isIMSyncPendingError(error: unknown): boolean {
-  return error instanceof IMSyncPendingError
-}
-
-function syncPendingError(): IMSyncPendingError {
-  imSyncPending.value = true
-  return new IMSyncPendingError()
-}
 
 const IM_USER_ID_RE = /^[0-9a-f]{32}$/
 const BUSINESS_UUID_RE =
@@ -164,9 +156,7 @@ let sessionChain: Promise<void> = Promise.resolve()
 let forceNextLogin = false
 /** 原生桥只接受首次 InitSDK，Logout 不清初始化标记；必须始终维护实际绑定的目录。 */
 let appSdkDirectory: { ownerId: string; path: string } | null = null
-let sdkSessionRecovery: Promise<void> | null = null
-/** 同一进程只清一次本地库，避免下拉刷新反复删掉正在重建的数据。 */
-let localDbResetDone = false
+let closedDbRecovery: Promise<void> | null = null
 
 function enqueueSession<T>(task: () => Promise<T>): Promise<T> {
   // 正在 await 的任务不代表新调用来自该任务内部，不能放行并发 Login/Logout。
@@ -192,7 +182,17 @@ let connected = false
  * 由 OnSyncServerStart/Finish/Failed 维护，供 waitForSync 短路与 UI 刷新判断。
  */
 let serverSyncReady = false
-let serverSyncInProgress = false
+
+/**
+ * 服务端同步（会话 / 离线消息）进行中标记与进度 0-100。
+ *
+ * 大账号首次同步要跑几分钟，这期间本地库里还没有会话，`GetConversationListSplit`
+ * 会返回空数组（或 10004），页面如果直接按空列表渲染就会显示「无聊天消息」——
+ * 用户会以为数据丢了。这里把 core 的 OnSyncServerStart/Progress/Finish 暴露成响应式状态，
+ * 让列表页在空列表 + 同步中时显示进度提示，等 Finish 后 stores/chat.ts 自动重拉。
+ */
+export const imSyncing = ref(false)
+export const imSyncProgress = ref(0)
 
 /** 断线后还在排队的发送，连上就立刻继续，不用干等满退避时间 */
 const reconnectWaiters = new Set<() => void>()
@@ -229,9 +229,8 @@ function resetLoginCache() {
   tokenExpireAt = 0
   connected = false
   serverSyncReady = false
-  serverSyncInProgress = false
-  imSyncPending.value = false
-  imSyncProgress.value = null
+  imSyncing.value = false
+  imSyncProgress.value = 0
   boundAccessToken = ''
 }
 
@@ -281,14 +280,7 @@ export function shouldUseOpenIM(): boolean {
 
 function currentPlatformId(): number {
   if (!isApp()) return Platform.Web
-  try {
-    const info = uni.getSystemInfoSync()
-    const os = `${info.platform || ''} ${info.osName || ''}`.toLowerCase()
-    if (os.includes('ios')) return Platform.iOS
-  } catch {
-    /* 读不到系统信息时按安卓发 token，避免把 iOS 误判成 Web */
-  }
-  return Platform.Android
+  return uni.getSystemInfoSync().platform === 'ios' ? Platform.iOS : Platform.Android
 }
 
 /**
@@ -482,9 +474,6 @@ export function friendlySendFailMessage(err: unknown): string {
   }
   if (/群内不可分享个人名片/.test(text)) return '群内不可分享个人名片'
   if (/仅群主或管理员可以@所有人/.test(text)) return '仅群主或管理员可以@所有人'
-  if (text.includes('内容违规，无法发送') || /errCode=5001\b/.test(text) || (err instanceof IMCallError && err.code === 5001)) {
-    return '内容违规，无法发送'
-  }
   if (err instanceof IMCallError && err.code === SEND_WAIT_TIMEOUT) {
     return '发送超时，请检查网络后重试'
   }
@@ -505,18 +494,9 @@ function isLoginRepeat(raw: unknown): boolean {
   return raw instanceof Error && (raw.message.includes('10102') || raw.message.includes('login repeat'))
 }
 
-function normalizeLoginStatus(raw: unknown): LoginStatus {
-  const value = raw && typeof raw === 'object' && 'status' in raw
-    ? (raw as { status?: unknown }).status
-    : raw
-  const code = Number(value)
-  if (code === LoginStatus.Logout || code === LoginStatus.Logging || code === LoginStatus.Logged) return code
-  return LoginStatus.Logout
-}
-
 async function getSdkLoginStatus(): Promise<LoginStatus> {
   try {
-    return normalizeLoginStatus(await imCall<LoginStatus>(IMMethods.GetLoginStatus))
+    return await imCall<LoginStatus>(IMMethods.GetLoginStatus)
   } catch {
     return LoginStatus.Logout
   }
@@ -680,8 +660,14 @@ async function loginSdk(imToken: IMTokenResult): Promise<void> {
     if (!isLoginRepeat(e)) {
       const msg = (e as Error)?.message || ''
       if (isApp() && isLocalDatabaseWriteError(e)) {
-        await loginAppAfterDatabaseError(imToken, payload, epoch)
-        return
+        // 补回首次 InitSDK 绑定的目录；重复 InitSDK 在部分原生桥上会直接返回 true。
+        await forceSdkLogout()
+        if (epoch !== loginEpoch) throw new Error('已退出登录')
+        resetLoginCache()
+        await initAppSdk(imToken)
+        if (epoch !== loginEpoch) throw new Error('已退出登录')
+        synced = waitForSync()
+        await imCall(IMMethods.Login, payload)
       } else if (msg.includes('10005') || msg.includes('10004')) {
         await new Promise((r) => setTimeout(r, 400))
         if (epoch !== loginEpoch) throw new Error('已退出登录')
@@ -713,29 +699,11 @@ async function loginSdk(imToken: IMTokenResult): Promise<void> {
   await synced
 }
 
-async function loginAppAfterDatabaseError(imToken: IMTokenResult, payload: object, epoch: number): Promise<void> {
-  // 先补回首次 InitSDK 绑定的目录，避免把目录丢失误判成库文件损坏。
-  await forceSdkLogout()
-  if (epoch !== loginEpoch) throw new Error('已退出登录')
-  resetLoginCache()
-  await initAppSdk(imToken)
-  if (epoch !== loginEpoch) throw new Error('已退出登录')
-  let synced = waitForSync()
-  try {
-    await imCall(IMMethods.Login, payload)
-  } catch (again) {
-    if (epoch !== loginEpoch) throw new Error('已退出登录')
-    if (!isLocalDatabaseWriteError(again) || !await prepareAppDatabaseRecovery(epoch)) throw again
-    await initAppSdk(imToken)
-    if (epoch !== loginEpoch) throw new Error('已退出登录')
-    synced = waitForSync()
-    await imCall(IMMethods.Login, payload)
-  }
-  await synced
-}
-
 async function initAppSdk(imToken: IMTokenResult): Promise<void> {
   if (!isApp()) return
+  // 必须在 InitSDK / Login 之前订阅：登录触发的 OnSyncServerStart/Progress
+  // 早于任何业务页面调用，注册晚了整轮同步的进度事件就全丢了（页面只会显示「请稍候」）。
+  setupConnectionWatchers()
   const epoch = loginEpoch
   // SDK 在目录内按 userID 区分数据库；换号不会改变原生桥首次接收的 dataDir。
   const ownerId = appSdkDirectory?.ownerId || imToken.userId
@@ -757,21 +725,6 @@ async function initAppSdk(imToken: IMTokenResult): Promise<void> {
   })
   if (initialized === false) throw new Error('聊天 SDK 初始化失败，请关闭 App 后重新打开')
   appSdkDirectory = { ownerId, path: dataDir }
-}
-
-/** 登录尚未成功时也要恢复旧库，不能等读会话触发；调用方已在会话队列中。 */
-async function prepareAppDatabaseRecovery(epoch: number): Promise<boolean> {
-  if (localDbResetDone || epoch !== loginEpoch || !appSdkDirectory) return false
-  const io = typeof plus === 'undefined' ? undefined : plus?.io
-  if (!io?.resolveLocalFileSystemURL) return false
-  localDbResetDone = true
-  // 登录失败时状态可能已是 Logout，仍需释放初始化过程中打开的本地资源。
-  await imCall(IMMethods.Logout).catch(() => undefined)
-  if (epoch !== loginEpoch) throw new Error('已退出登录')
-  resetLoginCache()
-  const backedUp = await backupAppSdkDataDir(appSdkDirectory.ownerId, io)
-  if (epoch !== loginEpoch) throw new Error('已退出登录')
-  return backedUp
 }
 
 async function doLogin(): Promise<string> {
@@ -823,8 +776,8 @@ async function reuseLiveSession(): Promise<string | null> {
   if (logged && logged !== imUserId.value) return null
   if (connected) return imUserId.value
   try {
-    const status = normalizeLoginStatus(await imCall<LoginStatus>(IMMethods.GetLoginStatus))
-    if (status === LoginStatus.Logged) return imUserId.value
+    const status = await imCall<LoginStatus>(IMMethods.GetLoginStatus)
+    if (status !== LoginStatus.Logout) return imUserId.value
   } catch {
     // 状态接口失败不代表库已关闭，这里 Logout 会把还开着的库关掉。
     return imUserId.value
@@ -873,30 +826,28 @@ async function reloginSession(): Promise<string> {
 }
 
 /**
- * 本地库关闭或 SDK 资源持续未就绪时，强制 Logout/Login 重建会话。
- * 不能只清登录缓存：原生状态仍是 Logged 时，doLogin 会跳过 Login。
+ * 发送打到已关闭的本地库时，Logout 再 Login 重新打开。
  * 不增加 loginEpoch，同一条消息可以接着发。
  */
-function recoverSdkSession(epoch = loginEpoch): Promise<void> {
-  if (epoch !== loginEpoch) return Promise.reject(new Error('已退出登录'))
-  if (!sdkSessionRecovery) {
-    sdkSessionRecovery = enqueueSession(async () => {
+function reopenClosedSdkDatabase(): Promise<void> {
+  if (!closedDbRecovery) {
+    const epoch = loginEpoch
+    closedDbRecovery = enqueueSession(async () => {
       if (epoch !== loginEpoch) throw new Error('已退出登录')
       if (loginPromise) await loginPromise.catch(() => undefined)
       if (epoch !== loginEpoch) throw new Error('已退出登录')
       forceNextLogin = true
       await reloginSession()
     }).finally(() => {
-      sdkSessionRecovery = null
+      closedDbRecovery = null
     })
   }
-  return sdkSessionRecovery
+  return closedDbRecovery
 }
 
 /** 保证 SDK 已登录，重复调用只会真正登录一次；返回当前 OpenIM 用户 ID */
 export async function ensureIMLogin(): Promise<string> {
   if (!shouldUseOpenIM()) throw new Error('聊天功能未启用')
-  setupConnectionWatchers()
   const epoch = loginEpoch
   return enqueueSession(() => {
     if (epoch !== loginEpoch) throw new Error('已退出登录')
@@ -908,6 +859,36 @@ export async function ensureIMLogin(): Promise<string> {
  * 连接监听是否已注册，避免 initOpenIM 被多次调用时重复订阅同一事件。
  */
 let connectionWatchersReady = false
+
+/** 同步进度回调形态不一：App 原生插件 `{ progress }`、H5 直接给数字、极少数包成 `{ data }` */
+function normalizeSyncProgress(payload: unknown): number {
+  let raw: unknown = payload
+  if (raw && typeof raw === 'object' && 'progress' in (raw as Record<string, unknown>)) {
+    raw = (raw as Record<string, unknown>).progress
+  }
+  const n = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(n)) return imSyncProgress.value
+  return Math.max(0, Math.min(100, Math.round(n)))
+}
+
+/**
+ * 同步看门狗：iOS 进后台被冻结时 Finish 事件可能丢，
+ * 不能因为一个没到的 Finish 就把「正在同步」永远挂在页面上。
+ */
+let syncWatchdog: ReturnType<typeof setTimeout> | undefined
+
+function armSyncWatchdog() {
+  if (syncWatchdog !== undefined) clearTimeout(syncWatchdog)
+  syncWatchdog = setTimeout(() => {
+    syncWatchdog = undefined
+    imSyncing.value = false
+  }, 20 * 60 * 1000)
+}
+
+function clearSyncWatchdog() {
+  if (syncWatchdog !== undefined) clearTimeout(syncWatchdog)
+  syncWatchdog = undefined
+}
 
 /**
  * 订阅 SDK 连接生命周期事件（只注册一次）。
@@ -931,31 +912,26 @@ function setupConnectionWatchers() {
   // 同步生命周期：供 waitForSync 短路；UI 层另听 Finish 强制重拉。
   onIMEvent(IMEvents.OnSyncServerStart, () => {
     serverSyncReady = false
-    serverSyncInProgress = true
-    imSyncPending.value = true
-    imSyncProgress.value = null
+    imSyncing.value = true
+    imSyncProgress.value = 0
+    armSyncWatchdog()
   })
-  onIMEvent<unknown>(IMEvents.OnSyncServerProgress, (data) => {
-    const value = data && typeof data === 'object'
-      ? (data as Record<string, unknown>).progress ?? (data as Record<string, unknown>).Progress
-      : data
-    if (value === null || value === undefined || value === '') return
-    const progress = Number(value)
-    if (!Number.isFinite(progress) || progress < 0 || progress > 100) return
-    serverSyncInProgress = true
-    imSyncPending.value = true
-    imSyncProgress.value = Math.floor(progress)
+  // 原生插件回调是 { errMsg, errCode, progress }，H5 直接给数字，统一归一化
+  onIMEvent<unknown>(IMEvents.OnSyncServerProgress, (payload) => {
+    imSyncing.value = true
+    imSyncProgress.value = normalizeSyncProgress(payload)
+    armSyncWatchdog()
   })
   onIMEvent(IMEvents.OnSyncServerFinish, () => {
     serverSyncReady = true
-    serverSyncInProgress = false
-    imSyncPending.value = false
-    imSyncProgress.value = null
+    imSyncing.value = false
+    imSyncProgress.value = 100
+    clearSyncWatchdog()
   })
   onIMEvent(IMEvents.OnSyncServerFailed, () => {
     serverSyncReady = false
-    serverSyncInProgress = false
-    imSyncProgress.value = null
+    imSyncing.value = false
+    clearSyncWatchdog()
   })
   // 被其它端踢下线：SDK 会自动 logout，本地缓存作废，下次必须重新登录。
   onIMEvent(IMEvents.OnKickedOffline, () => {
@@ -993,6 +969,20 @@ export async function reconnectOpenIM(): Promise<void> {
   await ensureIMLogin()
 }
 
+/**
+ * 通知 SDK 当前前后台状态（仅 App 原生桥支持）。
+ *
+ * iOS 进后台后进程很快被系统冻结：不告知 SDK，回前台不会触发数据补拉，
+ * 分钟级的首次全量同步会被反复打断。core 收到 isBackground=false 会
+ * 唤醒数据同步（TriggerCmdWakeUpDataSync）。失败静默：不阻塞前后台切换。
+ */
+export function setIMBackgroundStatus(isBackground: boolean): void {
+  if (!isApp() || !imUserId.value) return
+  void imCall(IMMethods.SetAppBackgroundStatus, { isBackground }).catch((e) => {
+    devLog('[im] setAppBackgroundStatus failed', e)
+  })
+}
+
 /** 订阅 SDK 事件，返回取消订阅函数 */
 export function onIMEvent<T>(event: IMEvents, handler: (data: T) => void): () => void {
   const wrapped = (payload: Record<string, unknown>) => {
@@ -1019,76 +1009,47 @@ function parseEventData<T>(payload: Record<string, unknown>): T {
 // 会话与消息
 // ---------------------------------------------------------------------------
 
-/** 单次读取的等待预算；预算耗尽不表示数据库损坏，也不能打断原生同步。 */
-function resourceSyncWaitMs(): number {
-  if (!isApp()) return 15000
-  try {
-    return uni.getSystemInfoSync().platform === 'ios' ? 30000 : 15000
-  } catch {
-    return 15000
-  }
-}
-
 export async function getConversationList(offset = 0, count = 200): Promise<ConversationItem[]> {
-  const epoch = loginEpoch
-  const read = async () => {
-    if (epoch !== loginEpoch) throw new Error('已退出登录')
-    const list = await imCall<ConversationItem[]>(IMMethods.GetConversationListSplit, { offset, count })
-    if (epoch !== loginEpoch) throw new Error('已退出登录')
-    if (isApp() && !list.length && serverSyncInProgress) throw syncPendingError()
-    if (!serverSyncInProgress) {
-      imSyncPending.value = false
-      imSyncProgress.value = null
-    }
-    return list
-  }
-  const deadline = Date.now() + resourceSyncWaitMs()
-  let lastError: unknown
-  while (Date.now() <= deadline) {
+  let lastErr: unknown
+  for (let attempt = 0; attempt <= 2; attempt++) {
     try {
-      return await read()
-    } catch (e) {
-      lastError = e
-      if (epoch !== loginEpoch) throw new Error('已退出登录')
-      if (isDatabaseClosedError(e) || (isApp() && isLocalDatabaseWriteError(e))) break
-      if (!isResourceLoadIncomplete(e)) throw e
-      // 资源读取仍失败时不能只相信先前的 Finish，也不能因此关闭正在同步的数据库。
-      if (isApp()) imSyncPending.value = true
-      serverSyncReady = false
-      const remain = deadline - Date.now()
-      if (remain <= 0) {
-        if (isApp()) throw syncPendingError()
-        break
+      const list = await imCall<ConversationItem[]>(IMMethods.GetConversationListSplit, { offset, count })
+      // 空列表且本轮服务端同步还没结束：说明会话还没写进本地库，不是真的没会话。
+      // 标记同步中，让页面显示「正在同步」而不是「无聊天消息」，Finish 后自动重拉。
+      if (!list.length && !serverSyncReady) {
+        imSyncing.value = true
+        armSyncWatchdog()
       }
-      await waitForSync(Math.min(5000, remain))
-      if (epoch !== loginEpoch) throw new Error('已退出登录')
+      return list
+    } catch (e) {
+      lastErr = e
+      // 本地库被关/写失败：Logout→Login 重开后再试
+      if (isDatabaseClosedError(e) || (isApp() && isLocalDatabaseWriteError(e))) {
+        await reopenClosedSdkDatabase()
+        continue
+      }
+      // 10004/10005 资源未就绪：大账号首次全量同步要数分钟，先退避重试跨过窗口
+      if (isSdkResourceNotReady(e) && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt))
+        continue
+      }
+      // 预算耗尽仍 10004：不把资源未就绪抛给页面（上层会把 10004 当失败处理），
+      // 返回本地已有列表（可能为空），并标记同步中，OnSyncServerFinish 后 stores/chat.ts 自动重拉。
+      if (isSdkResourceNotReady(e)) {
+        devWarn('[im] conversation list before resource ready, render local only', e)
+        imSyncing.value = true
+        armSyncWatchdog()
+        return []
+      }
+      throw e
     }
   }
-  if (epoch !== loginEpoch) throw new Error('已退出登录')
-  if (isApp() && isResourceLoadIncomplete(lastError) && !isLocalDatabaseWriteError(lastError)) {
-    throw syncPendingError()
-  }
-  try {
-    await recoverSdkSession(epoch)
-    if (epoch !== loginEpoch) throw new Error('已退出登录')
-    return await read()
-  } catch (e) {
-    if (epoch !== loginEpoch) throw new Error('已退出登录')
-    if (isResourceLoadIncomplete(e)) {
-      if (isApp()) throw syncPendingError()
-      console.error('[im] conversation resource recovery failed', e)
-      throw new Error('聊天连接尚未就绪，请稍后下拉刷新重试')
-    }
-    throw e
-  }
+  throw lastErr instanceof Error ? lastErr : new Error('getConversationList 重试后仍失败')
 }
 
-/** 原生桥可能用外层 10005 包住资源未就绪的 10004；普通 10005 不应触发重登。 */
-function isResourceLoadIncomplete(err: unknown): boolean {
-  if (err instanceof IMCallError && err.code === 10004) return true
-  const text = err instanceof Error ? err.message : String(err || '')
-  return /\b10004\b|Resource initialization incomplete|Resource load not complete|not load resource/i.test(text)
-}
+/** 资源未就绪触发重登的冷却期：大账号全量同步要数分钟，频繁 Logout→Login 会关掉本地库并从头同步，越登越慢 */
+const RESOURCE_RELOGIN_COOLDOWN_MS = 120_000
+let lastResourceReloginAt = 0
 
 /**
  * 按业务目标取会话，OpenIM 会在不存在时新建，无需先建群或建会话。
@@ -1098,7 +1059,9 @@ function isResourceLoadIncomplete(err: unknown): boolean {
  *
  * 修复策略：
  * 1. 先指数退避重试 4 次（300→600→1200→2400ms），自动跨过资源未就绪的窗口。
- * 2. App 保留正在同步的会话并提示稍后重试；H5 重建 SDK 会话再试一次。
+ * 2. 若仍 10004，多半是内存登录缓存认为已连上但 SDK 实际已掉线/资源从未同步，
+ *    此时清空本地缓存并重新登录，再最后试一次；冷却期内不再重复重登，
+ *    只提示「还在同步」，等 OnSyncServerFinish 自动恢复。
  * 3. 非 10004 的错误（如目标不可聊）立即上抛。
  */
 export async function getOneConversation(
@@ -1106,14 +1069,11 @@ export async function getOneConversation(
   sessionType: number,
   maxRetry = 4,
 ): Promise<ConversationItem> {
-  const epoch = loginEpoch
   let lastErr: unknown
   for (let attempt = 0; attempt <= maxRetry; attempt++) {
     try {
-      if (epoch !== loginEpoch) throw new Error('已退出登录')
       return await imCall<ConversationItem>(IMMethods.GetOneConversation, { sourceID, sessionType })
     } catch (e) {
-      if (epoch !== loginEpoch) throw new Error('已退出登录')
       lastErr = e
       const errMsg = (e as Error)?.message || ''
       const isResourceNotReady = errMsg.includes('10004')
@@ -1124,12 +1084,16 @@ export async function getOneConversation(
         await new Promise((r) => setTimeout(r, 300 * Math.pow(2, attempt)))
         continue
       }
-      // App 的 10004 只说明资源尚未就绪，重登会让大账号从头同步。
-      if (isApp()) throw syncPendingError()
-      // H5 保留会话恢复；App 仅在明确的数据库错误时才恢复本地库。
-      await recoverSdkSession(epoch)
+      // 冷却期内不再重登：Logout 会关库，Login 又把大账号从头同步，反复重登只会更慢
+      if (Date.now() - lastResourceReloginAt < RESOURCE_RELOGIN_COOLDOWN_MS) {
+        throw new Error('聊天记录还在同步，请稍后再试')
+      }
+      // 重试耗尽：清缓存、重新登录并等待资源同步完成后再最后试一次。
+      // 否则 doLogin 的缓存复用分支会跳过同步等待，仍可能立即 10004。
+      lastResourceReloginAt = Date.now()
+      resetLoginCache()
+      await ensureIMLogin()
       await waitForSync(5000)
-      if (epoch !== loginEpoch) throw new Error('已退出登录')
       return await imCall<ConversationItem>(IMMethods.GetOneConversation, { sourceID, sessionType })
     }
   }
@@ -1164,7 +1128,6 @@ export function isLocalDatabaseWriteError(err: unknown): boolean {
     /disk i\/o error/i.test(text) ||
     /init\s*database|initdb failed|open db failed/i.test(text) ||
     /unable to open database file/i.test(text) ||
-    /database disk image is malformed|file is not a database|database (?:is )?corrupt/i.test(text) ||
     /no such file or directory/i.test(text) ||
     (/insertmessage/i.test(text) && /failed/i.test(text))
   )
@@ -1182,19 +1145,13 @@ async function callHistoryWhenReady(
   count: number,
   startClientMsgID: string,
 ): Promise<{ messageList: MessageItem[]; isEnd: boolean }> {
-  const epoch = loginEpoch
   const run = () =>
     imCall<unknown>(IMMethods.GetAdvancedHistoryMessageList, {
       conversationID,
-      ConversationID: conversationID,
       count,
-      Count: count,
       startClientMsgID: startClientMsgID || '',
-      StartClientMsgID: startClientMsgID || '',
       lastMinSeq: 0,
-      LastMinSeq: 0,
       viewType: ViewType.History,
-      ViewType: ViewType.History,
     }).then(normalizeHistoryResult)
 
   let lastErr: unknown
@@ -1207,14 +1164,9 @@ async function callHistoryWhenReady(
       await new Promise((r) => setTimeout(r, 300 * 2 ** attempt))
     }
   }
-  if (epoch !== loginEpoch) throw new Error('已退出登录')
-  if (isApp() && isResourceLoadIncomplete(lastErr) && !isDatabaseClosedError(lastErr)) {
-    throw syncPendingError()
-  }
   if (isDatabaseClosedError(lastErr)) {
     try {
-      await recoverSdkSession(epoch)
-      if (epoch !== loginEpoch) throw new Error('已退出登录')
+      await reopenClosedSdkDatabase()
       return await run()
     } catch (e) {
       if (isDatabaseClosedError(e) || isSdkResourceNotReady(e)) {
@@ -1224,9 +1176,9 @@ async function callHistoryWhenReady(
     }
   }
   if (!isSdkResourceNotReady(lastErr)) throw lastErr
-  await recoverSdkSession(epoch)
+  resetLoginCache()
+  await ensureIMLogin()
   await waitForSync(5000)
-  if (epoch !== loginEpoch) throw new Error('已退出登录')
   try {
     return await run()
   } catch (e) {
@@ -1540,6 +1492,8 @@ interface SendCreatedMessageOptions {
   alreadyUploaded?: boolean
   /** 原生发送等待成功回调的超时（毫秒）。大文件（视频）走 OSS 上传时需比默认更久 */
   timeoutMs?: number
+  /** H5 转发需要确认服务端已接收，SDK 的重复发送错误也可能仅代表本地仍在发送中。 */
+  verifyReceipt?: boolean
 }
 
 interface NativeSendResult {
@@ -1577,6 +1531,12 @@ function isCompleteSentMessage(msg: MessageItem | null): msg is MessageItem {
   return true
 }
 
+function hasSendReceipt(item: MessageItem | null, clientMsgID: string): item is MessageItem {
+  return !!item && item.clientMsgID === clientMsgID && (
+    item.seq > 0 || (item.status === MessageStatus.Succeed && !!item.serverMsgID)
+  )
+}
+
 /** OpenIM FullPath API 只要 POSIX 绝对路径，不能传 uni.chooseImage 的 file:// / _doc 临时路径 */
 function toNativeFullPath(filePath: string): string {
   let path = filePath || ''
@@ -1594,6 +1554,15 @@ async function sendCreatedMessage(
   message: MessageItem,
   options: SendCreatedMessageOptions = {},
 ): Promise<MessageItem> {
+  if (options.alreadyUploaded) {
+    const pictureMessage = coerceMessage(message) || message
+    if (
+      pictureMessage.contentType === MessageType.PictureMessage &&
+      pictureCandidateList(pictureMessage).some((url) => /^blob:/i.test(url))
+    ) {
+      throw new Error('图片地址已失效，请重新选择原图发送')
+    }
+  }
   // sessionType=3 必须填 groupID，填 recvID 会被 OpenIM 拒绝
   const method = options.alreadyUploaded ? IMMethods.SendMessageNotOss : IMMethods.SendMessage
   const groupID =
@@ -1639,6 +1608,12 @@ async function sendCreatedMessage(
         return await sendOnAppNative(method, params, message.clientMsgID, perAttemptTimeout, false)
       }
       const sent = await imCall<unknown>(method, params)
+      if (options.verifyReceipt) {
+        const item = coerceMessage(sent)
+        if (item?.status === MessageStatus.Failed) throw new Error('发送失败')
+        if (hasSendReceipt(item, message.clientMsgID)) return item
+        throw new IMCallError(SEND_WAIT_TIMEOUT, '图片转发结果待确认')
+      }
       if (!isMessageItem(sent) || sent.status === MessageStatus.Failed) {
         throw new Error('发送失败')
       }
@@ -1646,16 +1621,22 @@ async function sendCreatedMessage(
     } catch (err) {
       lastErr = err
       const code = err instanceof IMCallError ? err.code : undefined
-      // 超时/断线后同一条重试，SDK 常回 10204：对面其实已收到，按成功处理
-      if (isDuplicateSendError(err)) {
+      const duplicate = isDuplicateSendError(err)
+      if (duplicate && !options.verifyReceipt) {
         return { ...message, status: MessageStatus.Succeed }
       }
       if (epoch !== loginEpoch) break
+      const retryable = code !== undefined && RETRYABLE_SEND_CODES.has(code)
+      if (options.verifyReceipt && (duplicate || retryable)) {
+        const found = await findLocalMessage(target.conversationId, message.clientMsgID)
+        if (epoch !== loginEpoch) break
+        if (hasSendReceipt(found, message.clientMsgID)) return found
+      }
       // 库已经关了，原地重试还是 GetGroups database is closed。先重开再发这一条。
       if (!reopenedDatabase && attempt < attempts - 1 && isLocalDatabaseWriteError(err)) {
         reopenedDatabase = true
         try {
-          await recoverSdkSession(epoch)
+          await reopenClosedSdkDatabase()
         } catch (recoverErr) {
           lastErr = recoverErr instanceof Error ? recoverErr : lastErr
           break
@@ -1667,8 +1648,7 @@ async function sendCreatedMessage(
       const canRetry =
         attempt < attempts - 1 &&
         epoch === loginEpoch &&
-        code !== undefined &&
-        RETRYABLE_SEND_CODES.has(code)
+        (retryable || (duplicate && options.verifyReceipt))
       if (!canRetry) break
       const keepGoing = await waitToRetrySend(attempt, epoch)
       if (!keepGoing) break
@@ -1838,7 +1818,60 @@ function sendOnAppNative(
 }
 
 export async function sendTextMessage(target: IMTarget, text: string): Promise<MessageItem> {
+  // #ifdef H5
+  if (!isApp() && target.sessionType === SessionType.Single) {
+    const userId = normalizeBusinessUserId(businessUserIdFromIM(imUserId.value))
+    const peerUserId = normalizeBusinessUserId(
+      businessUserIdFromIM(target.recvId) || peerIdFromSingleConversation(target.conversationId, imUserId.value),
+    )
+    if (userId && peerUserId && userId !== peerUserId && (await pilotStatus(peerUserId)).conversations) {
+      const session = await ensureConversation(userId, peerUserId, target.conversationId)
+      if (session.bootstrap && !session.handle.record.bootstrapSent) {
+        await sendCustomDataMessage(target, JSON.stringify(session.bootstrap))
+        await markBootstrapSent(session.handle)
+      }
+      await waitForActive(session.handle)
+      const messageId = crypto.randomUUID()
+      const envelope = await encryptText(session.handle, messageId, text)
+      const sent = await sendCustomDataMessage(target, JSON.stringify(envelope), messageId)
+      // 发送层返回普通文本给现有占位气泡；线上传输仍是 CustomMessage 密文。
+      return {
+        ...sent,
+        clientMsgID: messageId,
+        contentType: MessageType.TextMessage,
+        content: text,
+        textElem: { content: text },
+      }
+    }
+  }
+  // #endif
   const message = await imCall<MessageItem>(IMMethods.CreateTextMessage, text)
+  return sendCreatedMessage(target, message)
+}
+
+/** 发送 E2EE Welcome / 密文等业务自定义消息。 */
+export async function sendCustomDataMessage(
+  target: IMTarget,
+  data: string,
+  clientMsgID?: string,
+): Promise<MessageItem> {
+  let message: MessageItem
+  try {
+    message = await imCall<MessageItem>(IMMethods.CreateCustomMessage, {
+      data,
+      description: '',
+      extension: '',
+    })
+  } catch {
+    message = await imCall<MessageItem>(IMMethods.CreateCustomMessage, {
+      Data: data,
+      Description: '',
+      Extension: '',
+    })
+  }
+  if (clientMsgID) {
+    message = { ...message, clientMsgID }
+  }
   return sendCreatedMessage(target, message)
 }
 
@@ -2235,7 +2268,10 @@ export async function sendImageMessage(target: IMTarget, filePath: string): Prom
   }
   // H5：HEIC / WebP / 超大图先压 jpeg；WebP 原样上传易触发 OSS Content-Type 签名不一致（表现像跨域）
   const { prepareImageFile } = await import('@/utils/file-upload')
-  let file = await pathToFile(filePath)
+  let file = await pathToFile(filePath).catch((error: unknown) => {
+    if (/^blob:/i.test(filePath)) throw new Error('图片地址已失效，请重新选择原图发送')
+    throw error
+  })
   try {
     file = await prepareImageFile(file, { fileName: `img_${Date.now()}.jpg`, maxBytes: 2_000_000 })
   } catch (e) {
@@ -3023,15 +3059,33 @@ function ensureFileSourceUrl(
 }
 
 /** 图片 URL 直发（收藏的图片 / 已上传图片不再二次上传） */
-export async function sendImageUrlMessage(target: IMTarget, url: string): Promise<MessageItem> {
-  const picture = { uuid: IMSDK.uuid(), type: 'image/jpeg', size: 0, width: 0, height: 0, url }
+export async function sendImageUrlMessage(
+  target: IMTarget,
+  url: string,
+  clientMsgID?: string,
+  uploadedPicture?: { uuid?: string; type?: string; size?: number; width?: number; height?: number },
+): Promise<MessageItem> {
+  url = url.trim()
+  if (!isSharedChatImageUrl(url)) throw new Error('图片地址已失效，请重新选择原图发送')
+  const picture = {
+    uuid: uploadedPicture?.uuid || IMSDK.uuid(),
+    type: uploadedPicture?.type || 'image/jpeg',
+    size: uploadedPicture?.size || 0,
+    width: uploadedPicture?.width || 0,
+    height: uploadedPicture?.height || 0,
+    url,
+  }
   const message = await imCall<MessageItem>(IMMethods.CreateImageMessageByURL, {
     sourcePath: url,
     sourcePicture: picture,
     bigPicture: picture,
     snapshotPicture: picture,
   })
-  return sendCreatedMessage(target, ensurePictureSourceUrl(message, url), { alreadyUploaded: true })
+  const image = ensurePictureSourceUrl(message, url)
+  return sendCreatedMessage(target, clientMsgID ? { ...image, clientMsgID } : image, {
+    alreadyUploaded: true,
+    verifyReceipt: !!clientMsgID,
+  })
 }
 
 /**
@@ -3849,7 +3903,7 @@ function resolveNoticeDisplayName(userId: string): string {
 }
 
 /** 本页里发送时间最早的一条，用作向更旧历史翻页的起点 */
-function oldestClientMsgID(list: MessageItem[]): string {
+export function oldestClientMsgID(list: MessageItem[]): string {
   let oldest = list[0]
   for (const item of list) {
     const time = Number(item.sendTime || 0)
@@ -4159,8 +4213,9 @@ export async function searchConversationMessagesPage(params: {
     return { messages: [], cursor, hasMore: false }
   }
 
-  // 不在这里把整个会话历史拉满。列表搜索只翻当前这一小段；
-  // 用户点进某个聊天的搜索页时，由那个页面单独预热这一份。
+  // 后台拉满保留上限，不挡首屏；已预热的可立刻内存补扫
+  if (isFirstPage) void ensureLocalConversationHistory(conversationID, SEARCH_HISTORY_CAP)
+
   const seen = new Set(cursor.seenIds)
   const pendingIds = new Set<string>()
   const pending = cursor.pending.filter((item) => {

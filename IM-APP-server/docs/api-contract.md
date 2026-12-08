@@ -1330,6 +1330,24 @@ OSS 模式要求 `size` 为 1～20 MiB（含边界，单位 byte）；签名有�
 
 ---
 
+## 端到端加密试点密钥包
+
+试点路由默认不注册。开启后：
+
+### POST `/api/v1/e2ee/key-packages/upload`
+
+需登录，且账号在试点名单内。请求体为 `deviceId`、`keyPackage`、`expiresAt`、`signature`。
+
+成功时 `data` 为：
+
+```json
+{ "packageHash": "64位十六进制", "available": 4 }
+```
+
+`available` 是该设备当前未领取且未过期的密钥包数量。客户端在未达到每日限额时把它补到不少于 4。
+
+---
+
 ## WebSocket
 
 唯一生产聊天连接是 `/api/v1/im/token` 返回的 OpenIM `wsAddr`。Go 后端不代理 OpenIM WebSocket。

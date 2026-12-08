@@ -39,7 +39,384 @@ tags:
   - name: OpenIM Webhook
     description: 仅供 OpenIM Server 回调
 
+  - name: E2EE Devices
+    description: 默认关闭的加密设备和 MLS 密钥包试点
+
 paths:
+  /api/v1/e2ee/key-packages/upload:
+    post:
+      tags: [E2EE Devices]
+      operationId: uploadE2EEKeyPackage
+      summary: 上传已授权设备签名的 MLS 公共密钥包
+      description: 设备签名绑定账号、设备、密钥包 SHA-256 及有效期。重复上传相同内容和有效期不会恢复已领取的密钥包。
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [deviceId, keyPackage, expiresAt, signature]
+              properties:
+                deviceId: { type: string, format: uuid }
+                keyPackage: { type: string, format: byte, description: Base64 编码的 MLS KeyPackage 消息，解码后最多 8192 字节 }
+                expiresAt: { type: integer, format: int64, description: Unix 秒，最多七天 }
+                signature: { type: string, format: byte, description: Base64 编码的 P-256 签名 r 拼接 s }
+      responses:
+        '200':
+          description: 已接受上传
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/E2EEDeviceResponse'
+                  - properties:
+                      data:
+                        type: object
+                        required: [packageHash, available]
+                        properties:
+                          packageHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+                          available: { type: integer, minimum: 0, description: 该设备当前未领取且未过期的密钥包数量。客户端保持不少于 4 份，直到达到每日上传限额。 }
+        '400': { description: 参数、请求格式或有效期无效 }
+        '401': { description: 登录会话无效 }
+        '403': { description: 设备未授权或签名无效 }
+        '404': { description: 试点未开启或当前账号不在名单中 }
+        '409': { description: 相同密钥包已绑定其他设备或有效期 }
+        '429': { description: 达到上传配额或请求过于频繁 }
+        '500': { description: 密钥包服务暂不可用 }
+  /api/v1/e2ee/key-packages/claim:
+    post:
+      tags: [E2EE Devices]
+      operationId: claimE2EEKeyPackage
+      summary: 领取一份已独立核对指纹的对方设备密钥包
+      description: 双方须在试点名单内、互为好友且未拉黑。申请设备签名绑定业务会话、目标设备、已核对指纹和请求号。继续满足授权和有效期时，同一申请设备的同一请求号返回原结果。
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [deviceId, peerUserId, peerDeviceId, peerKeyFingerprint, requestId, proofExpiresAt, signature]
+              properties:
+                deviceId: { type: string, format: uuid }
+                peerUserId: { type: string, format: uuid }
+                peerDeviceId: { type: string, format: uuid }
+                peerKeyFingerprint: { type: string, pattern: '^[0-9a-f]{64}$' }
+                requestId: { type: string, format: uuid }
+                proofExpiresAt: { type: integer, format: int64, description: Unix 秒，最多五分钟 }
+                signature: { type: string, format: byte, description: Base64 编码的 P-256 签名 r 拼接 s }
+      responses:
+        '200':
+          description: 原子领取成功。客户端核验指纹、设备签名及 MLS 密钥包后方可建会话。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/E2EEDeviceResponse'
+                  - properties:
+                      data:
+                        type: object
+                        required: [userId, deviceId, devicePublicKey, keyPackage, expiresAt, signature]
+                        properties:
+                          userId: { type: string, format: uuid }
+                          deviceId: { type: string, format: uuid }
+                          devicePublicKey: { type: string, format: byte, description: 未压缩 P-256 SEC1 公钥，Base64 编码 }
+                          keyPackage: { type: string, format: byte }
+                          expiresAt: { type: integer, format: int64 }
+                          signature: { type: string, format: byte }
+        '400': { description: 参数、请求格式或签名有效期无效 }
+        '401': { description: 登录会话无效 }
+        '403': { description: 关系、设备、指纹或签名校验失败 }
+        '404': { description: 试点未开启或当前账号不在名单中 }
+        '409': { description: 无可用包、原结果已过期或请求号关联其他目标 }
+        '429': { description: 达到领取配额或请求过于频繁 }
+        '500': { description: 密钥包服务暂不可用 }
+  /api/v1/e2ee/devices:
+    get:
+      tags: [E2EE Devices]
+      operationId: listE2EEDevices
+      summary: 查询自己的加密设备目录
+      description: 仅试点账号可用。可按设备 ID 查询本账号已撤销的设备状态。
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: deviceId
+          in: query
+          schema: { type: string, format: uuid }
+          description: 查询本账号指定设备。省略时返回待批准和已授权设备。
+      responses:
+        '200':
+          description: 设备目录
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/E2EEDeviceResponse'
+                  - properties:
+                      data:
+                        type: object
+                        required: [revision, devices]
+                        properties:
+                          revision: { type: integer, format: int64, minimum: 0 }
+                          devices:
+                            type: array
+                            items:
+                              type: object
+                              required: [deviceId, publicKey, status]
+                              properties:
+                                deviceId: { type: string, format: uuid }
+                                publicKey: { type: string, format: byte, description: Base64 编码的 65 字节 P-256 SEC1 公钥 }
+                                status: { type: string, enum: [pending, active, revoked] }
+        '400': { description: 此查询不接受业务参数 }
+        '401': { description: 登录凭证无效 }
+        '404': { description: 设备试点未开启或账号不在名单中 }
+        '500': { description: 设备操作暂不可用 }
+  /api/v1/e2ee/peer-devices:
+    get:
+      tags: [E2EE Devices]
+      operationId: listE2EEPeerDevices
+      summary: 查询好友已授权的加密设备
+      description: 双方必须都在设备试点名单中、互为好友、账号有效且未互相拉黑。仅返回 active 设备及其公钥 SHA-256 指纹，不缓存结果；客户端仍须把每个指纹与独立核验记录比对后才能领取对应 KeyPackage。
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: userId
+          in: query
+          required: true
+          description: 好友的业务账号 UUID。
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: 好友已授权设备目录
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'private, no-store' }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/E2EEDeviceResponse'
+                  - properties:
+                      data:
+                        type: object
+                        required: [peerUserId, revision, devices]
+                        properties:
+                          peerUserId: { type: string, format: uuid }
+                          revision: { type: integer, format: int64, minimum: 0 }
+                          devices:
+                            type: array
+                            items:
+                              type: object
+                              required: [deviceId, publicKey, fingerprint, status]
+                              properties:
+                                deviceId: { type: string, format: uuid }
+                                publicKey: { type: string, format: byte, description: Base64 编码的 65 字节 P-256 SEC1 公钥 }
+                                fingerprint: { type: string, pattern: '^[0-9a-f]{64}$', description: 公钥原始 65 字节的 SHA-256 小写十六进制值 }
+                                status: { type: string, enum: [active] }
+        '400': { description: 查询参数错误或包含额外业务参数 }
+        '401': { description: 登录会话无效 }
+        '404': { description: 试点未开启、账号不在名单中，或对方不是可用好友 }
+        '429': { description: 请求过于频繁 }
+        '500': { description: 设备目录暂不可用 }
+  /api/v1/e2ee/pilot:
+    get:
+      tags: [E2EE Devices]
+      operationId: getE2EEPilotStatus
+      summary: 查询当前账号的加密试点状态
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: 未加入试点时全部为 false；仅返回当前账号状态。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: integer }
+                  message: { type: string }
+                  data:
+                    type: object
+                    required: [enrolled, deviceReady, conversations]
+                    properties:
+                      enrolled: { type: boolean }
+                      deviceReady: { type: boolean, description: 已配置设备指纹，可尝试登记 }
+                      conversations: { type: boolean, description: 当前账号可访问会话试点接口 }
+        '400': { description: 请求不得包含参数或请求体 }
+        '401': { description: 登录会话无效 }
+        '503': { description: 无法读取试点配置 }
+  /api/v1/e2ee/conversations/proposals:
+    post:
+      tags: [E2EE Devices]
+      operationId: createE2EEConversationProposal
+      summary: 创建双方签名的 MLS transcript 会话提案
+      description: 双方必须是试点账号、互为好友且各有授权设备。服务端只保存 transcript 哈希和公钥签名，不保存会话秘密。提案五分钟有效。
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [deviceId, peerUserId, transcriptHash]
+              properties:
+                deviceId: { type: string, format: uuid }
+                peerUserId: { type: string, format: uuid }
+                transcriptHash: { type: string, pattern: '^[0-9a-f]{64}$', description: MLS transcript hash 的小写 SHA-256 十六进制值 }
+      responses:
+        '200': { description: 返回待签名的原始 signingPayload }
+        '400': { description: 参数或请求格式无效 }
+        '401': { description: 登录会话无效 }
+        '403': { description: 当前设备未授权 }
+        '404': { description: 试点未开启、对方不在试点或关系不可用 }
+        '409': { description: 会话状态已变化或已有相同有效策略 }
+        '429': { description: 请求过于频繁 }
+        '500': { description: 加密会话暂不可用 }
+  /api/v1/e2ee/conversations/proposals/detail:
+    get:
+      tags: [E2EE Devices]
+      operationId: getE2EEConversationProposal
+      summary: 读取双方签名的 MLS transcript 提案
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: proposalId
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: 返回与提案绑定的 signingPayload 和当前签名状态 }
+        '400': { description: 提案 ID 或请求格式无效 }
+        '401': { description: 登录会话无效 }
+        '404': { description: 提案、关系或试点不可用 }
+        '409': { description: 提案已过期或状态已变化 }
+        '500': { description: 加密会话暂不可用 }
+  /api/v1/e2ee/conversations/proposals/sign:
+    post:
+      tags: [E2EE Devices]
+      operationId: signE2EEConversationProposal
+      summary: 用当前授权设备签署 transcript 提案
+      description: 客户端必须先核对 signingPayload 中的双方账号、conversationId、transcriptHash、目录版本和有效期，再用设备 P-256 私钥对原始 JSON 字节做 SHA-256 ECDSA 签名。双方签名完成后策略才启用。
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [proposalId, deviceId, signature]
+              properties:
+                proposalId: { type: string, format: uuid }
+                deviceId: { type: string, format: uuid }
+                signature: { type: string, format: byte, description: Base64 编码的 64 字节 P-256 ECDSA 签名 }
+      responses:
+        '200': { description: 返回签名状态；双方签名后 status 为 active }
+        '400': { description: 参数或请求格式无效 }
+        '401': { description: 登录会话无效 }
+        '403': { description: 设备未授权或签名无效 }
+        '404': { description: 提案、关系或试点不可用 }
+        '409': { description: 提案已过期、目录已变化或签名设备不一致 }
+        '429': { description: 请求过于频繁 }
+        '500': { description: 加密会话暂不可用 }
+  /api/v1/e2ee/devices/challenges:
+    post:
+      tags: [E2EE Devices]
+      operationId: prepareE2EEDeviceChallenge
+      summary: 生成设备操作签名挑战
+      description: register 提供 publicKey，由待登记的设备签名。authorize 和 revoke 提供 actorDeviceId，由该已授权设备签名。deviceId 表示目标设备。
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, deviceId]
+              properties:
+                action: { type: string, enum: [register, authorize, revoke] }
+                deviceId: { type: string, format: uuid }
+                actorDeviceId: { type: string, format: uuid }
+                publicKey: { type: string, format: byte, description: Base64 编码的 65 字节 P-256 SEC1 公钥 }
+      responses:
+        '200':
+          description: 五分钟内有效的一次性挑战。同一目录发生变更后需重新申请。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/E2EEDeviceResponse'
+                  - properties:
+                      data:
+                        type: object
+                        required: [challengeId, signingPayload, challengeToken, expiresAt]
+                        properties:
+                          challengeId: { type: string, format: uuid }
+                          signingPayload: { type: string, format: byte, description: 核对内容后签名原始字节 }
+                          challengeToken: { type: string, format: byte, description: 服务端签发的挑战令牌，提交签名时原样传回 }
+                          expiresAt: { type: string, format: date-time }
+        '400': { description: 参数或请求格式无效 }
+        '401': { description: 登录凭证无效 }
+        '403': { description: 操作未授权 }
+        '404': { description: 设备试点未开启或账号不在名单中 }
+        '409': { description: 设备状态已变更 }
+        '429': { description: 设备达到上限或请求过于频繁 }
+        '500': { description: 设备操作暂不可用 }
+  /api/v1/e2ee/devices/register:
+    post:
+      tags: [E2EE Devices]
+      operationId: registerE2EEDevice
+      summary: 登记试点设备公钥
+      security: [{bearerAuth: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/E2EEDeviceProof'
+      responses:
+        '200':
+          $ref: '#/components/responses/E2EEDeviceChanged'
+        '400': { description: 参数或请求格式无效 }
+        '401': { description: 登录凭证无效 }
+        '403': { description: 设备未授权或签名无效 }
+        '404': { description: 设备试点未开启或账号不在名单中 }
+        '409': { description: 挑战已使用或过期或目录已变更 }
+        '429': { description: 设备达到上限或请求过于频繁 }
+        '500': { description: 设备操作暂不可用 }
+  /api/v1/e2ee/devices/authorize:
+    post:
+      tags: [E2EE Devices]
+      operationId: authorizeE2EEDevice
+      summary: 批准待授权设备
+      security: [{bearerAuth: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/E2EEDeviceProof'
+      responses:
+        '200':
+          $ref: '#/components/responses/E2EEDeviceChanged'
+        '400': { description: 参数或请求格式无效 }
+        '401': { description: 登录凭证无效 }
+        '403': { description: 设备未授权或签名无效 }
+        '404': { description: 设备试点未开启或账号不在名单中 }
+        '409': { description: 挑战已使用或过期或目录已变更 }
+        '429': { description: 设备达到上限或请求过于频繁 }
+        '500': { description: 设备操作暂不可用 }
+  /api/v1/e2ee/devices/revoke:
+    post:
+      tags: [E2EE Devices]
+      operationId: revokeE2EEDevice
+      summary: 撤销设备授权
+      security: [{bearerAuth: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/E2EEDeviceProof'
+      responses:
+        '200':
+          $ref: '#/components/responses/E2EEDeviceChanged'
+        '400': { description: 参数或请求格式无效 }
+        '401': { description: 登录凭证无效 }
+        '403': { description: 设备未授权或签名无效 }
+        '404': { description: 设备试点未开启或账号不在名单中 }
+        '409': { description: 挑战已使用或过期或目录已变更 }
+        '429': { description: 设备达到上限或请求过于频繁 }
+        '500': { description: 设备操作暂不可用 }
   /internal/admin/users/password/reset:
     post:
       operationId: resetUserPasswordByAdmin
@@ -2150,7 +2527,32 @@ components:
       description: OpenIM Webhook 回调密钥，由服务端配置，普通前端不得使用。
       schema: {type: string, format: password}
 
+  requestBodies:
+    E2EEDeviceProof:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [challengeToken, signature]
+            properties:
+              challengeToken: { type: string, format: byte }
+              signature: { type: string, format: byte, description: 签名为 Base64 编码的 64 字节 ECDSA P-256 SHA-256 r 拼接 s }
   responses:
+    E2EEDeviceChanged:
+      description: 设备目录已更新
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/E2EEDeviceResponse'
+              - properties:
+                  data:
+                    type: object
+                    required: [revision]
+                    properties:
+                      revision: { type: integer, format: int64, minimum: 1 }
     OKResponse:
       description: 操作成功
       content:
@@ -2350,6 +2752,13 @@ components:
       content: {application/json: {schema: {$ref: '#/components/schemas/ErrorEnvelope'}}}
 
   schemas:
+    E2EEDeviceResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: { type: integer, enum: [0] }
+        message: { type: string, enum: [ok] }
+        data: { type: object }
     APNsUnregisterRequest:
       type: object
       required: [deviceToken, environment]

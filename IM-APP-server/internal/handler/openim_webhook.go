@@ -1,10 +1,14 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
-	"im-app-server/internal/moderation"
+	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -14,6 +18,7 @@ import (
 
 	"im-app-server/internal/im"
 	"im-app-server/internal/infra"
+	"im-app-server/internal/moderation"
 	"im-app-server/internal/repository"
 	"im-app-server/internal/service"
 
@@ -26,6 +31,7 @@ const maxOpenIMWebhookBodyBytes = 64 << 10
 const (
 	openIMContentAtText = 106
 	openIMContentCard   = 108
+	openIMContentCustom = 110
 )
 
 // OpenIM @所有人 占位 userID
@@ -55,6 +61,10 @@ type openIMWebhookResponse struct {
 	NextCode   int    `json:"nextCode"`
 }
 
+type E2EEConversationPolicyReader interface {
+	PolicyForSend(context.Context, string, string) (repository.E2EEConversationPolicy, bool, error)
+}
+
 type OpenIMWebhookHandler struct {
 	Access       *service.IMWebhookAccess
 	Audit        *repository.IMAccessRepo
@@ -65,11 +75,14 @@ type OpenIMWebhookHandler struct {
 	AdminUser    string
 	AllowNets    []*net.IPNet
 	// Pusher 消息推送服务（日志桩或真实 APNs/FCM 通道），AfterMessage 回调时触发。
-	OfflinePusher service.PushService
-	Pusher        service.PushService
-	Moderation    *moderation.Client
-	Words         *repository.SensitiveWords
-	AccountActive func(context.Context, string) (bool, error)
+	OfflinePusher            service.PushService
+	Pusher                   service.PushService
+	Moderation               *moderation.Client
+	Words                    *repository.SensitiveWords
+	AccountActive            func(context.Context, string) (bool, error)
+	E2EEConversations        E2EEConversationPolicyReader
+	E2EEConversationsEnabled bool
+	E2EEPilot                E2EEPilotSource
 }
 
 func NewOpenIMWebhookHandler(
@@ -130,10 +143,195 @@ func (h *OpenIMWebhookHandler) BeforeSingle(c *gin.Context) {
 	if h.checkMessageRestriction(c, req, "c2c", senderID, receiverID) {
 		return
 	}
+	if h.checkE2EEConversation(c, req, senderID, receiverID) {
+		return
+	}
 	if h.checkWords(c, req, "c2c", senderID, receiverID) || h.checkModeration(c, req, "c2c", senderID, receiverID) {
 		return
 	}
 	c.JSON(http.StatusOK, allowWebhook())
+}
+
+type e2eeMessageEnvelope struct {
+	BusinessKey    string `json:"businessKey"`
+	Version        int    `json:"version"`
+	ConversationID string `json:"conversationId"`
+	MessageID      string `json:"messageId"`
+	// Native clients bind the MLS sender credential to the device identity.
+	// Keep this optional for older H5 envelopes; the receiving native client
+	// fails closed when it needs the field for MLS sender authentication.
+	SenderDeviceID  string `json:"senderDeviceId"`
+	TranscriptHash  string `json:"transcriptHash"`
+	PolicyRevision  int64  `json:"policyRevision"`
+	ProtocolMessage string `json:"protocolMessage"`
+}
+
+// Existing policies are enforced even after the feature flag or pilot list is
+// changed. The flag only controls creating new policies; policy read failures
+// fail closed so an active conversation cannot silently downgrade to plaintext.
+func (h *OpenIMWebhookHandler) checkE2EEConversation(c *gin.Context, req openIMWebhookMessage, senderID, receiverID string) bool {
+	if h.E2EEConversations == nil {
+		if !h.E2EEConversationsEnabled {
+			// Older handler instances may not wire the optional policy reader at
+			// all. Preserve their ordinary-message path while the feature is off.
+			return false
+		}
+		h.denyE2EEMessage(c, req, senderID, receiverID, "e2ee_policy_unavailable", "加密会话状态暂不可用")
+		return true
+	}
+	policy, exists, err := h.E2EEConversations.PolicyForSend(c.Request.Context(), senderID, receiverID)
+	if err != nil {
+		if !h.E2EEConversationsEnabled && errors.Is(err, repository.ErrE2EEPolicySchemaUnavailable) {
+			return false
+		}
+		h.denyE2EEMessage(c, req, senderID, receiverID, "e2ee_policy_unavailable", "加密会话状态暂不可用")
+		return true
+	}
+	if !exists {
+		return false
+	}
+	if h.E2EEPilot != nil {
+		keys, readErr := h.E2EEPilot(c.Request.Context())
+		if readErr != nil || !keys.allows(senderID) || !keys.allows(receiverID) {
+			h.denyE2EEMessage(c, req, senderID, receiverID, "e2ee_pilot_paused", "此加密会话的发送已暂停")
+			return true
+		}
+	}
+	if req.ContentType != openIMContentCustom {
+		h.denyE2EEMessage(c, req, senderID, receiverID, "e2ee_plaintext_rejected", "此会话已启用端到端加密，请更新客户端")
+		return true
+	}
+	envelope, ok := parseE2EEMessageEnvelope(req.Content)
+	if !ok || envelope.BusinessKey != "e2ee_message" || envelope.Version != 1 ||
+		envelope.ConversationID != policy.ConversationID || envelope.PolicyRevision != policy.PolicyRevision ||
+		envelope.TranscriptHash != policy.TranscriptHash || envelope.MessageID != req.ClientMsgID || len(envelope.MessageID) == 0 || len(envelope.MessageID) > 128 ||
+		len(envelope.ProtocolMessage) == 0 || len(envelope.ProtocolMessage) > 48<<10 {
+		h.denyE2EEMessage(c, req, senderID, receiverID, "e2ee_envelope_invalid", "加密消息无效或会话需要重新同步")
+		return true
+	}
+	wire, err := base64.StdEncoding.DecodeString(envelope.ProtocolMessage)
+	if err != nil || len(wire) == 0 || len(wire) > 36<<10 {
+		h.denyE2EEMessage(c, req, senderID, receiverID, "e2ee_payload_invalid", "加密消息格式无效")
+		return true
+	}
+	httpResponse := allowWebhook()
+	c.JSON(http.StatusOK, httpResponse)
+	return true
+}
+
+func (h *OpenIMWebhookHandler) denyE2EEMessage(c *gin.Context, req openIMWebhookMessage, senderID, receiverID, code, reason string) {
+	h.recordBeforeHookFailureWithCode(c.Request.Context(), req, "c2c", senderID, receiverID, code, reason)
+	c.JSON(http.StatusOK, denyWebhook(reason))
+}
+
+func parseE2EEMessageEnvelope(raw json.RawMessage) (e2eeMessageEnvelope, bool) {
+	var envelope e2eeMessageEnvelope
+	if len(raw) == 0 || len(raw) > maxOpenIMWebhookBodyBytes {
+		return envelope, false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var content string
+		if json.Unmarshal(trimmed, &content) != nil {
+			return envelope, false
+		}
+		trimmed = bytes.TrimSpace([]byte(content))
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return envelope, false
+	}
+	fields, ok := decodeUniqueJSONObject(trimmed)
+	if !ok {
+		return envelope, false
+	}
+	if data, exists := fields["data"]; exists && fields["businessKey"] == nil {
+		for key := range fields {
+			if key != "data" && key != "description" && key != "extension" {
+				return envelope, false
+			}
+		}
+		var nested string
+		if json.Unmarshal(data, &nested) != nil {
+			return envelope, false
+		}
+		return parseE2EEMessageEnvelope(json.RawMessage(nested))
+	}
+	if len(fields) != 7 && len(fields) != 8 {
+		return envelope, false
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return envelope, false
+	}
+	strict := json.NewDecoder(bytes.NewReader(encoded))
+	strict.DisallowUnknownFields()
+	if strict.Decode(&envelope) != nil || envelope.TranscriptHash == "" {
+		return envelope, false
+	}
+	hash, err := hex.DecodeString(envelope.TranscriptHash)
+	if err != nil || len(hash) != 32 || hex.EncodeToString(hash) != envelope.TranscriptHash || envelope.PolicyRevision <= 0 {
+		return envelope, false
+	}
+	return envelope, true
+}
+
+func decodeUniqueJSONObject(raw []byte) (map[string]json.RawMessage, bool) {
+	fields := make(map[string]json.RawMessage)
+	seen := make(map[string]struct{})
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil, false
+	}
+	for decoder.More() {
+		token, err = decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return nil, false
+		}
+		normalized := strings.ToLower(key)
+		if _, duplicate := seen[normalized]; duplicate {
+			return nil, false
+		}
+		seen[normalized] = struct{}{}
+		canonical := key
+		switch normalized {
+		case "businesskey":
+			canonical = "businessKey"
+		case "conversationid":
+			canonical = "conversationId"
+		case "messageid":
+			canonical = "messageId"
+		case "transcripthash":
+			canonical = "transcriptHash"
+		case "policyrevision":
+			canonical = "policyRevision"
+		case "protocolmessage":
+			canonical = "protocolMessage"
+		case "groupid":
+			canonical = "groupId"
+		case "senderdeviceid":
+			canonical = "senderDeviceId"
+		case "data":
+			canonical = "data"
+		case "description":
+			canonical = "description"
+		case "extension":
+			canonical = "extension"
+		}
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil {
+			return nil, false
+		}
+		fields[canonical] = value
+	}
+	if _, err = decoder.Token(); err != nil {
+		return nil, false
+	}
+	if err = decoder.Decode(new(any)); err != io.EOF {
+		return nil, false
+	}
+	return fields, true
 }
 
 func (h *OpenIMWebhookHandler) BeforeGroup(c *gin.Context) {
@@ -249,6 +447,10 @@ func containsAtAll(ids []string) bool {
 // recordBeforeHookFailure best-effort 记录一条 beforeSend 拒绝的失败记录。
 // 写库失败仅记日志、绝不阻断回调响应（拒绝语义已由 denyWebhook 保证）。
 func (h *OpenIMWebhookHandler) recordBeforeHookFailure(ctx context.Context, req openIMWebhookMessage, peerType, senderID, targetID, reason string) {
+	h.recordBeforeHookFailureWithCode(ctx, req, peerType, senderID, targetID, reason, reason)
+}
+
+func (h *OpenIMWebhookHandler) recordBeforeHookFailureWithCode(ctx context.Context, req openIMWebhookMessage, peerType, senderID, targetID, code, reason string) {
 	if h.Audit == nil {
 		return
 	}
@@ -266,7 +468,7 @@ func (h *OpenIMWebhookHandler) recordBeforeHookFailure(ctx context.Context, req 
 		TargetIMID:  targetIMID,
 		ContentType: req.ContentType,
 		Stage:       "blocked",
-		FailCode:    reason,
+		FailCode:    code,
 		FailMessage: reason,
 	}); err != nil {
 		log.Printf("openim webhook: record before-hook failure failed: %v", err)

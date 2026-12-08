@@ -7,21 +7,26 @@ import (
 )
 
 type Config struct {
-	AppEnvironment       string
-	StorageProvider      string
-	MigrationsMode       string
-	OSS                  OSSConfig
-	HTTPAddr             string
-	DatabaseURL          string
-	JWTSecret            string
-	DevSMSCode           string
-	RedisURL             string
-	MinIO                MinIOConfig
-	OpenIM               OpenIMConfig
-	APNs                 APNsConfig
-	IMInternalAPIKey     string
-	LegacyChatEnabled    bool
-	GroupMemberHardLimit int
+	APIProcessMode           string
+	AppEnvironment           string
+	StorageProvider          string
+	MigrationsMode           string
+	OSS                      OSSConfig
+	HTTPAddr                 string
+	DatabaseURL              string
+	JWTSecret                string
+	DevSMSCode               string
+	RedisURL                 string
+	MinIO                    MinIOConfig
+	OpenIM                   OpenIMConfig
+	APNs                     APNsConfig
+	IMInternalAPIKey         string
+	E2EEDevicesEnabled       bool
+	E2EEKeyPackagesEnabled   bool
+	E2EEConversationsEnabled bool
+	E2EEPilotDeviceKeys      string
+	LegacyChatEnabled        bool
+	GroupMemberHardLimit     int
 	// GroupMemberMax / DefaultGroupMaxMembers 非 0 时，覆盖「管理后台发布的」群成员上限。
 	//
 	// 群的实际上限 = min(groups.max_members, maxGroupMembers, GroupMemberHardLimit)。
@@ -133,8 +138,10 @@ func Load() Config {
 	ossRegion := getenv("OSS_REGION", "cn-hangzhou")
 	retentionGroups, retentionAllGroups, retentionScopeError := loadRetentionScope()
 	mobileSeatUser, mobileSeatScoped := os.LookupEnv("IM_APP_MOBILE_SEAT_USER")
+	e2eePilotEnabled := getenvBool("E2EE_PILOT_ENABLED", false)
 
 	return Config{
+		APIProcessMode:               strings.ToLower(strings.TrimSpace(getenv("API_PROCESS_MODE", "combined"))),
 		APNs:                         APNsConfig{Enabled: strings.EqualFold(getenv("APNS_ENABLED", "false"), "true"), KeyPath: getenv("APNS_KEY_PATH", ""), KeyID: getenv("APNS_KEY_ID", ""), TeamID: getenv("APNS_TEAM_ID", ""), Topic: getenv("APNS_TOPIC", ""), Environment: getenv("APNS_ENVIRONMENT", "sandbox")},
 		GroupRetentionMode:           strings.ToLower(strings.TrimSpace(getenv("GROUP_RETENTION_MODE", "visibility_only"))),
 		GroupRetentionAdapterURL:     strings.TrimSpace(getenv("GROUP_RETENTION_ADAPTER_URL", "")),
@@ -162,17 +169,21 @@ func Load() Config {
 			MediaProxyURL:   getenv("OSS_MEDIA_PROXY_URL", ""),
 			MediaSigningKey: getenv("OSS_MEDIA_SIGNING_KEY", ""),
 		},
-		HTTPAddr:               getenv("HTTP_ADDR", ":8080"),
-		DatabaseURL:            getenv("DATABASE_URL", "postgres://im:im123456@127.0.0.1:5433/im_app?sslmode=disable"),
-		JWTSecret:              getenv("JWT_SECRET", "im-local-dev-secret-change-me"),
-		IMInternalAPIKey:       getenv("IM_INTERNAL_API_KEY", ""),
-		LegacyChatEnabled:      getenvBool("LEGACY_CHAT_ENABLED", false),
-		GroupMemberHardLimit:   boundedPositiveInt("GROUP_MEMBER_HARD_LIMIT", 4000),
-		GroupMemberMax:         optionalPositiveInt("GROUP_MEMBER_MAX"),
-		DefaultGroupMaxMembers: optionalPositiveInt("DEFAULT_GROUP_MAX_MEMBERS"),
-		SeedDemo:               getenvBool("SEED_DEMO", false),
-		DevSMSCode:             getenv("DEV_SMS_CODE", ""),
-		RedisURL:               getenv("REDIS_URL", ""),
+		HTTPAddr:                 getenv("HTTP_ADDR", ":8080"),
+		DatabaseURL:              getenv("DATABASE_URL", "postgres://im:im123456@127.0.0.1:5433/im_app?sslmode=disable"),
+		JWTSecret:                getenv("JWT_SECRET", "im-local-dev-secret-change-me"),
+		IMInternalAPIKey:         getenv("IM_INTERNAL_API_KEY", ""),
+		E2EEDevicesEnabled:       e2eePilotEnabled && e2eeStageEnabled("E2EE_DEVICES_ENABLED"),
+		E2EEKeyPackagesEnabled:   e2eePilotEnabled && e2eeStageEnabled("E2EE_KEY_PACKAGES_ENABLED"),
+		E2EEConversationsEnabled: e2eePilotEnabled && e2eeStageEnabled("E2EE_CONVERSATIONS_ENABLED"),
+		E2EEPilotDeviceKeys:      getenv("E2EE_PILOT_DEVICE_KEYS", ""),
+		LegacyChatEnabled:        getenvBool("LEGACY_CHAT_ENABLED", false),
+		GroupMemberHardLimit:     boundedPositiveInt("GROUP_MEMBER_HARD_LIMIT", 4000),
+		GroupMemberMax:           optionalPositiveInt("GROUP_MEMBER_MAX"),
+		DefaultGroupMaxMembers:   optionalPositiveInt("DEFAULT_GROUP_MAX_MEMBERS"),
+		SeedDemo:                 getenvBool("SEED_DEMO", false),
+		DevSMSCode:               getenv("DEV_SMS_CODE", ""),
+		RedisURL:                 getenv("REDIS_URL", ""),
 		MinIO: MinIOConfig{
 			Endpoint:   getenv("MINIO_ENDPOINT", ""),
 			AccessKey:  getenv("MINIO_ACCESS_KEY", "minioadmin"),

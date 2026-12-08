@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { RefreshRight } from "@element-plus/icons-vue";
 
 import { AdminFeatures, getAdminFeaturesApi, putAdminFeaturesApi } from "@/api/modules/features";
+import EncryptionPilotSettings from "@/components/EncryptionPilotSettings.vue";
 
 type FeaturesForm = AdminFeatures.FeaturesConfig;
 
@@ -124,6 +125,7 @@ onMounted(() => {
           </el-form-item>
         </div>
       </el-form>
+      <EncryptionPilotSettings />
     </section>
   </div>
 </template>

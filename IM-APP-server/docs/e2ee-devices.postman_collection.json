@@ -1,0 +1,294 @@
+{
+  "info": {
+    "name": "易可聊加密设备与 MLS 密钥包试点",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "仅用于隔离试点。好友设备目录要求双方都在试点名单、互为好友且未拉黑。挑战及会话提案的 signingPayload 解码为原始字节，经设备核对后在设备上签名。双方签署相同 transcript 后，发送前回调才会要求使用匹配策略的 MLS 密文。"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:8080"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "deviceId",
+      "value": ""
+    },
+    {
+      "key": "actorDeviceId",
+      "value": ""
+    },
+    {
+      "key": "publicKey",
+      "value": ""
+    },
+    {
+      "key": "challengeToken",
+      "value": ""
+    },
+    {
+      "key": "signature",
+      "value": ""
+    },
+    {
+      "key": "keyPackage",
+      "value": ""
+    },
+    {
+      "key": "expiresAt",
+      "value": ""
+    },
+    {
+      "key": "peerUserId",
+      "value": ""
+    },
+    {
+      "key": "peerDeviceId",
+      "value": ""
+    },
+    {
+      "key": "peerKeyFingerprint",
+      "value": ""
+    },
+    {
+      "key": "requestId",
+      "value": ""
+    },
+    {
+      "key": "proofExpiresAt",
+      "value": ""
+    },
+    {
+      "key": "transcriptHash",
+      "value": ""
+    },
+    {
+      "key": "proposalId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "查询自己的目录",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/e2ee/devices"
+      }
+    },
+    {
+      "name": "查询自己的指定设备（包含撤销状态）",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/e2ee/devices?deviceId={{deviceId}}"
+      }
+    },
+    {
+      "name": "查询好友已授权设备目录",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/e2ee/peer-devices?userId={{peerUserId}}"
+      }
+    },
+    {
+      "name": "申请登记挑战",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/devices/challenges",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"action\": \"register\",\n  \"deviceId\": \"{{deviceId}}\",\n  \"publicKey\": \"{{publicKey}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "申请审批挑战",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/devices/challenges",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"action\": \"authorize\",\n  \"deviceId\": \"{{deviceId}}\",\n  \"actorDeviceId\": \"{{actorDeviceId}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "申请撤销挑战",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/devices/challenges",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"action\": \"revoke\",\n  \"deviceId\": \"{{deviceId}}\",\n  \"actorDeviceId\": \"{{actorDeviceId}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "提交登记签名",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/devices/register",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"challengeToken\": \"{{challengeToken}}\",\n  \"signature\": \"{{signature}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "提交审批签名",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/devices/authorize",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"challengeToken\": \"{{challengeToken}}\",\n  \"signature\": \"{{signature}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "提交撤销签名",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/devices/revoke",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"challengeToken\": \"{{challengeToken}}\",\n  \"signature\": \"{{signature}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "上传 MLS 密钥包",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/key-packages/upload",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceId\": \"{{deviceId}}\",\n  \"keyPackage\": \"{{keyPackage}}\",\n  \"expiresAt\": {{expiresAt}},\n  \"signature\": \"{{signature}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "原子领取 MLS 密钥包",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/key-packages/claim",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceId\": \"{{deviceId}}\",\n  \"peerUserId\": \"{{peerUserId}}\",\n  \"peerDeviceId\": \"{{peerDeviceId}}\",\n  \"peerKeyFingerprint\": \"{{peerKeyFingerprint}}\",\n  \"requestId\": \"{{requestId}}\",\n  \"proofExpiresAt\": {{proofExpiresAt}},\n  \"signature\": \"{{signature}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "创建单聊 transcript 提案",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/conversations/proposals",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"deviceId\": \"{{deviceId}}\",\n  \"peerUserId\": \"{{peerUserId}}\",\n  \"transcriptHash\": \"{{transcriptHash}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "读取当前账号的加密试点状态",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/e2ee/pilot"
+      }
+    },
+    {
+      "name": "读取单聊 transcript 提案",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/v1/e2ee/conversations/proposals/detail?proposalId={{proposalId}}"
+      }
+    },
+    {
+      "name": "签署单聊 transcript 提案",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{baseUrl}}/api/v1/e2ee/conversations/proposals/sign",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"proposalId\": \"{{proposalId}}\",\n  \"deviceId\": \"{{deviceId}}\",\n  \"signature\": \"{{signature}}\"\n}"
+        }
+      }
+    }
+  ]
+}

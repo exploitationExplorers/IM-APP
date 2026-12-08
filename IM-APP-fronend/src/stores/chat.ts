@@ -13,6 +13,7 @@ import {
   ensureIMLogin,
   getConversationList,
   getHistoryMessages,
+  oldestClientMsgID,
   getOneConversation,
   clearConversationMessages,
   hideConversation,
@@ -46,9 +47,13 @@ import {
   setConversationPinnedMessage,
   sendMessagePinSync,
   messagePinPayloadOf,
+  invalidateIMLoginCache,
+  waitForSync,
   isNotInGroupIMError,
-  isIMSyncPendingError,
 } from '@/utils/openim'
+// #ifdef H5
+import { isE2EEMessage, resolveIncomingMessage } from '@/utils/e2ee'
+// #endif
 import { quoteSummaryOf, quoteThumbOf } from '@/utils/format'
 import { mergeVideoContent } from '@/utils/chatMedia'
 import { groupRetention } from '@/utils/groupRetention'
@@ -111,7 +116,6 @@ export const useChatStore = defineStore('chat', () => {
   /** OpenIM 原始消息，引用 / 转发需要完整 MessageItem */
   const rawMessages = ref<Record<string, MessageItem>>({})
   const loading = ref(false)
-  const conversationLoadError = ref('')
   /** 会话是否已翻到最早一条 */
   const historyEnd = ref<Record<string, boolean>>({})
   /** OpenIM userID → 在线状态（0=离线 1=在线） */
@@ -134,9 +138,11 @@ export const useChatStore = defineStore('chat', () => {
    */
   let activeConversationId = ''
   let sessionGeneration = 0
-  let conversationLoadPromise: Promise<void> | null = null
-  let conversationRetryTimer: ReturnType<typeof setTimeout> | undefined
-  let conversationRetryDelay = 2000
+  /**
+   * 本机会话置顶意图。网页 SDK 后续推送常把 isPinned 写成 false，
+   * 这里记住用户刚刚的操作，直到换账号。
+   */
+  const pinHold = new Map<string, boolean>()
   let retentionTimer: ReturnType<typeof setTimeout> | undefined
 
   function sanitizeRetentionPreview(conv: Conversation): Conversation {
@@ -689,8 +695,38 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  async function resolveE2EEItems(items: MessageItem[]): Promise<MessageItem[]> {
+    // #ifdef H5
+    const userId = businessUserIdFromIM(imUserId.value)
+    if (!userId) return items
+    const resolved: MessageItem[] = []
+    for (const item of items) {
+      if (!isE2EEMessage(item)) {
+        resolved.push(item)
+        continue
+      }
+      try {
+        const result = await resolveIncomingMessage(userId, item)
+        if (result?.kind === 'message') resolved.push(result.item)
+      } catch (error) {
+        // Never render an E2EE envelope as a normal custom message or silently
+        // downgrade it to plaintext when a device/session is unavailable.
+        console.warn('[chat] E2EE message unavailable', error)
+        resolved.push({
+          ...item,
+          contentType: MessageType.TextMessage,
+          content: '加密消息暂不可用，请使用已登记的试点设备重新打开会话',
+          textElem: { content: '加密消息暂不可用，请使用已登记的试点设备重新打开会话' },
+        })
+      }
+    }
+    return resolved
+    // #endif
+    return items
+  }
+
   /** SDK 有时推单条，有时推数组；解析失败时不能让监听器抛错把后续消息吃掉 */
-  function ingestIncoming(raw: MessageItem | MessageItem[] | null) {
+  async function ingestIncoming(raw: MessageItem | MessageItem[] | null) {
     const source = Array.isArray(raw) ? raw : raw ? [raw] : []
     // App PascalCase 必须先归一，否则 clientMsgID/会话 id 为空会被静默丢弃
     const list = source
@@ -698,9 +734,18 @@ export const useChatStore = defineStore('chat', () => {
       .filter((item): item is MessageItem => !!item?.clientMsgID)
       .filter((item) => !groupRetention.removed(conversationIdOf(item), item))
     if (!list.length) return
-    list.forEach(appendMessage)
+    let resolved = list
+    // #ifdef H5
+    if (list.some(isE2EEMessage)) {
+      const generation = sessionGeneration
+      resolved = await resolveE2EEItems(list)
+      if (generation !== sessionGeneration) return
+    }
+    // #endif
+    if (!resolved.length) return
+    resolved.forEach(appendMessage)
     // 收到消息后统一尝试提示音：一批消息只响一次
-    maybeNotifyIncoming(list)
+    maybeNotifyIncoming(resolved)
   }
 
   /**
@@ -742,9 +787,16 @@ export const useChatStore = defineStore('chat', () => {
     incoming.forEach((conv) => {
       const idx = merged.findIndex((c) => c.id === conv.id)
       if (idx >= 0) merged[idx] = keepNewerPreview(merged[idx], conv)
-      else merged.push(conv)
+      else merged.push(applyPinHold(conv))
     })
     conversations.value = sortConversations(merged.filter(shouldShowConversation))
+  }
+
+  function applyPinHold(conv: Conversation): Conversation {
+    if (!pinHold.has(conv.id)) return conv
+    const held = pinHold.get(conv.id) === true
+    if (conv.pinned === held) return conv
+    return { ...conv, pinned: held }
   }
 
   /** SDK 会话预览偶发滞后时，不要把本地刚发出的 [图片] 盖回旧文本 */
@@ -767,6 +819,9 @@ export const useChatStore = defineStore('chat', () => {
         merged = { ...merged, unreadCount: 0 }
       }
     }
+    // 网页 SDK 的 setConversation 不会把 isPinned 写回本地缓存。
+    // 群发或新消息随后推来的会话快照带 isPinned:false，会把刚置顶的群打回原位。
+    merged = applyPinHold(merged)
     // 本地刚写入的置顶横幅优先于 SDK 尚未带回 ex 的会话快照
     const prevPinAt = prev.pinnedMessage?.pinnedAt || 0
     const nextPinAt = next.pinnedMessage?.pinnedAt || 0
@@ -938,8 +993,8 @@ export const useChatStore = defineStore('chat', () => {
   function subscribeRealtime() {
     unsubscribeRealtime()
     unsubscribers = [
-      onIMEvent<MessageItem>(IMEvents.OnRecvNewMessage, ingestIncoming),
-      onIMEvent<MessageItem[]>(IMEvents.OnRecvNewMessages, ingestIncoming),
+      onIMEvent<MessageItem>(IMEvents.OnRecvNewMessage, (item) => { void ingestIncoming(item) }),
+      onIMEvent<MessageItem[]>(IMEvents.OnRecvNewMessages, (items) => { void ingestIncoming(items) }),
       onIMEvent<unknown>(IMEvents.OnRecvCustomBusinessMessage, applyJoinRequestNotification),
       onIMEvent<ConversationItem[]>(IMEvents.OnConversationChanged, upsertConversations),
       onIMEvent<ConversationItem[]>(IMEvents.OnNewConversation, upsertConversations),
@@ -983,58 +1038,54 @@ export const useChatStore = defineStore('chat', () => {
     retentionTimer = undefined
   }
 
-  /** 登录预热、下拉刷新和同步事件共用一次读取，避免并发恢复同一个 SDK。 */
-  function loadConversations(): Promise<void> {
-    if (conversationLoadPromise) return conversationLoadPromise
-    const task = performConversationLoad()
-    conversationLoadPromise = task
-    const clear = () => {
-      if (conversationLoadPromise === task) conversationLoadPromise = null
-    }
-    void task.then(clear, clear)
-    return task
-  }
-
-  /** 同步事件可能迟到或丢失，超时后继续读现有 SDK，不触发 Logout/Login。 */
-  function retryConversationsAfterSync() {
-    if (conversationRetryTimer !== undefined) return
-    const generation = sessionGeneration
-    conversationRetryTimer = setTimeout(() => {
-      conversationRetryTimer = undefined
-      if (generation !== sessionGeneration) return
-      void loadConversations().catch(() => undefined)
-    }, conversationRetryDelay)
-    conversationRetryDelay = Math.min(conversationRetryDelay * 2, 30000)
-  }
-
-  async function performConversationLoad() {
-    const generation = sessionGeneration
-    if (conversationRetryTimer !== undefined) clearTimeout(conversationRetryTimer)
-    conversationRetryTimer = undefined
+  /**
+   * 拉会话列表。
+   *
+   * `localOnly`：同步进行中的轻量轮询用——只读本地库并刷新列表，
+   * 不做黑名单对账、退群校验、入群申请对账、在线状态订阅这些网络/额外开销，
+   * 也不在 10004 时重登（重登会关库，大账号要从头同步，比等下去更糟）。
+   */
+  async function loadConversations(options: { localOnly?: boolean } = {}) {
+    const localOnly = !!options.localOnly
     perfMarkStart('chat:load-conversations')
     loading.value = true
-    conversationLoadError.value = ''
     try {
       await ensureIMLogin()
-      if (generation !== sessionGeneration) return
       syncHiddenIdsFromStorage()
       syncBlockedPeerKeysFromStorage()
       // 黑名单对齐与拉会话并行：别串行等 blocked 再 getConversationList（图里那条常拖慢进首页）
-      const blockedSync = syncBlockedPeersFromServer()
+      const blockedSync = localOnly ? Promise.resolve() : syncBlockedPeersFromServer()
       subscribeRealtime()
-      // SDK 层统一处理资源未就绪与数据库恢复，避免这里只清缓存后复用异常原生会话。
-      const [list] = await Promise.all([getConversationList(), blockedSync])
-      if (generation !== sessionGeneration) return
+      let list
+      try {
+        ;[list] = await Promise.all([getConversationList(), blockedSync])
+      } catch (e) {
+        const msg = (e as Error)?.message || ''
+        if (msg.includes('10004') || msg.includes('10005')) {
+          // 轻量轮询不重登：等 OnSyncServerFinish 统一刷新即可
+          if (localOnly) return
+          invalidateIMLoginCache()
+          await ensureIMLogin()
+          syncHiddenIdsFromStorage()
+          syncBlockedPeerKeysFromStorage()
+          await waitForSync(5000)
+          const retryBlocked = syncBlockedPeersFromServer()
+          ;[list] = await Promise.all([getConversationList(), retryBlocked])
+        } else {
+          throw e
+        }
+      }
       // ★ 必须先对账再过滤：仍留在 exitedGroupIds 里的会话会被下面的 filter 直接筛掉，
       //   那样就永远没机会做成员校验恢复了（见 reconcileExitedGroups）。
-      await reconcileExitedGroups(list)
-      await groupRetention.sync(list.map((item) => String(item.conversationID || (item as unknown as Record<string, unknown>).ConversationID || '')))
-      if (generation !== sessionGeneration) return
+      if (!localOnly) {
+        await reconcileExitedGroups(list)
+        await groupRetention.sync(list.map((item) => String(item.conversationID || (item as unknown as Record<string, unknown>).ConversationID || '')))
+      }
       const prevById = new Map(conversations.value.map((c) => [c.id, c]))
       const mappedConversations = list.map((item) => {
         const mapped = decorateConversation(toConversation(item))
         const prev = prevById.get(mapped.id)
-        return prev ? keepNewerPreview(prev, mapped) : mapped
+        return prev ? keepNewerPreview(prev, mapped) : applyPinHold(mapped)
       })
       const legacyAdminJoinRequestIds = mappedConversations
         .filter(isLegacyAdminJoinRequestConversation)
@@ -1054,20 +1105,16 @@ export const useChatStore = defineStore('chat', () => {
         (conv) => reopenedIds.has(conv.id) && !visibleIds.has(conv.id) && shouldShowConversation(conv),
       )
       conversations.value = sortConversations([...visible, ...carried])
-      conversationRetryDelay = 2000
-      await reconcileJoinRequestHighlights()
-      refreshOnlineStatus().catch(() => undefined)
-      // 备注索引与通讯录分页解耦：拉全量备注后再盖一次会话标题
-      void useContactStore()
-        .ensureRemarkIndex()
-        .then(() => applyContactRemarks())
-    } catch (error) {
-      if (generation !== sessionGeneration) return
-      if (isIMSyncPendingError(error)) retryConversationsAfterSync()
-      else conversationLoadError.value = error instanceof Error ? error.message : '聊天记录加载失败，请下拉重试'
-      throw error
+      if (!localOnly) {
+        await reconcileJoinRequestHighlights()
+        refreshOnlineStatus().catch(() => undefined)
+        // 备注索引与通讯录分页解耦：拉全量备注后再盖一次会话标题
+        void useContactStore()
+          .ensureRemarkIndex()
+          .then(() => applyContactRemarks())
+      }
     } finally {
-      if (generation === sessionGeneration) loading.value = false
+      loading.value = false
       perfMarkEnd('chat:load-conversations')
     }
   }
@@ -1097,7 +1144,7 @@ export const useChatStore = defineStore('chat', () => {
     lastResyncAt = now
     resyncing = true
     try {
-      // loadConversations 内部已有登录、实时订阅，以及 SDK 资源恢复。
+      // loadConversations 内部已有 ensureIMLogin + subscribeRealtime + 10004/10005 重登重试
       await loadConversations()
       // 顺带把当前打开的会话补拉一次：内嵌的 room.vue 收不到页面级 onShow
       const active = activeConversationId
@@ -1315,10 +1362,11 @@ export const useChatStore = defineStore('chat', () => {
     perfMarkStart('chat:load-messages:sdk')
     const { messageList, isEnd } = await getHistoryMessages(conversationId, PAGE_SIZE)
     perfMarkEnd('chat:load-messages:sdk', `${messageList.length} msgs`)
-    messageList.forEach(rememberRaw)
+    const resolvedList = await resolveE2EEItems(messageList)
+    resolvedList.forEach(rememberRaw)
     const mapped = await withLatestCustomCard(
       conversationId,
-      messageList
+      resolvedList
         .filter((item) => !messagePinPayloadOf(item) && !groupRetention.removed(conversationId, item))
         .map(toChatMessage),
     )
@@ -1398,15 +1446,16 @@ export const useChatStore = defineStore('chat', () => {
     const { messageList, isEnd } = await getHistoryMessages(
       conversationId,
       PAGE_SIZE,
-      oldestLoadedMessageId(list),
+      list[0].id,
     )
     historyEnd.value = { ...historyEnd.value, [conversationId]: isEnd }
     if (!messageList.length) {
       perfMarkEnd('chat:load-more-messages', 'empty')
       return false
     }
-    messageList.forEach(rememberRaw)
-    const older = messageList.filter((item) => !messagePinPayloadOf(item) && !groupRetention.removed(conversationId, item)).map(toChatMessage)
+    const resolvedList = await resolveE2EEItems(messageList)
+    resolvedList.forEach(rememberRaw)
+    const older = resolvedList.filter((item) => !messagePinPayloadOf(item) && !groupRetention.removed(conversationId, item)).map(toChatMessage)
     if (!older.length) {
       perfMarkEnd('chat:load-more-messages', 'empty-mapped')
       return false
@@ -1425,53 +1474,54 @@ export const useChatStore = defineStore('chat', () => {
     return fresh.length > 0
   }
 
-  /**
-   * 搜索结果跳转：从当前列表往更早的历史翻，直到命中 clientMsgID。
-   * 命中后保留「目标及其之后的消息」，避免窗口裁剪把刚翻到的旧消息丢掉。
-   */
-  async function locateMessage(conversationId: string, clientMsgId: string): Promise<boolean> {
-    if (!conversationId || !clientMsgId) return false
-    const has = () => (messagesMap.value[conversationId] || []).some((m) => m.id === clientMsgId)
+  /** 从当前列表向前扫描，命中后一次合并，保留目标前后的连续历史。 */
+  async function locateMessage(
+    conversationId: string,
+    clientMsgId: string,
+    isCancelled?: () => boolean,
+  ): Promise<boolean> {
+    if (!conversationId || !clientMsgId || isCancelled?.()) return false
     if (!messagesMap.value[conversationId]?.length) {
       await loadMessages(conversationId)
     }
-    if (has()) return true
-    const maxPages = 20
-    for (let i = 0; i < maxPages; i++) {
-      if (historyEnd.value[conversationId]) return false
-      const list = messagesMap.value[conversationId] || []
-      const anchor = oldestLoadedMessageId(list)
-      if (!anchor) return false
-      const { messageList, isEnd } = await getHistoryMessages(conversationId, PAGE_SIZE, anchor)
-      historyEnd.value = { ...historyEnd.value, [conversationId]: isEnd }
-      if (!messageList.length) return false
-      messageList.forEach(rememberRaw)
-      const older = messageList.filter((item) => !messagePinPayloadOf(item) && !groupRetention.removed(conversationId, item)).map(toChatMessage)
-      const current = messagesMap.value[conversationId] || []
-      const currentIds = new Set(current.map((item) => item.id))
-      const merged = groupRetention.filter(conversationId, [...older.filter((item) => !currentIds.has(item.id)), ...current])
-      messagesMap.value = { ...messagesMap.value, [conversationId]: merged }
-      if (merged.some((m) => m.id === clientMsgId)) {
-        retainFromMessage(conversationId, clientMsgId)
-        return true
-      }
-      if (isEnd || merged.length > 500) return false
-    }
-    return false
-  }
+    if (isCancelled?.()) return false
+    const initial = messagesMap.value[conversationId] || []
+    if (initial.some((m) => m.id === clientMsgId)) return true
+    if (historyEnd.value[conversationId]) return false
 
-  function retainFromMessage(conversationId: string, clientMsgId: string) {
-    const list = messagesMap.value[conversationId] || []
-    const index = list.findIndex((m) => m.id === clientMsgId)
-    if (index <= 0) return
-    const removed = list.slice(0, index)
-    messagesMap.value = { ...messagesMap.value, [conversationId]: list.slice(index) }
+    let anchor = initial[0]?.id || ''
+    let isEnd = false
+    const visited = new Set<string>()
+    const older = new Map<string, MessageItem>()
+    while (anchor && !visited.has(anchor)) {
+      visited.add(anchor)
+      const page = await getHistoryMessages(conversationId, 50, anchor)
+      if (isCancelled?.()) return false
+      isEnd = page.isEnd
+      for (const item of page.messageList) {
+        if (item.clientMsgID && !messagePinPayloadOf(item)) older.set(item.clientMsgID, item)
+      }
+      if (older.has(clientMsgId) || isEnd) break
+      // 置顶同步等隐藏消息仍参与分页，H5 和 App 返回的页内顺序可能不同。
+      anchor = oldestClientMsgID(page.messageList)
+    }
+
+    const target = older.get(clientMsgId)
+    if (!target || groupRetention.removed(conversationId, target)) return false
+    const current = groupRetention.filter(conversationId, messagesMap.value[conversationId] || [])
+    const currentIds = new Set(current.map((item) => item.id))
+    const added: ChatMessage[] = []
     const nextRaw = { ...rawMessages.value }
-    removed.forEach((m) => {
-      delete nextRaw[m.id]
-    })
+    for (const item of older.values()) {
+      if (currentIds.has(item.clientMsgID) || groupRetention.removed(conversationId, item)) continue
+      added.push(toChatMessage(item))
+      nextRaw[item.clientMsgID] = item
+    }
+    const merged = [...added, ...current].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
     rawMessages.value = nextRaw
-    historyEnd.value = { ...historyEnd.value, [conversationId]: false }
+    messagesMap.value = { ...messagesMap.value, [conversationId]: merged }
+    if (isEnd) historyEnd.value = { ...historyEnd.value, [conversationId]: true }
+    return true
   }
 
   /** 已读是副作用，标记失败不该挡住会话展示；未读数下次拉列表会自愈 */
@@ -1577,11 +1627,16 @@ export const useChatStore = defineStore('chat', () => {
     const conv = conversations.value.find((c) => c.id === conversationId)
     if (!conv) return
     const next = !conv.pinned
-    // 乐观更新：先翻本地值，失败再回滚
+    const hadHold = pinHold.has(conversationId)
+    const prevHold = pinHold.get(conversationId)
+    // 乐观更新：先翻本地值，失败再回滚。hold 挡住随后到来的旧快照。
+    pinHold.set(conversationId, next)
     patchConversation(conversationId, { pinned: next })
     try {
       await setConversationPin(conversationId, next)
     } catch (e) {
+      if (hadHold && prevHold !== undefined) pinHold.set(conversationId, prevHold)
+      else pinHold.delete(conversationId)
       patchConversation(conversationId, { pinned: !next })
       throw new Error((e as Error)?.message || '置顶失败')
     }
@@ -2003,12 +2058,23 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   /** 发送已有 URL 的图片（收藏转发场景，不再二次上传） */
-  async function sendImageUrl(conversationId: string, url: string, senderId: string) {
+  async function sendImageUrl(
+    conversationId: string,
+    url: string,
+    senderId: string,
+    clientMsgID?: string,
+    uploadedPicture?: { uuid?: string; type?: string; size?: number; width?: number; height?: number },
+  ) {
     const target = targetOf(requireConversation(conversationId))
+    const placeholder = placeholderOf(conversationId, senderId, 'image', url)
+    if (clientMsgID) placeholder.id = `local_${clientMsgID}`
+    const alreadyInserted = !!messagesMap.value[conversationId]?.some((message) => message.id === placeholder.id)
+    if (alreadyInserted) replaceMessage(conversationId, placeholder.id, placeholder)
     await sendWithPlaceholder(
       conversationId,
-      placeholderOf(conversationId, senderId, 'image', url),
-      () => sendImageUrlMessage(target, url),
+      placeholder,
+      () => sendImageUrlMessage(target, url, clientMsgID, uploadedPicture),
+      alreadyInserted,
     )
   }
 
@@ -2142,12 +2208,7 @@ export const useChatStore = defineStore('chat', () => {
 
   function reset() {
     sessionGeneration++
-    if (conversationRetryTimer !== undefined) clearTimeout(conversationRetryTimer)
-    conversationRetryTimer = undefined
-    conversationRetryDelay = 2000
-    conversationLoadPromise = null
-    conversationLoadError.value = ''
-    loading.value = false
+    pinHold.clear()
     unsubscribeRealtime()
     conversations.value = []
     messagesMap.value = {}
@@ -2174,7 +2235,6 @@ export const useChatStore = defineStore('chat', () => {
     conversations,
     messagesMap,
     loading,
-    conversationLoadError,
     historyEnd,
     totalUnread,
     onlineStatus,
@@ -2233,18 +2293,4 @@ function sortConversations(list: Conversation[]): Conversation[] {
     if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
     return new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()
   })
-}
-
-/** 翻页必须从当前已加载的最早一条继续。时间相同则保持列表头部，避免把游标拨回更新的消息。 */
-function oldestLoadedMessageId(list: ChatMessage[]): string {
-  let oldest = list[0]
-  let oldestTime = Date.parse(oldest?.createdAt || '')
-  for (const item of list) {
-    const time = Date.parse(item.createdAt)
-    if (Number.isFinite(time) && (!Number.isFinite(oldestTime) || time < oldestTime)) {
-      oldest = item
-      oldestTime = time
-    }
-  }
-  return oldest?.id || ''
 }

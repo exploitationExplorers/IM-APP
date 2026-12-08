@@ -64,6 +64,8 @@ func BuildRouter(d Deps) *gin.Engine {
 			// 功能开关（MFA / 举报等）
 			auth.GET("/features", middleware.RequirePermission(rbacRepo, "system-limits.read"), d.MetaH.GetFeatures)
 			auth.PUT("/features", middleware.RequirePermission(rbacRepo, "system-limits.write"), d.MetaH.SetFeatures)
+			auth.GET("/e2ee/pilot", middleware.RequireActiveAdmin(rbacRepo.ActiveAdmin), middleware.RequirePermission(rbacRepo, "e2ee.pilot.read"), d.OpsH.GetE2EEPilot)
+			auth.POST("/e2ee/pilot", middleware.RequireActiveAdmin(rbacRepo.ActiveAdmin), middleware.RequirePermission(rbacRepo, "e2ee.pilot.write"), d.OpsH.SetE2EEPilot)
 			auth.PUT("/me/password", d.AuthH.ChangePassword)
 			auth.GET("/me/mfa", d.AuthH.MFAStatus)
 			auth.POST("/me/mfa/setup", d.AuthH.MFASetup)

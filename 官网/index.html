@@ -343,7 +343,6 @@
       </div>
       <h1 class="headline"><span data-t="title1"></span><span data-t="title2"></span></h1>
       <a class="pill" href="/app/">
-        <img id="storeIcon" src="assets/android.png" alt="">
         <span data-t="download"></span>
       </a>
       <a class="pill pill-lite" href="/">
@@ -436,10 +435,10 @@
         sub2: "多国手机号",
         title1: "随时保持联系",
         title2: "的即时通讯",
-        download: "立即下载",
+        download: "站外下载",
         web: "开启聊天快捷版",
         passion: "和好友、群组随时说上话",
-        tip: "下载页提供 iPhone 与 Android 安装包",
+        tip: "站外下载页提供 Android 安装包和旧版 iOS 安装包",
         f1a: "文字、图片、语音和文件",
         f1b: "日常聊天需要的内容都能发",
         f2a: "好友和群组",
@@ -472,10 +471,10 @@
         sub2: "Many countries",
         title1: "A messaging app",
         title2: "for staying in touch",
-        download: "Download",
+        download: "Download from website",
         web: "Open web chat",
         passion: "Message friends and groups anytime",
-        tip: "iPhone and Android installers are on the download page",
+        tip: "The download page provides the Android installer and the legacy iOS installer",
         f1a: "Text, photos, voice and files",
         f1b: "Send what you need in a conversation",
         f2a: "Friends and groups",
@@ -529,11 +528,6 @@
       });
     });
     document.addEventListener("click", function () { box.classList.remove("open"); });
-    var ua = navigator.userAgent || "";
-    var iPad = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
-    if (/iPhone|iPad|iPod/i.test(ua) || iPad) {
-      document.getElementById("storeIcon").src = "assets/apple.svg";
-    }
     apply();
   </script>
 </body>

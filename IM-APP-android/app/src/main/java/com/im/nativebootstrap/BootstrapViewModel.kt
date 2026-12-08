@@ -39,6 +39,8 @@ import com.im.nativebootstrap.core.SecureSessionStore
 import com.im.nativebootstrap.core.SessionPersistenceCodec
 import com.im.nativebootstrap.core.StoredIMSession
 import com.im.nativebootstrap.data.TokenPair
+import com.im.nativebootstrap.security.NativeE2EEController
+import com.im.nativebootstrap.security.NativeE2EEDeviceSetup
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -321,6 +323,19 @@ class BootstrapViewModel(application: Application) : AndroidViewModel(applicatio
         }
         return result
     }
+    internal suspend fun encryptionDeviceSetup(register: Boolean): NativeE2EEDeviceSetup? {
+        val tag = operation
+        val base = businessBaseURL
+        val userId = businessSession.currentProfile()?.businessUserId ?: return null
+        return withContext(Dispatchers.IO) {
+            val controller = NativeE2EEController(getApplication(), base, userId,
+                { businessSession.currentTokens()?.accessToken.orEmpty() }) { method, path, data, query ->
+                businessRequest(method, path, data, query, expectedOperation = tag).asJsonObject
+            }
+            controller.deviceSetup(register)
+        }.takeIf { operation == tag }
+    }
+
     private fun openBusinessChat(id:String,group:Boolean,title:String,avatar:String) {
         val tag=operation
         viewModelScope.launch {

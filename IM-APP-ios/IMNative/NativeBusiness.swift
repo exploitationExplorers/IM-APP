@@ -134,6 +134,17 @@ final class NativeBusinessContext {
     private let uploadTransport = URLSessionTransport()
     private var authentication: AuthResult
     var accessToken: String { authentication.accessToken }
+    /// The API session identifier is the JWT `jti` (older tokens used `id`).
+    /// It is needed for signed E2EE package claims and is never sent as a
+    /// substitute for the access token.
+    var sessionID: String {
+        let parts = authentication.accessToken.split(separator: ".")
+        guard parts.count > 1 else { return "" }
+        var value = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        value += String(repeating: "=", count: (4 - value.count % 4) % 4)
+        guard let data = Data(base64Encoded: value), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "" }
+        return (object["jti"] as? String) ?? (object["id"] as? String) ?? ""
+    }
     var refreshToken: String { authentication.refreshToken }
     var logoutWarning: String?
     private var refreshTask: Task<Void, Error>?

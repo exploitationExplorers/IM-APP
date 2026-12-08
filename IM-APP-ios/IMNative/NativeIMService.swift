@@ -111,6 +111,9 @@ final class NativeIMService {
     private let api: APIClient
     // SDK 认证失败不代表业务 owner 已退出；通讯录、资料及业务刷新仍可使用。
     lazy var business = NativeBusinessContext(account: account, configuration: configuration, ownerIsActive: { [weak self] in self?.isActive == true })
+    /// Native E2EE control plane. The MLS data plane remains fail-closed until the
+    /// shared OpenMLS artifact is linked; callers must check `supportsDataPlane`.
+    lazy var e2ee = NativeE2EEController(business: business)
     private let bridge = NativeOpenIMBridge()
     private let coordinator = SessionCoordinator()
     private var ticket: SessionTicket?
@@ -987,7 +990,8 @@ final class NativeIMService {
         if anchor.exhausted { return NativeHistoryPage(messages: [], isEnd: false, lastMinSeq: 0, isLocalPreview: true, localExhausted: true) }
         let timeout: UInt64 = cursor.isEmpty ? 10_000_000_000 : 25_000_000_000
         let result = try await call(timeout: timeout) { bridge.localHistory(conversation: conversation.id, position: anchor.position, page: anchor.page, count: historyPageSize, completion: $0) }
-        let items = (result["items"] as? [[String: Any]] ?? []).compactMap(Self.item)
+        let rawItems = await resolveIncomingE2EEItems(result["items"] as? [[String: Any]] ?? [])
+        let items = rawItems.compactMap(Self.item)
         let exhausted = result["localExhausted"] as? Bool ?? false
         try require(current)
         guard historyVersions[conversation.id] == version else { throw NativeChatError.inactive }
@@ -1022,7 +1026,8 @@ final class NativeIMService {
                 }
                 try self.require(current)
                 guard self.historyVersions[conversation.id] == version else { return }
-                let items = (result["items"] as? [[String: Any]] ?? []).compactMap(Self.item)
+                let rawItems = await self.resolveIncomingE2EEItems(result["items"] as? [[String: Any]] ?? [])
+                let items = rawItems.compactMap(Self.item)
                 let isEnd = result["isEnd"] as? Bool ?? false
                 if !isEnd && (items.isEmpty || (!cursor.isEmpty && items.allSatisfy { $0.id == cursor })) { throw NativeChatError.noCursor }
                 self.completedHistoryPages[conversation.id, default: [:]][cursor] = NativeHistoryPage(messages: items, isEnd: isEnd, lastMinSeq: (result["lastMinSeq"] as? NSNumber)?.intValue ?? 0)
@@ -1060,13 +1065,126 @@ final class NativeIMService {
             duration: (data["duration"] as? NSNumber)?.intValue ?? 0, byteCount: (data["mediaBytes"] as? NSNumber)?.int64Value,
             videoFormat: (data["videoType"] as? String).flatMap(ChatVideoFormat.init(openIMType:))) : nil
         let serialized = data["serialized"] as? String ?? ""
+        if type == 110, NativeE2EEWire.isE2EEControl(inMessage: serialized) {
+            guard let envelope = NativeE2EEWire.envelope(inMessage: serialized) else {
+                return ChatTextItem(id: id, senderID: data["senderID"] as? String ?? "", text: "[加密消息，无法验证]",
+                    timestamp: (data["timestamp"] as? NSNumber)?.int64Value ?? 0, status: status, seq: sequence,
+                    avatar: data["avatar"] as? String ?? "", senderName: data["senderName"] as? String ?? "",
+                    contentType: 110, isRead: data["isRead"] as? Bool ?? false, serialized: serialized)
+            }
+            if envelope.isWelcome { return nil }
+            guard envelope.isMessage,
+                  envelope.validateStructure(message: id) else {
+                return ChatTextItem(id: id, senderID: data["senderID"] as? String ?? "", text: "[加密消息，无法验证]",
+                    timestamp: (data["timestamp"] as? NSNumber)?.int64Value ?? 0, status: status, seq: sequence,
+                    avatar: data["avatar"] as? String ?? "", senderName: data["senderName"] as? String ?? "",
+                    contentType: 110, isRead: data["isRead"] as? Bool ?? false, serialized: serialized)
+            }
+            return ChatTextItem(id: id, senderID: data["senderID"] as? String ?? "", text: "[加密消息，当前设备无法解密]",
+                timestamp: (data["timestamp"] as? NSNumber)?.int64Value ?? 0, status: status, seq: sequence,
+                avatar: data["avatar"] as? String ?? "", senderName: data["senderName"] as? String ?? "",
+                contentType: 110, isRead: data["isRead"] as? Bool ?? false, serialized: serialized)
+        }
         return ChatTextItem(id: id, senderID: data["senderID"] as? String ?? "", text: (status == 4 ? nil : ChatSystemNotice.text(for: type, serialized: serialized)) ?? (data["text"] as? String ?? "[消息]"),
             timestamp: (data["timestamp"] as? NSNumber)?.int64Value ?? 0, status: status,
             seq: sequence, avatar: data["avatar"] as? String ?? "", senderName: data["senderName"] as? String ?? "", contentType: type,
             isRead: data["isRead"] as? Bool ?? false, serialized: serialized, media: media)
     }
 
+#if NATIVE_MLS_ENGINE
+    private func resolveIncomingE2EE(_ payload: [String: Any]) async -> [String: Any]? {
+        guard (payload["contentType"] as? NSNumber)?.intValue == 110,
+              let serialized = payload["serialized"] as? String,
+              let envelope = NativeE2EEWire.envelope(inMessage: serialized),
+              envelope.isWelcome || envelope.isMessage else { return payload }
+        let sender = payload["senderID"] as? String ?? ""
+        guard let messageID = payload["id"] as? String, !messageID.isEmpty else { return payload }
+        let sdkConversation = sdkConversationID(for: payload)
+        guard !sdkConversation.isEmpty, sdkConversation == envelope.conversationId else {
+            var rejected = payload
+            rejected["e2eeError"] = true
+            return rejected
+        }
+        if sender == imUserID {
+            guard let text = e2ee.outgoingPlaintext(messageID) else { return payload }
+            var resolved = payload
+            resolved["contentType"] = NSNumber(value: 101)
+            resolved["text"] = text
+            resolved["content"] = text
+            return resolved
+        }
+        // The local SDK event is already represented by the outbox. Replaying
+        // it through the receiver ratchet would consume the wrong epoch.
+        guard !sender.isEmpty else { return payload }
+        let peer = GroupVisibility.businessUserID(sender)
+        guard !peer.isEmpty else { return payload }
+        do {
+            let text = try await e2ee.resolveIncoming(envelope, conversationID: sdkConversation, messageID: messageID, senderUserID: peer)
+            guard let text else { return nil }
+            var resolved = payload
+            resolved["contentType"] = NSNumber(value: 101)
+            resolved["text"] = text
+            resolved["content"] = text
+            return resolved
+        } catch {
+            var rejected = payload
+            rejected["e2eeError"] = true
+            return rejected
+        }
+    }
+
+    private func sdkConversationID(for payload: [String: Any]) -> String {
+        let type = (payload["sessionType"] as? NSNumber)?.intValue ?? 0
+        let sender = payload["senderID"] as? String ?? ""
+        let source: String
+        if type == 3 {
+            source = payload["groupID"] as? String ?? ""
+        } else if sender == imUserID {
+            source = payload["recvID"] as? String ?? ""
+        } else {
+            source = sender
+        }
+        return bridge.conversationID(sessionType: type, sourceID: source)
+    }
+
+    private func resolveIncomingE2EEItems(_ values: [[String: Any]]) async -> [[String: Any]] {
+        var resolved: [[String: Any]] = []
+        resolved.reserveCapacity(values.count)
+        for value in values {
+            if let item = await resolveIncomingE2EE(value) { resolved.append(item) }
+        }
+        return resolved
+    }
+#else
+    private func resolveIncomingE2EE(_ payload: [String: Any]) async -> [String: Any]? { payload }
+    private func resolveIncomingE2EEItems(_ values: [[String: Any]]) async -> [[String: Any]] { values }
+#endif
+
     func send(_ text: String, to conversation: NativeConversation, onPersisted: (() -> Void)? = nil) async throws {
+#if NATIVE_MLS_ENGINE
+        if conversation.type == 1, e2ee.supportsDataPlane {
+            let peerBusinessID = GroupVisibility.businessUserID(conversation.target)
+            guard !peerBusinessID.isEmpty else { throw NativeChatError.invalidMessage }
+            if peerBusinessID != business.userID, try await e2ee.status(peerUserID: peerBusinessID).conversations {
+                let owner = generation
+                let messageID = UUID().uuidString.lowercased()
+                var prepared = try await e2ee.prepareOutgoingText(text, conversationID: conversation.id, peerUserID: peerBusinessID, messageID: messageID)
+                guard generation == owner else { throw CancellationError() }
+                if let welcome = prepared.welcome {
+                    guard let custom = bridge.createCustom(try prepared.serializedEnvelope(welcome)) else { throw NativeChatError.invalidMessage }
+                    try await sendPrepared(custom, to: conversation)
+                    try await e2ee.waitForActive(conversationID: conversation.id, peerUserID: peerBusinessID)
+                    guard generation == owner else { throw CancellationError() }
+                    prepared = try await e2ee.prepareOutgoingText(text, conversationID: conversation.id, peerUserID: peerBusinessID, messageID: messageID)
+                }
+                guard generation == owner else { throw CancellationError() }
+                guard let encrypted = prepared.ciphertext, encrypted.messageId == messageID,
+                      let custom = bridge.createCustom(try prepared.serializedEnvelope(encrypted), clientMessageID: messageID) else { throw NativeChatError.invalidMessage }
+                try await sendPrepared(custom, to: conversation, onPersisted: onPersisted)
+                return
+            }
+        }
+#endif
         guard let data = bridge.createText(text) else { throw NativeChatError.invalidMessage }
         try await sendPrepared(data, to: conversation, onPersisted: onPersisted)
     }
@@ -2350,7 +2468,8 @@ final class NativeIMService {
             if conversations == previous { return }
             if !conversations.isEmpty { cancelEmptyConversationReload() }
         case "message":
-            if let item = Self.item(payload) {
+            let resolvedPayload = await resolveIncomingE2EE(payload)
+            if let item = resolvedPayload.flatMap(Self.item) {
                 let type = (payload["sessionType"] as? NSNumber)?.intValue ?? 0
                 let target = type == 3 ? payload["groupID"] as? String : (item.senderID == imUserID ? payload["recvID"] as? String : item.senderID)
                 var matching = conversations.filter { $0.type == type && $0.target == target }

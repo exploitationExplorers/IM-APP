@@ -263,12 +263,17 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
 
 - (void)localConversationTarget:(NSString *)target type:(NSInteger)type completion:(NativeIMResult)completion {
     if ((type != 1 && type != 3) || !target.length) { completion(nil, NativeError(-1)); return; }
-    NSString *conversationID = [OIMManager.manager getConversationIDBySessionType:(OIMConversationType)type sourceID:target];
+    NSString *conversationID = [self conversationIDForSession:type sourceID:target];
     if (!conversationID.length) { completion(nil, NativeError(-1)); return; }
     [OIMManager.manager getMultipleConversation:@[conversationID] onSuccess:^(NSArray<OIMConversationInfo *> *items) {
         OIMConversationInfo *item = items.firstObject;
         completion([item.conversationID isEqualToString:conversationID] ? ConversationData(item) : @{}, nil);
     } onFailure:^(NSInteger code, NSString *msg) { completion(nil, NativeError(code)); }];
+}
+
+- (NSString *)conversationIDForSession:(NSInteger)type sourceID:(NSString *)sourceID {
+    if ((type != 1 && type != 3) || sourceID.length == 0) return @"";
+    return [OIMManager.manager getConversationIDBySessionType:(OIMConversationType)type sourceID:sourceID] ?: @"";
 }
 
 - (void)historyConversation:(NSString *)conversation cursor:(NSString *)cursor count:(NSInteger)count completion:(NativeIMResult)completion {
@@ -342,6 +347,13 @@ static NSArray *ConversationList(NSArray<OIMConversationInfo *> *list) {
 - (NSDictionary *)createCustom:(NSString *)data {
     OIMMessageInfo *message = [OIMMessageInfo createCustomMessage:data extension:@"" description:@""];
     return message.clientMsgID.length ? MessageData(message) : nil;
+}
+
+- (NSDictionary *)createCustom:(NSString *)data clientMessageID:(NSString *)clientMessageID {
+    OIMMessageInfo *message = [OIMMessageInfo createCustomMessage:data extension:@"" description:@""];
+    if (!message.clientMsgID.length || !clientMessageID.length) return nil;
+    message.clientMsgID = clientMessageID;
+    return MessageData(message);
 }
 
 - (void)patchPin:(NSString *)conversation payload:(NSString *)payload completion:(NativeIMResult)completion {

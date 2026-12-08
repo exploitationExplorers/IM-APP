@@ -371,6 +371,7 @@ class ChatController(
         coordinator.storeOpening(t)
         emit(ChatState(sessionTag=sessionTag,connection=ConnectionState.CONNECTING))
         try {
+            gateway.useBusinessAPI(environment, identity.businessUserId, token)
             val directory=AccountStorage.directory(root,environment,identity.businessUserId,identity.imUserId)
             val owner=AccountStorage.key(environment,identity.businessUserId,identity.imUserId)
             outbox=PersistentOutbox(File(directory,"app-outbox.json"),owner)

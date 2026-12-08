@@ -1,0 +1,20 @@
+{
+  "name": "im-app-e2ee-prototype",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test mls.test.mjs",
+    "test:openim": "node openim-smoke.mjs",
+    "test:interop": "node --test openmls.test.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.3.0",
+    "ts-mls": "1.6.4"
+  },
+  "devDependencies": {
+    "playwright-core": "1.56.1"
+  }
+}

@@ -193,7 +193,9 @@ final class NativeSecurityController: UIViewController {
     private let scroll = UIScrollView(); private let phoneLabel = UILabel(); private let phoneValue = UILabel(); private let divider = UIView(); private let heading = UILabel(); private let oldLabel = UILabel()
     private let first = UITextField(); private let second = UITextField(); private let button = UIButton(type: .system)
     private var oldPassword: String?; private var task: Task<Void, Never>?
-    init(context: NativeBusinessContext) { self.context = context; step = context.profile.hasPassword ? 0 : 1; super.init(nibName: nil, bundle: nil); title = step == 0 ? "安全" : "重置密码" }
+    private let encryption: NativeE2EEController
+    private var encryptionTask: Task<Void, Never>?
+    init(context: NativeBusinessContext, encryption: NativeE2EEController) { self.context = context; self.encryption = encryption; step = context.profile.hasPassword ? 0 : 1; super.init(nibName: nil, bundle: nil); title = step == 0 ? "安全" : "重置密码" }
     required init?(coder: NSCoder) { fatalError("不使用 Storyboard") }
     override func viewDidLoad() {
         super.viewDidLoad(); view.backgroundColor = NativeUITheme.surface; scroll.keyboardDismissMode = .interactive; view.addSubview(scroll)
@@ -203,7 +205,49 @@ final class NativeSecurityController: UIViewController {
         button.setTitleColor(.white, for: .normal); button.addTarget(self, action: #selector(save), for: .touchUpInside)
         navigationItem.leftBarButtonItem = UIBarButtonItem(image: NativeUITheme.image("uni_icon_back"), style: .plain, target: self, action: #selector(back)); configure()
     }
-    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); navigationController?.setNavigationBarHidden(false, animated: animated) }
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
+        encryptionTask?.cancel()
+        encryptionTask = Task { [weak self, encryption] in
+            do {
+                let status = try await encryption.status()
+                guard !Task.isCancelled, let self else { return }
+                navigationItem.rightBarButtonItem = status.enrolled
+                    ? UIBarButtonItem(title: "加密设备", style: .plain, target: self, action: #selector(openEncryptionDevice)) : nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.navigationItem.rightBarButtonItem = nil
+            }
+        }
+    }
+
+    @objc private func openEncryptionDevice() { showEncryptionDevice(register: false) }
+
+    private func showEncryptionDevice(register: Bool) {
+        view.endEditing(true)
+        navigationItem.rightBarButtonItem?.isEnabled = false
+        encryptionTask?.cancel()
+        encryptionTask = Task { [weak self, encryption] in
+            do {
+                let setup = try await encryption.deviceSetup(register: register)
+                guard let self, !Task.isCancelled, navigationController?.topViewController === self else { return }
+                navigationItem.rightBarButtonItem?.isEnabled = true
+                guard let setup else { navigationItem.rightBarButtonItem = nil; return }
+                let alert = UIAlertController(title: "加密设备", message: setup.state.label + "\n\n" + setup.fingerprint, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "复制指纹", style: .default) { _ in UIPasteboard.general.string = setup.fingerprint })
+                if setup.state == .ready {
+                    alert.addAction(UIAlertAction(title: "登记设备", style: .default) { [weak self] _ in self?.showEncryptionDevice(register: true) })
+                }
+                alert.addAction(UIAlertAction(title: "关闭", style: .cancel))
+                present(alert, animated: true)
+            } catch {
+                guard let self, !Task.isCancelled, navigationController?.topViewController === self else { return }
+                navigationItem.rightBarButtonItem?.isEnabled = true
+                showNativeNotice(error.localizedDescription)
+            }
+        }
+    }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews(); let r = view.bounds.width / 750, left = 40 * r, width = view.bounds.width - 80 * r, top = view.safeAreaInsets.top
         let keyboard = view.keyboardLayoutGuide.layoutFrame.minY; let bottom = min(view.bounds.height - view.safeAreaInsets.bottom, keyboard)
@@ -226,7 +270,7 @@ final class NativeSecurityController: UIViewController {
             else { guard value.count >= 6, value == second.text else { return }; var body: [String: JSONValue] = ["password": .string(value)]; if let old = oldPassword { body["oldPassword"] = .string(old) }; try await context.change("me/password", method: "PUT", body: body); try await context.refreshProfile(); try Task.checkCancellation(); oldPassword = nil; first.text = ""; second.text = ""; step = 0; configure(); showNativeNotice("密码已更新。") }
         } catch { if !Task.isCancelled, navigationController?.topViewController === self { showNativeNotice(error.localizedDescription) } } }
     }
-    override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); if isMovingFromParent || isBeingDismissed { task?.cancel(); oldPassword = nil; first.text = ""; second.text = "" } }
+    override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); if isMovingFromParent || isBeingDismissed { task?.cancel(); encryptionTask?.cancel(); oldPassword = nil; first.text = ""; second.text = "" } }
 }
 
 @MainActor

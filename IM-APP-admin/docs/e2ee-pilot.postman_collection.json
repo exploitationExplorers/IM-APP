@@ -1,0 +1,29 @@
+{
+  "info": {
+    "name": "易可聊管理端 · 加密试点",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{adminToken}}", "type": "string" }]
+  },
+  "variable": [
+    { "key": "adminBaseUrl", "value": "http://127.0.0.1:8081/api/admin/v1" },
+    { "key": "adminToken", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "查看加密试点",
+      "request": { "method": "GET", "url": "{{adminBaseUrl}}/e2ee/pilot" }
+    },
+    {
+      "name": "关闭加密试点并清空名单",
+      "request": {
+        "method": "POST",
+        "url": "{{adminBaseUrl}}/e2ee/pilot",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"enabled\": false,\n  \"accounts\": [],\n  \"reason\": \"隔离环境验证后停用\"\n}" }
+      }
+    }
+  ]
+}

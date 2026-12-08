@@ -60,7 +60,7 @@ function openLegalDocument(kind: 'agreement' | 'privacy') {
     <view class="content">
       <image
         class="logo"
-        src="/static/auth/icon-256.png"
+        src="/static/logo/logo.png"
         mode="aspectFit"
       />
       <text class="name">

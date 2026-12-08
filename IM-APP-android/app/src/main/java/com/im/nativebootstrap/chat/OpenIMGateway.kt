@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import com.im.nativebootstrap.PerfLog
 import com.im.nativebootstrap.data.APIRequest
+import com.im.nativebootstrap.data.NativeAPI
 import com.im.nativebootstrap.data.URLConnectionTransport
 import com.google.gson.Gson
 import com.google.gson.JsonArray
@@ -31,6 +32,8 @@ import com.im.nativebootstrap.media.parseObject
 import com.im.nativebootstrap.media.obj
 import com.im.nativebootstrap.media.string
 import com.im.nativebootstrap.media.number
+import com.im.nativebootstrap.security.NativeE2EEController
+import com.im.nativebootstrap.security.NativeE2EEWire
 import com.google.gson.JsonParser
 
 /** SDK 回调在主线程；模型映射按账号顺序在工作线程完成，换账号时立即切走旧队列。 */
@@ -75,6 +78,21 @@ class OpenIMGateway(private val application:Application):ChatGateway {
 
     private var mobileDeliveryToken: String? = null
     private var mobileDeliveryBaseURL = ""
+    private var businessBaseURL = ""
+    private var businessToken = ""
+    private var businessUserID = ""
+    @Volatile private var e2eeController: NativeE2EEController? = null
+
+    override fun useBusinessAPI(baseURL: String, businessUserID: String, token: String) {
+        businessBaseURL = baseURL.trimEnd('/')
+        this.businessUserID = businessUserID
+        businessToken = token
+        e2eeController = NativeE2EEController(application, businessBaseURL, businessUserID, { businessToken }) { method, path, body, query ->
+            val value = NativeAPI(businessBaseURL).businessRequest(method, path, businessToken, body, query)
+            if (!value.isJsonObject) error("加密接口返回格式无效")
+            value.asJsonObject
+        }
+    }
 
     override fun useMobileDelivery(baseURL: String, token: String?) {
         val path = URI(baseURL).resolve("/api/v1/")
@@ -170,10 +188,13 @@ class OpenIMGateway(private val application:Application):ChatGateway {
                 override fun onRecvGroupMessageReadReceipt(receipt:GroupMessageReceipt?) { events.read(receipt?.groupMessageReadInfo.orEmpty().filter { it.hasReadCount>0 }.mapNotNull { it.clientMsgID?.takeIf(String::isNotEmpty) }) }
                 override fun onRecvMessageRevokedV2(info:RevokedInfo?) { info?.clientMsgID?.takeIf { it.isNotBlank() }?.let { events.tombstone(it,false,info.revokerID.orEmpty(),info.revokerNickname.orEmpty()) } }
                 override fun onMsgDeleted(message:Message?) { message?.clientMsgID?.takeIf { it.isNotBlank() }?.let { events.tombstone(it,true,"","") } }
-                override fun onRecvNewMessage(message:Message?) { message?.let { enqueueRealtime(it,events) } }
+                override fun onRecvNewMessage(message:Message?) { message?.let { enqueueRealtime(mappingOwner,it,events) } }
                 override fun onRecvOfflineNewMessage(messages:MutableList<Message>?) {
-                    val items=messages.orEmpty().mapNotNull { prepareIncoming(it,events) }
-                    if(items.isNotEmpty())events.messages(items)
+                    val incoming=messages.orEmpty().toList()
+                    conversationMapping.execute(mappingOwner) { active ->
+                        val items=incoming.mapNotNull { prepareIncoming(it,events) }
+                        if(active()&&items.isNotEmpty())events.messages(items)
+                    }
                 }
             })
             client.groupManager.setOnGroupListener(object:OnGroupListener {
@@ -202,6 +223,21 @@ class OpenIMGateway(private val application:Application):ChatGateway {
         if(message.contentType in 1501..1520&&target.sessionType==3)events.groupChanged(target.groupId)
         if(message.contentType==110) {
             val payload=runCatching { JsonParser.parseString(message.customElem?.data.orEmpty()).asJsonObject }.getOrNull()
+            if(payload?.string("businessKey")?.startsWith("e2ee_")==true) {
+                if (e2eeController?.supportsDataPlane == true && message.sendID != userId) {
+                    val senderBusinessID = runCatching { businessUserIDForIM(message.sendID.orEmpty()) }.getOrNull().orEmpty()
+                    if (senderBusinessID.isNotBlank()) {
+                        val resolved = runCatching {
+                            e2eeController?.resolveIncoming(payload.toString(), target.conversationId, message.clientMsgID.orEmpty(), senderBusinessID)
+                        }.getOrNull()
+                        if (resolved != null) {
+                            message.contentType = 101
+                            message.textElem = TextElem().apply { content = resolved }
+                        } else if (payload.string("businessKey") == "e2ee_welcome") return null
+                    }
+                } else if(payload.string("businessKey")=="e2ee_welcome") return null
+                return target to map(message)
+            }
             if(payload?.string("businessKey","BusinessKey")=="message_pin") {
                 val stamp=(if(message.sendTime>0)message.sendTime else message.createTime).let { if(it<10_000_000_000L)it*1000 else it }
                 val value=if(payload.string("action","Action")=="unpin") null else PinnedChatMessage(payload.string("clientMsgID","ClientMsgID"),payload.string("preview","Preview"),payload.string("senderNickname","SenderNickname"),payload.string("messageType","MessageType").ifEmpty { "text" },"shared",stamp).takeIf { it.clientMsgID.isNotBlank() }
@@ -213,14 +249,67 @@ class OpenIMGateway(private val application:Application):ChatGateway {
         }
         return target to map(message)
     }
-    private fun enqueueRealtime(message:Message,events:ChatEvents) {
-        val item=prepareIncoming(message,events) ?: return
-        synchronized(liveLock) {
-            liveEvents=events
-            liveBatch.add(item)
-            if(!liveScheduled) {
-                liveScheduled=true
-                liveHandler.postDelayed(flushLive,LIVE_BATCH_MS)
+
+    private fun historyPage(page: AdvancedMessage): Result<HistoryPage> {
+        page.messageList?.forEach(::decryptStored)
+        return OpenIMHistoryResults.page(page, ::map).map { value ->
+            value.copy(messages = value.messages.filterNot { message ->
+                val raw = runCatching { JsonParser.parseString(message.serialized).asJsonObject }.getOrNull() ?: return@filterNot false
+                val data = raw.obj("customElem", "CustomElem")?.field("data", "Data")?.takeIf { it.isJsonPrimitive }?.asString
+                runCatching { JsonParser.parseString(data).asJsonObject.string("businessKey") }.getOrNull() == "e2ee_welcome"
+            })
+        }
+    }
+
+    private fun isE2EEWelcome(message: Message): Boolean {
+        val payload = runCatching { JsonParser.parseString(message.customElem?.data.orEmpty()).asJsonObject }.getOrNull() ?: return false
+        return payload.string("businessKey") == "e2ee_welcome"
+    }
+
+    /** Decrypts a stored custom envelope with the SDK conversation and client message ID. */
+    private fun decryptStored(message: Message) {
+        if (message.contentType != 110 || message.clientMsgID.isNullOrBlank()) return
+        val payload = runCatching { JsonParser.parseString(message.customElem?.data.orEmpty()).asJsonObject }.getOrNull() ?: return
+        if (payload.string("businessKey")?.startsWith("e2ee_") != true) return
+        val encryption = e2eeController ?: return
+        if (!encryption.supportsDataPlane) return
+        val conversation = target(message) ?: return
+        val messageId = message.clientMsgID.orEmpty()
+        val application = payload.string("businessKey") == "e2ee_message"
+        if (!NativeE2EEWire.valid(payload, conversation.conversationId, if (application) messageId else null)) return
+        val cached = encryption.cachedPlaintext(messageId)
+        if (!cached.isNullOrBlank() && application) {
+            message.contentType = 101
+            message.textElem = TextElem().apply { content = cached }
+            return
+        }
+        if (message.sendID == userId) return
+        val senderBusinessID = runCatching { businessUserIDForIM(message.sendID.orEmpty()) }.getOrNull().orEmpty()
+        if (senderBusinessID.isBlank()) return
+        val resolved = runCatching {
+            encryption.resolveIncoming(payload.toString(), conversation.conversationId, messageId, senderBusinessID)
+        }.getOrNull() ?: return
+        if (!application) return
+        message.contentType = 101
+        message.textElem = TextElem().apply { content = resolved }
+    }
+
+    private fun businessUserIDForIM(imID: String): String {
+        require(imID.isNotBlank() && businessBaseURL.isNotBlank())
+        val value = NativeAPI(businessBaseURL).businessRequest("GET", "/im/peers/$imID", businessToken)
+        return value.asJsonObject.string("businessUserId")
+    }
+    private fun enqueueRealtime(owner:ConversationMappingQueue.Owner,message:Message,events:ChatEvents) {
+        conversationMapping.execute(owner) { active ->
+            val item=prepareIncoming(message,events) ?: return@execute
+            if(!active())return@execute
+            synchronized(liveLock) {
+                liveEvents=events
+                liveBatch.add(item)
+                if(!liveScheduled) {
+                    liveScheduled=true
+                    liveHandler.postDelayed(flushLive,LIVE_BATCH_MS)
+                }
             }
         }
     }
@@ -400,7 +489,15 @@ class OpenIMGateway(private val application:Application):ChatGateway {
         return ChatTarget(id,type,if(type==1)peer else "",if(type==3)peer else "")
     }
     private fun summary(message:Message,serialized:String?=null):String = if(message.status==4) "[消息已删除]" else if(message.contentType==101) message.textElem?.content.orEmpty() else when(message.contentType) {
-        102->"[图片]";103->"[语音]";104->"[视频]";105->"[文件]";106->MessageContents.parse(serialized ?: gson.toJson(message)).text.ifBlank { "[提及消息]" };107->"[合并消息]";108->"[名片]";109->"[位置]";110->MessageContents.parse(serialized ?: gson.toJson(message)).text.ifBlank { "[自定义消息]" };114->MessageContents.parse(serialized ?: gson.toJson(message)).text.ifBlank { "[引用消息]" };else->if(message.contentType>=1000) ChatSystemMessages.format(serialized ?: gson.toJson(message)) else "[暂未支持的消息]"
+        102->"[图片]";103->"[语音]";104->"[视频]";105->"[文件]";106->MessageContents.parse(serialized ?: gson.toJson(message)).text.ifBlank { "[提及消息]" };107->"[合并消息]";108->"[名片]";109->"[位置]";110->{
+            val data=runCatching { JsonParser.parseString(message.customElem?.data.orEmpty()).asJsonObject }.getOrNull()
+            if(data?.string("businessKey")?.startsWith("e2ee_")==true) {
+                val cached=e2eeController?.cachedPlaintext(message.clientMsgID.orEmpty())
+                if(!cached.isNullOrBlank() && data.string("businessKey")=="e2ee_message" && NativeE2EEWire.valid(data,target(message)?.conversationId.orEmpty(),message.clientMsgID.orEmpty())) cached
+                else if(data.string("businessKey")=="e2ee_message" && NativeE2EEWire.valid(data,target(message)?.conversationId.orEmpty(),message.clientMsgID.orEmpty())) "[加密消息，当前设备无法解密]"
+                else "[加密消息，无法验证]"
+            } else MessageContents.parse(serialized ?: gson.toJson(message)).text.ifBlank { "[自定义消息]" }
+        };114->MessageContents.parse(serialized ?: gson.toJson(message)).text.ifBlank { "[引用消息]" };else->if(message.contentType>=1000) ChatSystemMessages.format(serialized ?: gson.toJson(message)) else "[暂未支持的消息]"
     }
     private fun map(message:Message,owner:String=userId):ChatMessage {
         val serialized=gson.toJson(message)
@@ -499,9 +596,7 @@ class OpenIMGateway(private val application:Application):ChatGateway {
     override fun history(target:ChatTarget,cursor:String?,count:Int,done:(Result<HistoryPage>)->Unit) {
         val start=cursor?.let { Message().apply { clientMsgID=it } }
         client.messageManager.getAdvancedHistoryMessageList(base<AdvancedMessage> { result ->
-            done(result.fold(onSuccess={ page ->
-                OpenIMHistoryResults.page(page,::map)
-            },onFailure={ Result.failure(it) }))
+            result.fold(onSuccess={ page -> exIO.execute { done(historyPage(page)) } },onFailure={ done(Result.failure(it)) })
         },target.conversationId,start,count,ViewType.History)
     }
     override fun localHistory(target:ChatTarget,page:Int,count:Int,done:(Result<HistoryPage>)->Unit) {
@@ -513,10 +608,13 @@ class OpenIMGateway(private val application:Application):ChatGateway {
         // filterMsg 会二次过滤其它类型；仅查询明确支持的类型，防止 SQL 分页后被过滤成假短页。
         // 表情、高级文本、系统/撤回等仍由高级历史渠道补齐，本地短页不代表完整历史结束。
         val types=(101..110).toList()+114
-        client.messageManager.searchLocalMessages(base<SearchResult> { result -> done(result.map { value ->
-            val rows=value.searchResultItems.orEmpty().filter { it.conversationID==target.conversationId }.flatMap { it.messageList.orEmpty() }
-            HistoryPage(rows.filter(OpenIMHistoryResults::previewSafe).map(::map),rows.size<count)
-        }) },target.conversationId,emptyList(),0,emptyList(),types,anchorTimeSeconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),0,page,count)
+        client.messageManager.searchLocalMessages(base<SearchResult> { result ->
+            exIO.execute { done(result.map { value ->
+                val rows=value.searchResultItems.orEmpty().filter { it.conversationID==target.conversationId }.flatMap { it.messageList.orEmpty() }
+                rows.forEach(::decryptStored)
+                HistoryPage(rows.filter(OpenIMHistoryResults::previewSafe).filterNot(::isE2EEWelcome).map(::map),rows.size<count)
+            }) }
+        },target.conversationId,emptyList(),0,emptyList(),types,anchorTimeSeconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),0,page,count)
     }
     override fun createText(text:String,target:ChatTarget):ChatMessage {
         require(target.supported())
@@ -579,14 +677,87 @@ class OpenIMGateway(private val application:Application):ChatGateway {
                 done(Result.failure(if(violation) ChatFailure(if(code==0)5001 else code,"内容违规，无法发送") else ChatFailure(code)))
             }
         }
+        val encryption = e2eeController
+        if (target.sessionType == 1 && message.contentType == 101 && encryption?.supportsDataPlane == true) {
+            sendPilotText(encryption, target, message, callback, done)
+            return
+        }
         // 媒体先经过现有业务签名上传和完成确认；这里不触发 SDK 二次 OSS 上传。
         if(OpenIMSendOptions.uploaded(message.contentType))
             client.messageManager.sendMessageNotOss(callback,message,target.userId,target.groupId,OpenIMSendOptions.push(),false)
         else client.messageManager.sendMessage(callback,message,target.userId,target.groupId,OpenIMSendOptions.push(),false)
     }
+
+    private fun sendPilotText(
+        encryption: NativeE2EEController, target: ChatTarget, message: Message,
+        callback: OnMsgSendCallback, done: (Result<ChatMessage>) -> Unit,
+    ) {
+        val owner = message.sendID
+        fun checkOwner() = check(encryption === e2eeController && userId == owner) { "聊天账号已切换" }
+        fun prepare(peerId: String) = encryption.prepareOutgoingText(
+            message.textElem?.content.orEmpty(), target.conversationId, peerId, message.clientMsgID.orEmpty(),
+        )
+        fun sendEnvelope(envelope: com.google.gson.JsonObject, ack: OnMsgSendCallback, application: Boolean) {
+            checkOwner()
+            val custom = client.messageManager.createCustomMessage(envelope.toString(), "加密消息", "") ?: error("加密消息不可用")
+            if (application) custom.clientMsgID = message.clientMsgID
+            custom.sessionType = target.sessionType
+            custom.recvID = target.userId
+            custom.sendID = owner
+            client.messageManager.sendMessage(ack, custom, target.userId, target.groupId, OpenIMSendOptions.push(), false)
+        }
+        fun sendCiphertext(envelope: com.google.gson.JsonObject) {
+            check(envelope.string("businessKey") == "e2ee_message") { "加密会话未激活" }
+            sendEnvelope(envelope, object : OnMsgSendCallback {
+                override fun onSuccess(data: Message) {
+                    done(Result.success(map(data).copy(text = message.textElem?.content.orEmpty())))
+                }
+                override fun onError(code: Int, error: String?) = callback.onError(code, error)
+            }, application = true)
+        }
+        exIO.execute {
+            try {
+                checkOwner()
+                val peerId = encryption.eligibleForText { businessUserIDForIM(target.userId) }
+                checkOwner()
+                if (peerId == null) {
+                    client.messageManager.sendMessage(callback, message, target.userId, target.groupId, OpenIMSendOptions.push(), false)
+                    return@execute
+                }
+                val prepared = prepare(peerId)
+                if (prepared.string("businessKey") != "e2ee_welcome") {
+                    sendCiphertext(prepared)
+                    return@execute
+                }
+                sendEnvelope(prepared, object : OnMsgSendCallback {
+                    override fun onSuccess(data: Message) {
+                        exIO.execute {
+                            try {
+                                checkOwner()
+                                encryption.waitForActive(target.conversationId, peerId)
+                                checkOwner()
+                                sendCiphertext(prepare(peerId))
+                            } catch (error: Exception) {
+                                done(Result.failure(error))
+                            }
+                        }
+                    }
+                    override fun onError(code: Int, error: String?) = callback.onError(code, error)
+                }, application = false)
+            } catch (error: Exception) {
+                done(Result.failure(error))
+            }
+        }
+    }
     override fun find(target:ChatTarget,id:String,done:(Result<ChatMessage?>)->Unit) {
         val params=SearchParams().apply { conversationID=target.conversationId;clientMsgIDList=listOf(id) }
-        client.messageManager.findMessageList(base<SearchResult> { result -> done(result.map { value -> (value.findResultItems.orEmpty()+value.searchResultItems.orEmpty()).flatMap { it.messageList.orEmpty() }.firstOrNull { it.clientMsgID==id }?.let(::map) }) },listOf(params))
+        client.messageManager.findMessageList(base<SearchResult> { result ->
+            exIO.execute { done(result.map { value ->
+                val message=(value.findResultItems.orEmpty()+value.searchResultItems.orEmpty()).flatMap { it.messageList.orEmpty() }.firstOrNull { it.clientMsgID==id }
+                if(message!=null) decryptStored(message)
+                message?.takeUnless(::isE2EEWelcome)?.let(::map)
+            }) }
+        },listOf(params))
     }
     override fun peer(imId:String,group:Boolean,done:(Result<ChatConversation>)->Unit) {
         client.conversationManager.getOneConversation(base<ConversationInfo> { result -> done(result.map { conversation(it) ?: error("会话标识未生成") }) },imId,if(group)3 else 1)
@@ -694,6 +865,7 @@ class OpenIMGateway(private val application:Application):ChatGateway {
         },UUID.randomUUID().toString(),!active)
     }
     override fun shutdown() {
+        e2eeController = null
         synchronized(liveLock) {
             liveHandler.removeCallbacks(flushLive)
             liveBatch.clear()

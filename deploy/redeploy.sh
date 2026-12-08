@@ -1,202 +1,208 @@
 #!/usr/bin/env bash
-# One-command rebuild and redeploy for the im-app api.
+# Rebuild and replace only the im-app api service. Production uses verify mode.
+# Keep the previous running image by ID, then restore it if the new API fails.
 #
-# The production loop is now only two steps:
-#   1. upload or edit the sources under /www/wwwroot/IM-APP-server
-#   2. bash deploy/redeploy.sh
-# No git on the server is required.
+# Usage:
+#   bash deploy/redeploy.sh [--force] [--offline]
+#   bash deploy/redeploy.sh --rollback
+#   bash deploy/redeploy.sh --check
+# Repeat --env-file PATH and --compose-override PATH to supply the same
+# additional private inputs as the currently running api, in the same order.
+# Use --require-e2ee-off for a compatibility release with the pilot closed.
+# The original Compose project, .env and OSS override are loaded first.
 #
-# It never pushes to a registry: the image is built on this host, tagged with the
-# name the running container already uses, and the old tag is kept as
-# <name>:rollback-<timestamp> so you can go back with --rollback.
-#
-# Usage (source is uploaded manually, no git required):
-#   bash deploy/redeploy.sh                 deploy api
-#   bash deploy/redeploy.sh --force         rebuild even if nothing looks newer
-#   bash deploy/redeploy.sh --offline       build with --network=none (BuildKit cache only)
-#   bash deploy/redeploy.sh --rollback      go back to the previous image tag
-#   bash deploy/redeploy.sh --help
-#
-# Environment overrides:
-#   REDEPLOY_OVERLAY   api compose overlay (default /root/im-app-oss-production/oss-production-bundle/private/api.compose.json)
-#   REDEPLOY_CONTAINER container name (default im-app-api)
-#   REDEPLOY_SOURCE      directory holding IM-APP-server sources (default ../IM-APP-server)
-#   REDEPLOY_COMPOSE_DIR directory holding docker-compose.yml (default the script's own dir)
+# Overrides: REDEPLOY_OVERLAY, REDEPLOY_CONTAINER, REDEPLOY_HEALTH,
+# REDEPLOY_COMPOSE_DIR, REDEPLOY_SOURCE and REDEPLOY_STATE_DIR.
 
-# This file must keep LF endings. Windows editors and some upload tools convert
-# CRLF, and bash then reads a stray CR into the last word of every line, which
-# surfaces as cryptic errors such as "invalid option name ... pipefail".
-# Every line below ends in a comment so a stray CR lands harmlessly in it.
 if LC_ALL=C grep -q "$(printf '\r')" "$0"; then #
-  printf '\nFATAL: %s has CRLF line endings.\n' "$0" >&2 #
-  printf 'Fix it with:  sed -i "s/\\r$//" %s\n\n' "$0" >&2 #
+  printf 'FATAL: %s has CRLF line endings. Convert it to LF.\n' "$0" >&2 #
   exit 1 #
 fi #
 
 set -euo pipefail
 
 SELF="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd -- "$SELF/.." && pwd)"
 OVERLAY="${REDEPLOY_OVERLAY:-/root/im-app-oss-production/oss-production-bundle/private/api.compose.json}"
 CONTAINER="${REDEPLOY_CONTAINER:-im-app-api}"
 HEALTH_URL="${REDEPLOY_HEALTH:-http://127.0.0.1:8080/health}"
 COMPOSE_DIR="${REDEPLOY_COMPOSE_DIR:-$SELF}"
-SOURCE_DIR="${REDEPLOY_SOURCE:-$ROOT/IM-APP-server}"
-STAMP="$(date +%Y%m%d-%H%M%S)"
+SOURCE_DIR="${REDEPLOY_SOURCE:-$SELF/../IM-APP-server}"
+STATE_DIR="${REDEPLOY_STATE_DIR:-/var/lib/im-app/redeploy}"
+STATE="$STATE_DIR/$CONTAINER.rollback"
+STAMP="$(date -u +%Y%m%d-%H%M%S)-$$"
 
-ACTION="deploy"
+ACTION=deploy
 FORCE=0
-OFFLINE=0
-for arg in "$@"; do
-  case "$arg" in
-    --help|-h) sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 0 ;;
+REQUIRE_E2EE_OFF=0
+NET_ARGS=()
+ENV_ARGS=(--env-file "$COMPOSE_DIR/.env")
+FILE_ARGS=(-f "$COMPOSE_DIR/docker-compose.yml" -f "$OVERLAY")
+
+fail() { printf '[ABORT] %s\n' "$*" >&2; exit 1; }
+
+while (($#)); do
+  case "$1" in
+    --help|-h) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 0 ;;
     --force) FORCE=1 ;;
-    --offline) OFFLINE=1 ;;
-    --rollback) ACTION="rollback" ;;
+    --require-e2ee-off) REQUIRE_E2EE_OFF=1 ;;
+    --offline) NET_ARGS=(--network none) ;;
+    --rollback|--check) ACTION="${1#--}" ;;
+    --env-file|--compose-override)
+      [[ $# -ge 2 && -f "$2" ]] || fail "missing file for $1"
+      if [[ "$1" == --env-file ]]; then ENV_ARGS+=(--env-file "$2"); else FILE_ARGS+=(-f "$2"); fi
+      shift
+      ;;
     all) ;;
-    *) echo "Unknown option: $arg (try --help)" >&2; exit 2 ;;
+    *) fail "unknown option: $1" ;;
   esac
+  shift
 done
 
-die() { printf '\033[31m[ABORT]\033[0m %s\n' "$*" >&2; exit 1; }
-step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
-ok() { printf '\033[32m[OK]\033[0m %s\n' "$*"; }
-warn() { printf '\033[33m[WARN]\033[0m %s\n' "$*"; }
+[[ "$(id -u)" == 0 ]] || fail 'run as root'
+command -v docker >/dev/null || fail 'docker not found'
+[[ "$CONTAINER" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || fail 'invalid container name'
 
-[[ "$(id -u)" == 0 ]] || die "run as root"
+compose() {
+  docker compose --project-directory "$COMPOSE_DIR" "${ENV_ARGS[@]}" \
+    --project-name im-app "${FILE_ARGS[@]}" "$@"
+}
 
-step "0. preflight"
-command -v docker >/dev/null || die "docker not found"
-docker compose version >/dev/null 2>&1 || die "docker compose plugin not found"
-[[ -f "$OVERLAY" ]] || die "overlay missing: $OVERLAY"
-[[ -f "$SOURCE_DIR/Dockerfile" ]] || die "api Dockerfile missing: $SOURCE_DIR/Dockerfile (set REDEPLOY_SOURCE)"
-ok "docker + compose + overlay present"
-
-# Fail fast before anything else: the container would otherwise restart-loop.
-python3 - "$OVERLAY" <<'PY' || die "overlay is missing required OSS/retention values"
+# Read the resolved configuration without printing secrets. A release may replace
+# only the image, so the config hash must also match the live Compose container.
+REFERENCE="$(compose config --format json | python3 -c '
 import json, sys
-env = json.load(open(sys.argv[1])).get('services', {}).get('api', {}).get('environment', {})
-required = ['OSS_BUCKET', 'OSS_ACCESS_KEY_ID', 'OSS_ACCESS_KEY_SECRET', 'OSS_PUBLIC_BASE_URL',
-            'OSS_MEDIA_SIGNING_KEY', 'GROUP_RETENTION_ADAPTER_URL', 'GROUP_RETENTION_ADAPTER_KEY']
-missing = [k for k in required if not str(env.get(k, '')).strip()]
+api = json.load(sys.stdin)["services"]["api"]
+env = api.get("environment", {})
+required = ("OSS_BUCKET", "OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET", "OSS_PUBLIC_BASE_URL",
+            "OSS_MEDIA_SIGNING_KEY", "GROUP_RETENTION_ADAPTER_URL", "GROUP_RETENTION_ADAPTER_KEY")
+missing = [k for k in required if not str(env.get(k) or "").strip()]
 if missing:
-    print("missing in overlay:", ', '.join(missing), file=sys.stderr)
-    print("hint: overlay wins over .env, fill these here not in .env", file=sys.stderr)
-    sys.exit(1)
-print("       overlay required keys present")
-PY
+    sys.exit("Missing API configuration: " + ", ".join(missing))
+if env.get("MIGRATIONS_MODE") != "verify":
+    sys.exit("API release requires MIGRATIONS_MODE=verify")
+if sys.argv[2] == "1" and str(env.get("E2EE_PILOT_ENABLED", "")).strip().lower() not in ("", "0", "f", "false"):
+    sys.exit("Compatibility release requires E2EE_PILOT_ENABLED=false or unset")
+if api.get("container_name") != sys.argv[1] or not api.get("image"):
+    sys.exit("Resolved API container or image is invalid")
+print(api["image"])
+' "$CONTAINER" "$REQUIRE_E2EE_OFF")" || fail 'cannot validate effective API configuration'
+[[ "$REFERENCE" != *@* ]] || fail 'digest-only image references cannot be retagged'
+[[ "${REFERENCE##*/}" == *:* ]] || REFERENCE="$REFERENCE:latest"
+REPOSITORY="${REFERENCE%:*}"
+compose_hash() { compose config --hash api | awk '$1 == "api" {print $2}'; }
 
-CURRENT="$(docker inspect "$CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || true)"
-[[ -n "$CURRENT" ]] || die "cannot read current image from container $CONTAINER"
-case "$CURRENT" in
-  *@sha256:*|*:*) ;;
-  *) CURRENT="$CURRENT:latest" ;;
-esac
-IMG_NAME="${CURRENT%%:*}"
-IMG_TAG="${CURRENT##*:}"
-[[ -n "$IMG_NAME" && -n "$IMG_TAG" ]] || die "cannot derive image name/tag from '$CURRENT'"
-ok "current image = $CURRENT"
+CONFIG_HASH="$(compose_hash)" || fail 'cannot read API configuration hash'
+[[ "$CONFIG_HASH" =~ ^[a-f0-9]{64}$ ]] || fail 'invalid API configuration hash'
 
-if [[ "$ACTION" == "rollback" ]]; then
-  step "rollback"
-  PREV="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E "^${IMG_NAME}:rollback-" | sort | tail -1 || true)"
-  [[ -n "$PREV" ]] || die "no rollback tag found for $IMG_NAME"
-  docker tag "$PREV" "$CURRENT"
-  (cd "$COMPOSE_DIR" && docker compose --project-directory "$COMPOSE_DIR" --env-file "$COMPOSE_DIR/.env" \
-    --project-name im-app -f "$COMPOSE_DIR/docker-compose.yml" -f "$OVERLAY" \
-    up -d --no-deps --no-build --pull never --force-recreate api)
-  sleep 8
-  docker ps --filter "name=^/${CONTAINER}$" --format '{{.Status}}'
-  curl -s -o /dev/null -w "health=%{http_code}\n" "$HEALTH_URL"
-  ok "rolled back to $PREV"
+container_image() { docker inspect --format '{{.Image}}' "$CONTAINER"; }
+container_config() { docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$CONTAINER"; }
+image_id() { docker image inspect --format '{{.Id}}' "$1"; }
+valid_image_id() { [[ "$1" =~ ^sha256:[a-f0-9]{64}$ ]]; }
+
+healthy() {
+  local expected="$1"
+  [[ "$(container_image 2>/dev/null)" == "$expected" ]] &&
+    [[ "$(container_config 2>/dev/null)" == "$CONFIG_HASH" ]] &&
+    [[ "$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER" 2>/dev/null)" == healthy ]] &&
+    [[ "$(curl -fsS -o /dev/null --max-time 3 -w '%{http_code}' "$HEALTH_URL")" == 200 ]]
+}
+
+switch_api() {
+  local expected="$1"
+  [[ "$(compose_hash)" == "$CONFIG_HASH" ]] || return 1
+  docker tag "$expected" "$REFERENCE" || return 1
+  compose up -d --no-deps --no-build --pull never --force-recreate api || return 1
+  for _ in {1..20}; do
+    if healthy "$expected"; then return 0; fi
+    sleep 3
+  done
+  return 1
+}
+
+check_previous() {
+  PREVIOUS="$(container_image)" || fail "cannot read running container $CONTAINER"
+  valid_image_id "$PREVIOUS" || fail 'invalid running image ID'
+  [[ "$(container_config)" == "$CONFIG_HASH" ]] || fail 'Compose inputs differ from the running API; supply its original env files and overrides'
+  [[ "$(image_id "$PREVIOUS")" == "$PREVIOUS" ]] || fail 'running image is unavailable locally'
+  healthy "$PREVIOUS" || fail 'the running API must be healthy before replacing it'
+  printf '[OK] verified running API %s and unchanged Compose configuration\n' "$PREVIOUS"
+}
+
+if [[ "$ACTION" == check ]]; then
+  check_previous
   exit 0
 fi
 
-step "1. source freshness (did you forget to upload?)"
-# newest mtime across things that actually end up in the binary
-SRC_EPOCH="$(find "$SOURCE_DIR" -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \
-  -o -name 'Dockerfile' \) -printf '%T@\n' 2>/dev/null | sort -n | tail -1)"
-SRC_EPOCH="${SRC_EPOCH%.*}"
-[[ -n "$SRC_EPOCH" ]] || die "no go sources found under $SOURCE_DIR (wrong REDEPLOY_SOURCE?)"
-ok "newest source file: $(date -d "@$SRC_EPOCH" '+%Y-%m-%d %H:%M:%S')"
+command -v flock >/dev/null || fail 'flock not found'
+umask 077
+mkdir -p "$STATE_DIR"
+exec 9>"$STATE.lock"
+flock -n 9 || fail 'another API release or rollback is running'
 
-IMG_CREATED="$(docker image inspect "$CURRENT" --format '{{.Created}}' 2>/dev/null || true)"
-if [[ -n "$IMG_CREATED" ]]; then
-  IMG_EPOCH="$(date -d "${IMG_CREATED%%.*}Z" '+%s' 2>/dev/null || echo 0)"
-  ok "current image built: $(date -d "@$IMG_EPOCH" '+%Y-%m-%d %H:%M:%S')"
-  if (( SRC_EPOCH <= IMG_EPOCH )) && (( FORCE == 0 )); then
-    printf '\033[33m[WARN]\033[0m 源码不比当前镜像新 —— 你多半**忘了上传**，重建出来的还是同一份代码。\n'
-    printf '       确认就是要重建，加 --force；否则先传代码再来。\n'
+if [[ "$ACTION" == rollback ]]; then
+  [[ -f "$STATE" ]] || fail 'no saved snapshot from this redeploy script'
+  {
+    read -r previous
+    read -r candidate
+    read -r saved_reference
+    read -r saved_hash
+  } < "$STATE" || fail 'incomplete rollback snapshot'
+  valid_image_id "$previous" && valid_image_id "$candidate" || fail 'invalid image ID in rollback snapshot'
+  [[ "$saved_reference" == "$REFERENCE" && "$saved_hash" == "$CONFIG_HASH" ]] || fail 'Compose configuration differs from the snapshot'
+  live_image="$(container_image 2>/dev/null || true)"
+  if [[ -n "$live_image" ]]; then
+    [[ "$live_image" == "$candidate" || "$live_image" == "$previous" ]] || fail 'a different release is running'
+    [[ "$(container_config)" == "$CONFIG_HASH" ]] || fail 'running API configuration differs from the snapshot'
+  fi
+  [[ "$(image_id "$previous")" == "$previous" ]] || fail 'saved previous image is unavailable'
+  if healthy "$previous" && [[ "$(image_id "$REFERENCE")" == "$previous" ]]; then
+    printf '[OK] Previous API is already running and healthy: %s\n' "$previous"
+  else
+    switch_api "$previous" || fail 'previous API failed to recover; inspect the API container'
+    printf '[OK] Restored previous API: %s\n' "$previous"
+  fi
+  exit 0
+fi
+
+check_previous
+[[ -f "$SOURCE_DIR/Dockerfile" ]] || fail "API Dockerfile missing: $SOURCE_DIR/Dockerfile"
+
+if (( FORCE == 0 )); then
+  SOURCE_TIME="$(find "$SOURCE_DIR" -type f \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' \
+    -o -name 'Dockerfile' -o -name '*.sql' \) -printf '%T@\n' | sort -n | tail -1)"
+  [[ -n "$SOURCE_TIME" ]] || fail 'no API sources found'
+  IMAGE_CREATED="$(docker image inspect --format '{{.Created}}' "$PREVIOUS")"
+  IMAGE_TIME="$(date -d "$IMAGE_CREATED" +%s)"
+  if (( ${SOURCE_TIME%.*} <= IMAGE_TIME )); then
+    printf 'Source is not newer than the running image; use --force to rebuild intentionally.\n' >&2
     exit 3
   fi
-  (( FORCE == 1 )) && ok "--force given, rebuilding anyway"
 fi
 
-step "2. keep a rollback tag"
-if docker image inspect "$CURRENT" >/dev/null 2>&1; then
-  docker tag "$CURRENT" "$IMG_NAME:rollback-$STAMP" && ok "rollback tag = $IMG_NAME:rollback-$STAMP"
-else
-  warn "current image not present locally; nothing to roll back to"
+BUILD_TAG="$REPOSITORY:$STAMP"
+docker build "${NET_ARGS[@]+"${NET_ARGS[@]}"}" -f "$SOURCE_DIR/Dockerfile" -t "$BUILD_TAG" "$SOURCE_DIR"
+CANDIDATE="$(image_id "$BUILD_TAG")"
+valid_image_id "$CANDIDATE" || fail 'invalid candidate image ID'
+if [[ "$CANDIDATE" == "$PREVIOUS" ]]; then
+  printf '[OK] Build matches the running image; no restart needed.\n'
+  exit 0
 fi
 
-step "3. build on this host"
-BUILD_TAG="$IMG_NAME:$STAMP"
-NET_ARGS=()
-[[ "$OFFLINE" == 1 ]] && NET_ARGS=(--network none)
-if docker build "${NET_ARGS[@]+"${NET_ARGS[@]}"}" \
-      -f "$SOURCE_DIR/Dockerfile" -t "$BUILD_TAG" "$SOURCE_DIR"; then
-  ok "built $BUILD_TAG"
-else
-  cat <<MSG
-Build failed. Almost always one of these:
-  1) base images missing -> pull them once (see the footer of this script)
-  2) go mod download / apk add need network but none is reachable
-  2) go mod download / apk add need network but none is reachable
-  3) Dockerfile or go.mod changed, so the BuildKit cache no longer covers it
-MSG
-  die "docker build failed"
+[[ "$(compose_hash)" == "$CONFIG_HASH" ]] || fail 'Compose inputs changed during build'
+[[ "$(container_image)" == "$PREVIOUS" && "$(container_config)" == "$CONFIG_HASH" ]] || fail 'running API changed during build'
+
+docker tag "$PREVIOUS" "$REPOSITORY:rollback-$STAMP"
+SNAPSHOT="$(mktemp "$STATE.XXXXXXXX")"
+printf '%s\n' "$PREVIOUS" "$CANDIDATE" "$REFERENCE" "$CONFIG_HASH" > "$SNAPSHOT"
+mv -f -- "$SNAPSHOT" "$STATE"
+printf '[OK] Saved previous API: %s\n' "$PREVIOUS"
+
+if switch_api "$CANDIDATE"; then
+  printf '[OK] Candidate API is healthy: %s\n' "$CANDIDATE"
+  exit 0
 fi
 
-step "4. switch the pinned tag to the new image"
-docker tag "$BUILD_TAG" "$CURRENT"
-ok "$CURRENT now points at $BUILD_TAG"
-
-step "5. recreate"
-cd "$COMPOSE_DIR"
-docker compose --project-directory "$COMPOSE_DIR" --env-file "$COMPOSE_DIR/.env" \
-  --project-name im-app -f "$COMPOSE_DIR/docker-compose.yml" -f "$OVERLAY" \
-  up -d --no-deps --no-build --pull never --force-recreate api
-
-step "6. verify"
-for _ in $(seq 1 20); do
-  status="$(docker inspect -f '{{.State.Health.Status}}' "$CONTAINER" 2>/dev/null || echo missing)"
-  [[ "$status" == healthy ]] && break
-  sleep 3
-done
-docker ps --filter "name=^/${CONTAINER}$" --format '{{.Status}}  {{.Image}}'
-code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$HEALTH_URL" || echo 000)"
-[[ "$code" == 200 ]] || die "health check returned $code; docker logs $CONTAINER"
-ok "health = $code"
-if docker logs --since 3m "$CONTAINER" 2>&1 | grep -qE 'configuration:|panic'; then
-  warn "config errors in the last 3 minutes - here they are:"
-  docker logs --since 3m "$CONTAINER" 2>&1 | grep -E 'configuration:|panic' | tail -5
-else
-  ok "no config errors"
-fi
-
-cat <<MSG
-
-Done. Next:
-  bash deploy/verify-cdn.sh <any https://oss-business.<domain>/... object url>
-
---------------------------------------------------------------------------
-base images (only needed the first time, or after bumping go/alpine):
---------------------------------------------------------------------------
-  docker pull golang:1.25-alpine
-  docker pull alpine:3.20
-  # keep an offline copy so a future registry outage cannot block a deploy:
-  docker save golang:1.25-alpine alpine:3.20 -o /root/im-app-base-images.tar
-  # restore later with:  docker load -i /root/im-app-base-images.tar
-After the first successful build the apk/go layers live in the BuildKit cache,
-so ordinary rebuilds need no network. Use --offline to prove it.
-MSG
+printf '[WARN] Candidate failed; restoring previous API %s\n' "$PREVIOUS" >&2
+switch_api "$PREVIOUS" || fail 'automatic rollback also failed; inspect the API container and saved snapshot'
+printf '[OK] Previous API restored and healthy: %s\n' "$PREVIOUS" >&2
+exit 4

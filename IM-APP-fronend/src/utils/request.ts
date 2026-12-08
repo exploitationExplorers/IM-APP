@@ -211,6 +211,13 @@ interface RawResponse<T> {
   body: ApiResponse<T>
 }
 
+export class ApiRequestError extends Error {
+  constructor(message: string, readonly statusCode: number, readonly apiCode?: number) {
+    super(message)
+    this.name = 'ApiRequestError'
+  }
+}
+
 function parseResponseBody<T>(raw: unknown): ApiResponse<T> {
   if (typeof raw === 'string') {
     try {
@@ -410,5 +417,5 @@ export async function request<T>(options: RequestOptions, retried = false): Prom
   if (statusCode >= 200 && statusCode < 300 && body && body.code === 0) {
     return body.data
   }
-  throw new Error(body?.message || `请求失败(${statusCode})`)
+  throw new ApiRequestError(body?.message || `请求失败(${statusCode})`, statusCode, body?.code)
 }
