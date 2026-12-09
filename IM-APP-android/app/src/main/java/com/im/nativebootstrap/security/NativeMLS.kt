@@ -52,15 +52,18 @@ internal class NativeMLS(context: Context, scope: String, private val identity: 
         val state = if (deviceScoped && prior == null) {
             val seed = NativeMLSBridge.execute(identityBytes, byteArrayOf(), byteArrayOf())
                 ?: throw NativeE2EEException("无法初始化加密设备")
-            seed.second.fill(0)
-            seed.first
+            require(seed.size == 2)
+            seed[1].fill(0)
+            seed[0]
         } else prior?.let { decode(it.string("state")) } ?: byteArrayOf()
         val response = try {
             NativeMLSBridge.execute(identityBytes, state, command ?: byteArrayOf())
         } finally {
             state.fill(0)
         } ?: throw NativeE2EEException("无法处理这条加密消息")
-        val (nextState, reply) = response
+        require(response.size == 2)
+        val nextState = response[0]
+        val reply = response[1]
         try {
             require(nextState.size in 1..MAX_STATE_BYTES && reply.size in 1..MAX_REPLY_BYTES)
             val next = JsonObject().apply {
