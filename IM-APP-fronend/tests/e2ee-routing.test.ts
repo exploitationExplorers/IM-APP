@@ -23,7 +23,7 @@ vi.mock('@/utils/e2ee-web-device', () => ({
 }))
 
 import { ApiRequestError } from '@/utils/request'
-import { isE2EEMessage, pilotStatus, resolveIncomingMessage, verifyClaimedKeyPackage } from '@/utils/e2ee'
+import { appendMissingE2EEMessage, handshakeYieldsToPeer, isE2EEConflictError, isE2EEMessage, isE2EEWelcomeMessage, PEER_HANDSHAKE_MESSAGE, pilotStatus, resolveIncomingMessage, verifyClaimedKeyPackage } from '@/utils/e2ee'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -36,6 +36,19 @@ describe('E2EE H5 routing', () => {
     { CustomElem: { Data: '{"businessKey":"e2ee_welcome"}' } },
   ])('识别 OpenIM 自定义消息包装中的 E2EE 标记 %#', message => {
     expect(isE2EEMessage(message)).toBe(true)
+  })
+
+  it('只把 e2ee_welcome 识别为握手控制消息', () => {
+    expect(isE2EEWelcomeMessage({ customElem: { data: '{"businessKey":"e2ee_welcome"}' } })).toBe(true)
+    expect(isE2EEWelcomeMessage({ customElem: { data: '{"businessKey":"e2ee_message"}' } })).toBe(false)
+  })
+
+  it('把会话 latestMsg 里缺失的 E2EE 消息补进历史，避免握手 Welcome 签不上', () => {
+    const history = [{ clientMsgID: 'plain-1', contentType: 101, content: '111' }] as never
+    const welcome = { clientMsgID: 'welcome-1', customElem: { data: '{"businessKey":"e2ee_welcome"}' } } as never
+    expect(appendMissingE2EEMessage(history, welcome).map((item) => item.clientMsgID)).toEqual(['plain-1', 'welcome-1'])
+    expect(appendMissingE2EEMessage([welcome], welcome)).toHaveLength(1)
+    expect(appendMissingE2EEMessage(history, { clientMsgID: 'plain-2', contentType: 101, content: '222' } as never)).toEqual(history)
   })
 
   it('旧服务器明确缺少试点路由时保留普通消息路径', async () => {
@@ -116,5 +129,19 @@ describe('E2EE H5 routing', () => {
 
     await expect(resolveIncomingMessage(userId, message as never)).rejects.toThrow('加密 Welcome 与服务端会话提案不匹配')
     expect(mocks.createWebDevice).not.toHaveBeenCalled()
+  })
+
+  it('用户 ID 较大的一方先等对方 Welcome，避免同时各建一套会话', () => {
+    const low = '11111111-1111-4111-8111-111111111111'
+    const high = '22222222-2222-4222-8222-222222222222'
+    expect(handshakeYieldsToPeer(high, low)).toBe(true)
+    expect(handshakeYieldsToPeer(low, high)).toBe(false)
+  })
+
+  it('只把提案冲突的 409 当成握手重试，不把其它错误当成可重试', () => {
+    expect(isE2EEConflictError(new ApiRequestError('加密会话状态已变化，请重新核对设备', 409, 1))).toBe(true)
+    expect(isE2EEConflictError(new ApiRequestError('对方设备暂无可用加密密钥包', 409, 1))).toBe(true)
+    expect(isE2EEConflictError(new ApiRequestError(PEER_HANDSHAKE_MESSAGE, 503, 1))).toBe(false)
+    expect(isE2EEConflictError(new Error(PEER_HANDSHAKE_MESSAGE))).toBe(false)
   })
 })

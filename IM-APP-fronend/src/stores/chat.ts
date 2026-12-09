@@ -52,7 +52,7 @@ import {
   isNotInGroupIMError,
 } from '@/utils/openim'
 // #ifdef H5
-import { isE2EEMessage, resolveIncomingMessage } from '@/utils/e2ee'
+import { appendMissingE2EEMessage, isE2EEMessage, isE2EEWelcomeMessage, resolveIncomingMessage } from '@/utils/e2ee'
 // #endif
 import { quoteSummaryOf, quoteThumbOf } from '@/utils/format'
 import { mergeVideoContent } from '@/utils/chatMedia'
@@ -790,7 +790,30 @@ export const useChatStore = defineStore('chat', () => {
       else merged.push(applyPinHold(conv))
     })
     conversations.value = sortConversations(merged.filter(shouldShowConversation))
+    // #ifdef H5
+    void ingestE2EEWelcomeFromLatest(items)
+    // #endif
   }
+
+  // #ifdef H5
+  /** 对端即使没点进房间，也要用会话预览里的 Welcome 完成签名，否则发送方 15s 内等不到 active。 */
+  async function ingestE2EEWelcomeFromLatest(items: ConversationItem[]) {
+    const userId = businessUserIdFromIM(imUserId.value)
+    if (!userId) return
+    for (const item of items) {
+      const latest = coerceMessage(
+        (item as ConversationItem & { LatestMsg?: unknown }).latestMsg
+        ?? (item as ConversationItem & { LatestMsg?: unknown }).LatestMsg,
+      )
+      if (!latest || !isE2EEWelcomeMessage(latest)) continue
+      try {
+        await resolveIncomingMessage(userId, latest)
+      } catch (error) {
+        console.warn('[chat] E2EE welcome from conversation preview unavailable', error)
+      }
+    }
+  }
+  // #endif
 
   function applyPinHold(conv: Conversation): Conversation {
     if (!pinHold.has(conv.id)) return conv
@@ -1362,7 +1385,8 @@ export const useChatStore = defineStore('chat', () => {
     perfMarkStart('chat:load-messages:sdk')
     const { messageList, isEnd } = await getHistoryMessages(conversationId, PAGE_SIZE)
     perfMarkEnd('chat:load-messages:sdk', `${messageList.length} msgs`)
-    const resolvedList = await resolveE2EEItems(messageList)
+    const historyWithE2EE = await withLatestE2EERaw(conversationId, messageList)
+    const resolvedList = await resolveE2EEItems(historyWithE2EE)
     resolvedList.forEach(rememberRaw)
     const mapped = await withLatestCustomCard(
       conversationId,
@@ -1398,6 +1422,15 @@ export const useChatStore = defineStore('chat', () => {
     if (conversationId !== activeConversationId) trimMessageWindow(conversationId)
     await markAsRead(conversationId)
     perfMarkEnd('chat:load-messages', conversationId)
+  }
+
+  async function withLatestE2EERaw(conversationId: string, messages: MessageItem[]): Promise<MessageItem[]> {
+    // #ifdef H5
+    const item = await findConversationById(conversationId).catch(() => undefined)
+    const raw = item as (ConversationItem & { LatestMsg?: unknown }) | undefined
+    return appendMissingE2EEMessage(messages, coerceMessage(raw?.latestMsg ?? raw?.LatestMsg))
+    // #endif
+    return messages
   }
 
   /**

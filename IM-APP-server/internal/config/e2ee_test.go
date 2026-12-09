@@ -56,6 +56,28 @@ func TestE2EEPilotMasterSwitch(t *testing.T) {
 	}
 }
 
+func TestE2EESigningKeyAllowsShortJWT(t *testing.T) {
+	t.Setenv("APP_ENV", "oss-test")
+	t.Setenv("E2EE_PILOT_ENABLED", "true")
+	t.Setenv("E2EE_DEVICES_ENABLED", "true")
+	t.Setenv("E2EE_KEY_PACKAGES_ENABLED", "true")
+	t.Setenv("E2EE_CONVERSATIONS_ENABLED", "true")
+	t.Setenv("E2EE_PILOT_DEVICE_KEYS", "")
+	t.Setenv("JWT_SECRET", strings.Repeat("s", 29))
+	t.Setenv("E2EE_DEVICE_SIGNING_KEY", "")
+	if _, err := Load().E2EEPilotKeys(); err == nil {
+		t.Fatal("a 29-byte JWT_SECRET must not enable the device pilot by itself")
+	}
+	t.Setenv("E2EE_DEVICE_SIGNING_KEY", strings.Repeat("k", 32))
+	cfg := Load()
+	if secret := cfg.E2EEDeviceSecret(); secret != strings.Repeat("k", 32) {
+		t.Fatalf("dedicated signing key must win: %q", secret)
+	}
+	if _, err := cfg.E2EEPilotKeys(); err != nil {
+		t.Fatalf("E2EE_DEVICE_SIGNING_KEY must allow a short JWT_SECRET: %v", err)
+	}
+}
+
 func TestConversationPoliciesRequireDeviceAndKeyPackagePilots(t *testing.T) {
 	for _, cfg := range []Config{
 		{E2EEConversationsEnabled: true},

@@ -114,7 +114,7 @@ E2EE_CONVERSATIONS_ENABLED=true
 E2EE_PILOT_DEVICE_KEYS=
 ```
 
-这一步会改变 API 容器的环境配置。`redeploy.sh` 只接受与运行容器匹配的 Compose 配置，不能用它切换启动开关。先记录当前镜像 ID、完整 Compose 参数和配置文件备份；在低峰窗口通过现有 Compose 流程，把上述变量显式注入 `api` 服务的私有覆盖层并仅重建 `api`。仅改 `.env` 而未把变量传入容器，不会注册路由。不要修改 OpenIM 回调地址或重启其它容器。
+这一步会改变 API 容器的环境配置。`redeploy.sh` 只接受与运行容器匹配的 Compose 配置，不能用它切换启动开关。先记录当前镜像 ID、完整 Compose 参数和配置文件备份；在低峰窗口通过现有 Compose 流程，把上述变量显式注入 `api` 服务的私有覆盖层并仅重建 `api`。仓库里的 `deploy/e2ee-pilot.compose.overlay.yml` 是一份可叠加的样例；现网如果已有私有覆盖层，把其中的 `environment` 合并进去，不要单独 `up` 这份文件。仅改 `.env` 而未把变量传入容器，不会注册路由。不要修改 OpenIM 回调地址或重启其它容器。
 
 新 API 健康后，后台仍应关闭且名单为空。先验证普通聊天、图片和重连，再从关闭名单的状态查询试点状态，确认已注册的接口没有将普通账号判为试点。用本次实际 Compose 参数执行 `redeploy.sh --check`，确认脚本对变更后的配置读到了同一项目和容器。
 
@@ -145,7 +145,7 @@ E2EE_PILOT_DEVICE_KEYS=
 
 发现异常时，先关闭后台试点开关，保留 API 启动开关、密文门禁、迁移表和设备数据。已有加密会话应暂停发送，不能退回明文。
 
-尚未建立加密会话时，可以恢复备份的私有环境与 Compose 覆盖层，并通过原 Compose 流程以记录的兼容镜像 ID 重建 `api`。仅把配置文件换回去不会恢复运行中的容器；跨 Compose 配置不能依赖 `redeploy.sh --rollback`。恢复后检查健康接口、普通聊天和试点关闭状态。
+尚未建立加密会话时，单台宝塔用 `deploy/rollback-e2ee-to-plaintext.sh`：先关掉后台试点开关，再执行该脚本。它会去掉试点 Compose 覆盖层，并把 `im-app-api` 指回加密发布前钉死的镜像。不要用数据库 dump 覆盖白天的新数据，也不要删 076–078 表。跨 Compose 配置不能依赖 `redeploy.sh --rollback`。恢复后检查健康接口、普通聊天和试点关闭状态。
 
 已有加密会话时，只能切到同样保留密文门禁和会话策略的版本。不能关闭 API 启动开关，也不能切回不识别加密策略的旧镜像。
 

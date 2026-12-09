@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
-import { createWebDevice, loadWebDevice, registerWebDevice } from '@/utils/e2ee-web-device'
+import { activatePilotDevice } from '@/utils/e2ee'
+import { createWebDevice } from '@/utils/e2ee-web-device'
 import { getToken, request } from '@/utils/request'
 
 const props = defineProps<{ userId?: string }>()
@@ -22,8 +23,8 @@ async function refresh(id: string, generation: number) {
   enrolled.value = pilot.enrolled
   deviceReady.value = pilot.deviceReady
   if (!pilot.enrolled) return
-  const local = await loadWebDevice(id)
-  if (current()) fingerprint.value = local?.fingerprint || ''
+  const local = await createWebDevice(id)
+  if (current()) fingerprint.value = local.fingerprint
 }
 
 watch(() => props.userId, async (id, _, onCleanup) => {
@@ -72,11 +73,8 @@ async function register() {
       message.value = '等待管理员核对设备指纹'
       return
     }
-    const device = await loadWebDevice(id)
-    if (device && current()) {
-      const result = await registerWebDevice(id, device, current)
-      if (current()) status.value = result
-    }
+    const result = await activatePilotDevice(id)
+    if (current()) status.value = result
   } catch (error) {
     if (current()) message.value = error instanceof Error ? error.message : '设备登记失败'
   } finally {

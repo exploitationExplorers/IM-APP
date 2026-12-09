@@ -1346,6 +1346,8 @@ OSS 模式要求 `size` 为 1～20 MiB（含边界，单位 byte）；签名有�
 
 `available` 是该设备当前未领取且未过期的密钥包数量。客户端在未达到每日限额时把它补到不少于 4。
 
+密文信封里的 `conversationId` 必须与 OpenIM 单聊 ID 一致：先去掉业务 UUID 连字符，再按 32 位十六进制字典序排序，写成 `si_<low>_<high>`。Webhook 用同一条规则核对，不能先按带连字符的 UUID 排序。
+
 ---
 
 ## WebSocket

@@ -190,8 +190,8 @@ func TestE2EEDeviceDirectory(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE auth_sessions SET revoked_at=now() WHERE id=$1`, claims.ID); err != nil {
 		t.Fatal(err)
 	}
-	assertStatus(request(http.MethodPost, "/register", otherSession, signed(sessionChallenge, first)), http.StatusUnauthorized)
-	assertStatus(request(http.MethodGet, "", otherSession, nil), http.StatusUnauthorized)
+	assertStatus(request(http.MethodPost, "/register", otherSession, signed(sessionChallenge, first)), http.StatusForbidden)
+	assertStatus(request(http.MethodGet, "", otherSession, nil), http.StatusForbidden)
 	assertStatus(request(http.MethodPost, "/authorize", ownerToken, proof), http.StatusBadRequest)
 	assertStatus(request(http.MethodPost, "/register", ownerToken, signed(ch, second)), http.StatusForbidden)
 

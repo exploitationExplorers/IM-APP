@@ -126,7 +126,7 @@ func e2eeDeviceAccount(c *gin.Context) repository.E2EEDeviceAccount {
 func failE2EEDevice(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, repository.ErrE2EESession):
-		response.Unauthorized(c, "登录已失效，请重新登录")
+		response.Fail(c, http.StatusForbidden, "当前登录态无法使用加密设备，请重新登录后再试")
 	case errors.Is(err, repository.ErrE2EEInvalid):
 		response.Fail(c, http.StatusBadRequest, "设备操作参数无效")
 	case errors.Is(err, repository.ErrE2EEForbidden):

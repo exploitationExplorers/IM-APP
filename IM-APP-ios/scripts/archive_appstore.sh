@@ -79,8 +79,16 @@ export NATIVE_TESTFLIGHT_URL=""
 export NATIVE_APPSTORE_URL="${NATIVE_APPSTORE_URL:-}"
 
 XCODEBUILD_ARGS=""
+MLS_XCCONFIG_ARGS=""
 if [[ "${ALLOW_PROVISIONING_UPDATES:-NO}" == "YES" ]]; then
   XCODEBUILD_ARGS="-allowProvisioningUpdates"
+fi
+if [[ -n "${NATIVE_MLS_XCCONFIG:-}" ]]; then
+  if [[ ! -f "$NATIVE_MLS_XCCONFIG" ]]; then
+    echo "error: NATIVE_MLS_XCCONFIG is not a file: $NATIVE_MLS_XCCONFIG" >&2
+    exit 2
+  fi
+  MLS_XCCONFIG_ARGS="-xcconfig $NATIVE_MLS_XCCONFIG"
 fi
 
 xcodebuild \
@@ -96,7 +104,7 @@ xcodebuild \
   PRODUCT_BUNDLE_IDENTIFIER=com.ykl.yklapp \
   NATIVE_DISPLAY_NAME="易可聊" \
   CODE_SIGNING_ALLOWED=YES \
-  archive $XCODEBUILD_ARGS
+  archive $XCODEBUILD_ARGS $MLS_XCCONFIG_ARGS
 
 xcodebuild \
   -exportArchive \

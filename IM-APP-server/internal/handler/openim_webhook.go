@@ -166,6 +166,19 @@ type e2eeMessageEnvelope struct {
 	ProtocolMessage string `json:"protocolMessage"`
 }
 
+type e2eeWelcomeEnvelope struct {
+	BusinessKey    string `json:"businessKey"`
+	Version        int    `json:"version"`
+	ConversationID string `json:"conversationId"`
+	PeerUserID     string `json:"peerUserId"`
+	SenderDeviceID string `json:"senderDeviceId"`
+	ProposalID     string `json:"proposalId"`
+	TranscriptHash string `json:"transcriptHash"`
+	PolicyRevision int64  `json:"policyRevision"`
+	GroupID        string `json:"groupId"`
+	Welcome        string `json:"welcome"`
+}
+
 // Existing policies are enforced even after the feature flag or pilot list is
 // changed. The flag only controls creating new policies; policy read failures
 // fail closed so an active conversation cannot silently downgrade to plaintext.
@@ -188,6 +201,10 @@ func (h *OpenIMWebhookHandler) checkE2EEConversation(c *gin.Context, req openIMW
 		return true
 	}
 	if !exists {
+		if req.ContentType == openIMContentCustom && e2eeHandshakeEnvelope(req.Content) {
+			c.JSON(http.StatusOK, allowWebhook())
+			return true
+		}
 		return false
 	}
 	if h.E2EEPilot != nil {
@@ -199,6 +216,15 @@ func (h *OpenIMWebhookHandler) checkE2EEConversation(c *gin.Context, req openIMW
 	}
 	if req.ContentType != openIMContentCustom {
 		h.denyE2EEMessage(c, req, senderID, receiverID, "e2ee_plaintext_rejected", "此会话已启用端到端加密，请更新客户端")
+		return true
+	}
+	if welcome, ok := parseE2EEWelcomeEnvelope(req.Content); ok {
+		if welcome.ConversationID != policy.ConversationID || welcome.PolicyRevision != policy.PolicyRevision ||
+			welcome.TranscriptHash != policy.TranscriptHash {
+			h.denyE2EEMessage(c, req, senderID, receiverID, "e2ee_envelope_invalid", "加密消息无效或会话需要重新同步")
+			return true
+		}
+		c.JSON(http.StatusOK, allowWebhook())
 		return true
 	}
 	envelope, ok := parseE2EEMessageEnvelope(req.Content)
@@ -224,52 +250,97 @@ func (h *OpenIMWebhookHandler) denyE2EEMessage(c *gin.Context, req openIMWebhook
 	c.JSON(http.StatusOK, denyWebhook(reason))
 }
 
-func parseE2EEMessageEnvelope(raw json.RawMessage) (e2eeMessageEnvelope, bool) {
-	var envelope e2eeMessageEnvelope
+func e2eeHandshakeEnvelope(raw json.RawMessage) bool {
+	if welcome, ok := parseE2EEWelcomeEnvelope(raw); ok {
+		return welcome.BusinessKey == "e2ee_welcome"
+	}
+	envelope, ok := parseE2EEMessageEnvelope(raw)
+	return ok && envelope.BusinessKey == "e2ee_message"
+}
+
+func parseE2EEJSONFields(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 	if len(raw) == 0 || len(raw) > maxOpenIMWebhookBodyBytes {
-		return envelope, false
+		return nil, false
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && trimmed[0] == '"' {
 		var content string
 		if json.Unmarshal(trimmed, &content) != nil {
-			return envelope, false
+			return nil, false
 		}
 		trimmed = bytes.TrimSpace([]byte(content))
 	}
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return envelope, false
+		return nil, false
 	}
 	fields, ok := decodeUniqueJSONObject(trimmed)
 	if !ok {
-		return envelope, false
+		return nil, false
 	}
 	if data, exists := fields["data"]; exists && fields["businessKey"] == nil {
 		for key := range fields {
 			if key != "data" && key != "description" && key != "extension" {
-				return envelope, false
+				return nil, false
 			}
 		}
 		var nested string
 		if json.Unmarshal(data, &nested) != nil {
-			return envelope, false
+			return nil, false
 		}
-		return parseE2EEMessageEnvelope(json.RawMessage(nested))
+		return parseE2EEJSONFields(json.RawMessage(nested))
 	}
-	if len(fields) != 7 && len(fields) != 8 {
-		return envelope, false
+	return fields, true
+}
+
+func decodeE2EEEnvelope(raw json.RawMessage, dest any, fieldCounts ...int) bool {
+	fields, ok := parseE2EEJSONFields(raw)
+	if !ok {
+		return false
+	}
+	allowed := false
+	for _, count := range fieldCounts {
+		if len(fields) == count {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return false
 	}
 	encoded, err := json.Marshal(fields)
 	if err != nil {
-		return envelope, false
+		return false
 	}
 	strict := json.NewDecoder(bytes.NewReader(encoded))
 	strict.DisallowUnknownFields()
-	if strict.Decode(&envelope) != nil || envelope.TranscriptHash == "" {
+	return strict.Decode(dest) == nil
+}
+
+func validE2EETranscript(value string, revision int64) bool {
+	hash, err := hex.DecodeString(value)
+	return err == nil && len(hash) == 32 && hex.EncodeToString(hash) == value && revision > 0
+}
+
+func parseE2EEMessageEnvelope(raw json.RawMessage) (e2eeMessageEnvelope, bool) {
+	var envelope e2eeMessageEnvelope
+	if !decodeE2EEEnvelope(raw, &envelope, 7, 8) || envelope.TranscriptHash == "" {
 		return envelope, false
 	}
-	hash, err := hex.DecodeString(envelope.TranscriptHash)
-	if err != nil || len(hash) != 32 || hex.EncodeToString(hash) != envelope.TranscriptHash || envelope.PolicyRevision <= 0 {
+	if !validE2EETranscript(envelope.TranscriptHash, envelope.PolicyRevision) {
+		return envelope, false
+	}
+	return envelope, true
+}
+
+func parseE2EEWelcomeEnvelope(raw json.RawMessage) (e2eeWelcomeEnvelope, bool) {
+	var envelope e2eeWelcomeEnvelope
+	if !decodeE2EEEnvelope(raw, &envelope, 9, 10) {
+		return envelope, false
+	}
+	if envelope.BusinessKey != "e2ee_welcome" || envelope.Version != 1 ||
+		envelope.ConversationID == "" || envelope.PeerUserID == "" || envelope.ProposalID == "" ||
+		envelope.GroupID == "" || envelope.Welcome == "" || len(envelope.Welcome) > 48<<10 ||
+		!validE2EETranscript(envelope.TranscriptHash, envelope.PolicyRevision) {
 		return envelope, false
 	}
 	return envelope, true
@@ -312,6 +383,12 @@ func decodeUniqueJSONObject(raw []byte) (map[string]json.RawMessage, bool) {
 			canonical = "groupId"
 		case "senderdeviceid":
 			canonical = "senderDeviceId"
+		case "proposalid":
+			canonical = "proposalId"
+		case "peeruserid":
+			canonical = "peerUserId"
+		case "welcome":
+			canonical = "welcome"
 		case "data":
 			canonical = "data"
 		case "description":

@@ -519,7 +519,7 @@ func main() {
 		if mediaProtection != nil {
 			auth.Use(middleware.ProtectMedia(mediaProtection))
 		}
-		deviceRepo := repository.NewE2EEDeviceRepo(pool, cfg.JWTSecret)
+		deviceRepo := repository.NewE2EEDeviceRepo(pool, cfg.E2EEDeviceSecret())
 		handler.RegisterE2EEPilotStatus(auth, pilot, cfg.E2EEConversationsEnabled)
 		handler.RegisterE2EEDeviceRoutes(auth, deviceRepo, pilot, redisClient)
 		if cfg.E2EEKeyPackagesEnabled {

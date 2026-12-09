@@ -97,6 +97,32 @@ func TestE2EEPolicyCannotBeDisabledForExistingConversation(t *testing.T) {
 			pilot:       func(context.Context) (E2EEPilotKeys, error) { return nil, errors.New("pilot config unavailable") },
 			contentType: openIMContentAtText,
 		},
+		{
+			name:         "welcome before a policy skips ordinary text moderation",
+			repo:         e2eePolicyReaderStub{},
+			enabled:      true,
+			contentType:  openIMContentCustom,
+			content:      validE2EEWelcome(t, policy, "11111111-1111-4111-8111-111111111111"),
+			wantHandled:  true,
+			wantResponse: true,
+		},
+		{
+			name:         "matching welcome still passes after the policy is committed",
+			repo:         e2eePolicyReaderStub{policy: policy, exists: true},
+			contentType:  openIMContentCustom,
+			content:      validE2EEWelcome(t, policy, "11111111-1111-4111-8111-111111111111"),
+			wantHandled:  true,
+			wantResponse: true,
+		},
+		{
+			name:         "welcome for another conversation is rejected once encrypted",
+			repo:         e2eePolicyReaderStub{policy: policy, exists: true},
+			contentType:  openIMContentCustom,
+			content:      validE2EEWelcome(t, repository.E2EEConversationPolicy{ConversationID: "si_other", TranscriptHash: hash, PolicyRevision: 3}, "11111111-1111-4111-8111-111111111111"),
+			wantHandled:  true,
+			wantResponse: true,
+			wantNextCode: 1,
+		},
 	}
 
 	for _, tt := range tests {
@@ -129,6 +155,27 @@ func TestE2EEPolicyCannotBeDisabledForExistingConversation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func validE2EEWelcome(t *testing.T, policy repository.E2EEConversationPolicy, peerUserID string) json.RawMessage {
+	t.Helper()
+	wire := base64.StdEncoding.EncodeToString([]byte("mls-welcome"))
+	content, err := json.Marshal(e2eeWelcomeEnvelope{
+		BusinessKey:    "e2ee_welcome",
+		Version:        1,
+		ConversationID: policy.ConversationID,
+		PeerUserID:     peerUserID,
+		SenderDeviceID: "33333333-3333-4333-8333-333333333333",
+		ProposalID:     "44444444-4444-4444-8444-444444444444",
+		TranscriptHash: policy.TranscriptHash,
+		PolicyRevision: policy.PolicyRevision,
+		GroupID:        "group-1",
+		Welcome:        wire,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content
 }
 
 func validE2EEEnvelope(t *testing.T, policy repository.E2EEConversationPolicy, messageID string) json.RawMessage {
@@ -204,5 +251,21 @@ func TestParseE2EEMessageEnvelope(t *testing.T) {
 	caseVariantDuplicate := []byte(`{"businessKey":"wrong","BusinessKey":"e2ee_message","version":1,"conversationId":"si_a_b","messageId":"client-1","transcriptHash":"` + hash + `","policyRevision":2,"protocolMessage":"` + wire + `"}`)
 	if _, ok := parseE2EEMessageEnvelope(caseVariantDuplicate); ok {
 		t.Fatal("case-variant duplicate envelope keys were accepted")
+	}
+}
+
+func TestParseE2EEWelcomeEnvelope(t *testing.T) {
+	hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	raw := validE2EEWelcome(t, repository.E2EEConversationPolicy{ConversationID: "si_a_b", TranscriptHash: hash, PolicyRevision: 1}, "11111111-1111-4111-8111-111111111111")
+	got, ok := parseE2EEWelcomeEnvelope(raw)
+	if !ok || got.BusinessKey != "e2ee_welcome" || got.ConversationID != "si_a_b" {
+		t.Fatalf("valid welcome = %#v, ok=%v", got, ok)
+	}
+	wrapped, _ := json.Marshal(map[string]string{"data": string(raw), "description": "加密消息", "extension": ""})
+	if _, ok := parseE2EEWelcomeEnvelope(wrapped); !ok {
+		t.Fatal("OpenIM customElem welcome wrapper was rejected")
+	}
+	if _, ok := parseE2EEMessageEnvelope(raw); ok {
+		t.Fatal("welcome parsed as application envelope")
 	}
 }

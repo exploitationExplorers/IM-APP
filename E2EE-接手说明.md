@@ -19,6 +19,10 @@
 - 设备激活后把未领取的一次性密钥包补到 4 份。上传响应里的 `available` 是还剩几份；达到限额后暂停 15 分钟再试。
 - iOS 收消息时用 SDK 的 `getConversationIDBySessionType` 得到会话 ID，再和密文里的会话 ID、消息 ID 比对。对不上就拒绝解密。
 - 密钥包上传接口现在返回 `packageHash` 和 `available`。
+- H5 已对齐原生：未领取密钥包补到 4 份、用户 ID 较大的一方先等对方 Welcome、Welcome 中断后重发、自己发出的密文不再走接收端棘轮。
+- 会话 ID 与 OpenIM 一致：先去掉 UUID 连字符再排序，信封、提案和 Webhook 用同一条规则。
+- Welcome 在策略尚未写入、以及写入后的补发，都由 Webhook 放行，不再走敏感词/内容审核。
+- H5 密文的 `messageId` 使用 SDK 生成的 `clientMsgID`，不再另造 UUID。安全页登记成功后立刻发布密钥包。
 
 ## 关键入口
 
@@ -44,9 +48,19 @@
 
 `redeploy.sh` 不能跨 Compose 配置切换。现网如果还有私有 `--env-file` / `--compose-override`，检查、发布、回滚都要按同样顺序带上。
 
+## 本轮客户端怎么测
+
+不要打正式商店包。三端各一份测试入口即可：
+
+1. **iOS**：一份带 MLS 的 Ad Hoc IPA（先 `bash IM-APP-e2ee/ios/build-device.sh`，归档时带上生成的 `NativeMLSDevice.xcconfig`，再 `sign_adhoc.sh`）。不要上传 App Store Connect。
+2. **Android**：一份带 MLS JNI 的 Debug APK（`IM-APP-e2ee/android/build.sh` + `-PNATIVE_ABIS=arm64-v8a -PNATIVE_MLS_JNI_DIR=... assembleDebug`）。不要走 Release。
+3. **H5**：本机 `cd IM-APP-fronend && npm run dev:h5`，浏览器打开 `http://localhost:5173/`，先点「开启聊天快捷版」。默认代理线上 API；测加密要等试点路由和名单就绪，或把 Vite 代理改到隔离 API。
+
+普通 Debug / Release 不链 MLS，安全页能看指纹，发消息仍是明文。
+
 ## 还没做完
 
-- 带 MLS 的 iOS、Android 测试包要重编并安装，保留 Release / Archive 门禁。
-- 两对专用账号分别从 iOS 和 Android 发起首条消息：后台名单、设备登记、双向密文、离线历史、杀进程恢复、去重。
+- 带 MLS 的 iOS Ad Hoc、Android Debug APK 要按上面重编并安装，保留 Release / Archive 门禁。
+- 两对专用账号分别从 iOS、Android、H5 发起首条消息：后台名单、设备登记、双向密文、离线历史、杀进程恢复、去重。
 - 普通账号单聊和群聊回归；关闭后台开关后已有加密会话不得退回明文。
 - 群聊、图片语音视频、多设备、正式签名包都不在本轮范围。

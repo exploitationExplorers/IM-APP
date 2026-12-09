@@ -1,0 +1,13 @@
+# 叠加到现网 Compose，不要单独 up，也不要用它切换 redeploy.sh 的配置。
+# 仅在「兼容 API 已健康、后台开关仍关闭」之后，把本文件加进现有 compose 参数，只重建 api。
+# 现网如果已有私有 --compose-override，把下面的 environment 合并进那份覆盖层，不要替换掉原文件。
+services:
+  api:
+    environment:
+      E2EE_PILOT_ENABLED: "true"
+      E2EE_DEVICES_ENABLED: "true"
+      E2EE_KEY_PACKAGES_ENABLED: "true"
+      E2EE_CONVERSATIONS_ENABLED: "true"
+      E2EE_PILOT_DEVICE_KEYS: ""
+      # Fill on the host with >=32 bytes. Do not copy a real value into git.
+      E2EE_DEVICE_SIGNING_KEY: ""

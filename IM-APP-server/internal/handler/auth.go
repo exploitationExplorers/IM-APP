@@ -483,9 +483,10 @@ func (h *AuthHandler) respondAuth(c *gin.Context, user models.User, deviceID str
 }
 
 func (h *AuthHandler) issueAccessToken(userID, sessionID, version string) (string, error) {
-	if !h.Cfg.OpenIM.MobileSeatEnabledFor(userID) {
-		sessionID = ""
-	}
+	// Bind every access token to the auth_sessions row. H5 E2EE device routes
+	// lock that row; omitting jti made GET /e2ee/devices return 401 and the
+	// web client treated it as a full logout. Mobile-seat takeover still
+	// consults the database; other accounts only carry the id in the token.
 	return middleware.IssueCredentialToken(h.Cfg.JWTSecret, userID, sessionID, version, accessTokenTTL)
 }
 

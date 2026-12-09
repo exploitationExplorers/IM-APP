@@ -20,6 +20,15 @@ func e2eeStageEnabled(key string) bool {
 	return err == nil && enabled
 }
 
+// E2EEDeviceSecret is the HMAC material for device challenges. A dedicated
+// E2EE_DEVICE_SIGNING_KEY keeps login tokens on a shorter JWT_SECRET.
+func (c Config) E2EEDeviceSecret() string {
+	if key := strings.TrimSpace(c.E2EEDeviceSigningKey); key != "" {
+		return key
+	}
+	return c.JWTSecret
+}
+
 // E2EEPilotKeys pins a first-device fingerprint for each eligible test account.
 func (c Config) E2EEPilotKeys() (map[string][sha256.Size]byte, error) {
 	if !c.E2EEDevicesEnabled {
@@ -34,8 +43,8 @@ func (c Config) E2EEPilotKeys() (map[string][sha256.Size]byte, error) {
 	if c.E2EEConversationsEnabled && !c.E2EEKeyPackagesEnabled {
 		return nil, errors.New("E2EE_CONVERSATIONS_ENABLED requires E2EE_KEY_PACKAGES_ENABLED")
 	}
-	if len(c.JWTSecret) < 32 {
-		return nil, errors.New("E2EE_DEVICES_ENABLED requires a configured JWT_SECRET of at least 32 bytes")
+	if len(c.E2EEDeviceSecret()) < 32 {
+		return nil, errors.New("E2EE_DEVICES_ENABLED requires JWT_SECRET or E2EE_DEVICE_SIGNING_KEY of at least 32 bytes")
 	}
 	if strings.TrimSpace(c.E2EEPilotDeviceKeys) == "" {
 		return nil, nil

@@ -1608,16 +1608,14 @@ async function sendCreatedMessage(
         return await sendOnAppNative(method, params, message.clientMsgID, perAttemptTimeout, false)
       }
       const sent = await imCall<unknown>(method, params)
+      const item = coerceMessage(sent) || (isMessageItem(sent) ? sent : null)
       if (options.verifyReceipt) {
-        const item = coerceMessage(sent)
         if (item?.status === MessageStatus.Failed) throw new Error('发送失败')
         if (hasSendReceipt(item, message.clientMsgID)) return item
         throw new IMCallError(SEND_WAIT_TIMEOUT, '图片转发结果待确认')
       }
-      if (!isMessageItem(sent) || sent.status === MessageStatus.Failed) {
-        throw new Error('发送失败')
-      }
-      return sent
+      if (!item || item.status === MessageStatus.Failed) throw new Error('发送失败')
+      return item
     } catch (err) {
       lastErr = err
       const code = err instanceof IMCallError ? err.code : undefined
@@ -1826,14 +1824,18 @@ export async function sendTextMessage(target: IMTarget, text: string): Promise<M
     )
     if (userId && peerUserId && userId !== peerUserId && (await pilotStatus(peerUserId)).conversations) {
       const session = await ensureConversation(userId, peerUserId, target.conversationId)
-      if (session.bootstrap && !session.handle.record.bootstrapSent) {
+      if (session.bootstrap) {
         await sendCustomDataMessage(target, JSON.stringify(session.bootstrap))
         await markBootstrapSent(session.handle)
       }
       await waitForActive(session.handle)
-      const messageId = crypto.randomUUID()
+      const skeleton = await createCustomDataMessage('{}')
+      const messageId = pickString(skeleton as unknown as Record<string, unknown>, ['clientMsgID', 'ClientMsgID', 'clientMsgId'])
+      if (!messageId) throw new Error('加密消息标识无效')
       const envelope = await encryptText(session.handle, messageId, text)
-      const sent = await sendCustomDataMessage(target, JSON.stringify(envelope), messageId)
+      const payload = JSON.stringify(envelope)
+      const message = prepareE2EECustomMessage(await createCustomDataMessage(payload), messageId, payload)
+      const sent = await sendCreatedMessage(target, message)
       // 发送层返回普通文本给现有占位气泡；线上传输仍是 CustomMessage 密文。
       return {
         ...sent,
@@ -1849,29 +1851,43 @@ export async function sendTextMessage(target: IMTarget, text: string): Promise<M
   return sendCreatedMessage(target, message)
 }
 
+/**
+ * WASM SendMessage 把 customElem JSON.stringify 后作为 OpenIM Content。
+ * webhook 只接受 data/description/extension；再带 Data 等大小写重复字段会被直接拒绝。
+ * clientMsgID 必须与密文里的 messageId 一致，否则服务端也会拒。
+ */
+function prepareE2EECustomMessage(message: MessageItem, messageId: string, payload: string): MessageItem {
+  return {
+    ...message,
+    clientMsgID: messageId,
+    customElem: { data: payload, description: '', extension: '' },
+  }
+}
+
+async function createCustomDataMessage(data: string): Promise<MessageItem> {
+  try {
+    return await imCall<MessageItem>(IMMethods.CreateCustomMessage, {
+      data,
+      description: '',
+      extension: '',
+    })
+  } catch {
+    return await imCall<MessageItem>(IMMethods.CreateCustomMessage, {
+      Data: data,
+      Description: '',
+      Extension: '',
+    })
+  }
+}
+
 /** 发送 E2EE Welcome / 密文等业务自定义消息。 */
 export async function sendCustomDataMessage(
   target: IMTarget,
   data: string,
   clientMsgID?: string,
 ): Promise<MessageItem> {
-  let message: MessageItem
-  try {
-    message = await imCall<MessageItem>(IMMethods.CreateCustomMessage, {
-      data,
-      description: '',
-      extension: '',
-    })
-  } catch {
-    message = await imCall<MessageItem>(IMMethods.CreateCustomMessage, {
-      Data: data,
-      Description: '',
-      Extension: '',
-    })
-  }
-  if (clientMsgID) {
-    message = { ...message, clientMsgID }
-  }
+  const created = await createCustomDataMessage(data)
+  const message = clientMsgID ? { ...created, clientMsgID } : created
   return sendCreatedMessage(target, message)
 }
 

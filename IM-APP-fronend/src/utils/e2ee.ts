@@ -4,8 +4,13 @@ import {
   createGroup,
   decodeGroupState,
   decodeMlsMessage,
+  defaultAuthenticationService,
   defaultCapabilities,
+  defaultKeyPackageEqualityConfig,
+  defaultKeyRetentionConfig,
   defaultLifetime,
+  defaultLifetimeConfig,
+  defaultPaddingConfig,
   emptyPskIndex,
   encodeGroupState,
   encodeMlsMessage,
@@ -24,6 +29,13 @@ import { createWebDevice, loadWebDevice, signWebDevicePayload, loadWebE2EEState,
 import { isApp } from '@/utils/platform'
 
 const SUITE_NAME = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519'
+const MLS_CLIENT_CONFIG = {
+  keyRetentionConfig: defaultKeyRetentionConfig,
+  lifetimeConfig: defaultLifetimeConfig,
+  keyPackageEqualityConfig: defaultKeyPackageEqualityConfig,
+  paddingConfig: defaultPaddingConfig,
+  authService: defaultAuthenticationService,
+}
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder('utf-8', { fatal: true })
 
@@ -33,6 +45,11 @@ type SerializedPrivatePackage = {
   signaturePrivateKey: string
 }
 
+type StoredKeyPackage = {
+  publicPackage: string
+  privatePackage: SerializedPrivatePackage
+}
+
 type DeviceRecord = {
   userId: string
   deviceId: string
@@ -40,8 +57,23 @@ type DeviceRecord = {
   fingerprint: string
   mlsPublicPackage: string
   mlsPrivatePackage: SerializedPrivatePackage
+  uploaded?: StoredKeyPackage[]
+  available?: number
+  checkedAt?: number
+  blockedUntil?: number
   uploadedPackage?: string
   uploadedUntil?: number
+}
+
+export const PEER_HANDSHAKE_MESSAGE = '对方正在建立加密会话，请稍后重试'
+
+export function handshakeYieldsToPeer(userId: string, peerUserId: string): boolean {
+  return userId > peerUserId
+}
+
+/** 只用于会话提案 POST。领取密钥包的 409 表示库存空了，不要当成握手冲突重试。 */
+export function isE2EEConflictError(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.statusCode === 409
 }
 
 type SessionRecord = {
@@ -223,23 +255,32 @@ async function loadSessions(userId: string): Promise<Record<string, SessionRecor
   return (await loadWebE2EEState<Record<string, SessionRecord>>(userId, 'sessions')) || {}
 }
 
+async function newKeyPackage(userId: string, deviceId: string): Promise<StoredKeyPackage> {
+  const cryptoSuite = await suite()
+  const mls = await generateKeyPackage(
+    { credentialType: 'basic', identity: textEncoder.encode(`${userId}:${deviceId}`) },
+    defaultCapabilities(), defaultLifetime, [], cryptoSuite,
+  )
+  return {
+    publicPackage: bytesToBase64(encodeKeyPackage(mls.publicPackage)),
+    privatePackage: serializePrivatePackage(mls.privatePackage),
+  }
+}
+
 async function ensureDevice(userId: string): Promise<DeviceRecord> {
   requireClientSupport()
   const webDevice = await createWebDevice(userId)
   const saved = await loadDevice(userId)
   if (saved && saved.deviceId === webDevice.id && saved.publicKey === webDevice.publicKey) return saved
-  const cryptoSuite = await suite()
-  const mls = await generateKeyPackage(
-    { credentialType: 'basic', identity: textEncoder.encode(`${userId}:${webDevice.id}`) },
-    defaultCapabilities(), defaultLifetime, [], cryptoSuite,
-  )
+  const generated = await newKeyPackage(userId, webDevice.id)
   const device: DeviceRecord = {
     userId,
     deviceId: webDevice.id,
     publicKey: webDevice.publicKey,
     fingerprint: webDevice.fingerprint,
-    mlsPublicPackage: bytesToBase64(encodeKeyPackage(mls.publicPackage)),
-    mlsPrivatePackage: serializePrivatePackage(mls.privatePackage),
+    mlsPublicPackage: generated.publicPackage,
+    mlsPrivatePackage: generated.privatePackage,
+    uploaded: [],
   }
   await saveDevice(device)
   return device
@@ -271,30 +312,98 @@ async function registerDevice(userId: string, device: DeviceRecord, pilot: Pilot
   } })
 }
 
+async function publishKeyPackages(userId: string, device: DeviceRecord): Promise<DeviceRecord> {
+  const now = Math.floor(Date.now() / 1000)
+  if ((device.blockedUntil || 0) > now) return device
+  const known = device.available ?? 0
+  if ((device.checkedAt || 0) > now - (known >= 4 ? 3600 : 60)) return device
+  let available = known
+  let blockedUntil = 0
+  const uploaded = device.uploaded ? [...device.uploaded] : []
+  for (let step = 1; step <= 4; step++) {
+    if (step > 1 && available >= 4) break
+    const generated = uploaded.length === 0
+      ? { publicPackage: device.mlsPublicPackage, privatePackage: device.mlsPrivatePackage }
+      : await newKeyPackage(userId, device.deviceId)
+    const packageBytes = base64ToBytes(generated.publicPackage)
+    if (packageBytes.byteLength < 1 || packageBytes.byteLength > 8192) throw new Error('加密设备密钥包无效')
+    const expiry = now + 6 * 24 * 60 * 60
+    const digest = bytesToHex(await sha256(packageBytes))
+    const payload = signaturePayload(['im-app:e2ee:mls-package-upload:v1', userId, device.deviceId, digest, String(expiry)])
+    try {
+      const stored = await request<{ packageHash: string; available?: number }>({
+        url: '/e2ee/key-packages/upload', method: 'POST',
+        data: { deviceId: device.deviceId, keyPackage: generated.publicPackage, expiresAt: expiry, signature: await sign(device, payload) },
+      })
+      available = typeof stored.available === 'number' ? stored.available : available + 1
+      if (!uploaded.some(item => item.publicPackage === generated.publicPackage)) {
+        uploaded.push(generated)
+        if (uploaded.length > 8) uploaded.splice(0, uploaded.length - 8)
+      }
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.statusCode === 429) {
+        blockedUntil = now + 15 * 60
+        break
+      }
+      throw error
+    }
+  }
+  device.uploaded = uploaded
+  device.available = available
+  device.checkedAt = now
+  device.blockedUntil = blockedUntil
+  device.uploadedPackage = uploaded.at(-1)?.publicPackage
+  device.uploadedUntil = now + 6 * 24 * 60 * 60
+  await saveDevice(device)
+  return device
+}
+
 async function ensureReady(userId: string): Promise<DeviceRecord> {
   requireClientSupport()
   const pilot = await request<PilotStatus>({ url: '/e2ee/pilot' })
   if (!pilot.enrolled || !pilot.conversations) throw new Error('当前账号未开放端到端加密试点')
   const device = await ensureDevice(userId)
   await registerDevice(userId, device, pilot)
-  const expires = Math.floor(Date.now() / 1000) + 6 * 24 * 60 * 60
-  if (!device.uploadedPackage || (device.uploadedUntil || 0) < Math.floor(Date.now() / 1000) + 3600) {
-    const packageBytes = base64ToBytes(device.mlsPublicPackage)
-    const digest = bytesToHex(await sha256(packageBytes))
-    const payload = signaturePayload(['im-app:e2ee:mls-package-upload:v1', userId, device.deviceId, digest, String(expires)])
-    await request({
-      url: '/e2ee/key-packages/upload', method: 'POST',
-      data: { deviceId: device.deviceId, keyPackage: device.mlsPublicPackage, expiresAt: expires, signature: await sign(device, payload) },
-    })
-    device.uploadedPackage = digest
-    device.uploadedUntil = expires
-    await saveDevice(device)
+  return publishKeyPackages(userId, device)
+}
+
+/** 安全页登记完成后立刻发布一次性密钥包，避免对方先发消息时领不到包。 */
+export async function activatePilotDevice(userId: string): Promise<'active' | 'pending' | 'revoked'> {
+  requireClientSupport()
+  const pilot = await request<PilotStatus>({ url: '/e2ee/pilot' })
+  if (!pilot.enrolled) throw new Error('当前账号未开放端到端加密试点')
+  const device = await ensureDevice(userId)
+  await registerDevice(userId, device, pilot)
+  const directory = await request<{ devices: Array<{ deviceId: string; status: string }> }>({ url: '/e2ee/devices' })
+  const status = directory.devices.find(item => item.deviceId === device.deviceId)?.status
+  if (status !== 'active' && status !== 'pending' && status !== 'revoked') throw new Error('设备登记失败')
+  if (status === 'active' && pilot.conversations) await publishKeyPackages(userId, device)
+  return status
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+async function waitForPeerSession(userId: string, peerUserId: string, conversationId: string, timeoutMs = 3000): Promise<SessionHandle | undefined> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const existing = await runSerial(() => readSession(userId, peerUserId, conversationId))
+    if (existing) return existing
+    await sleep(300)
   }
-  return device
+  return undefined
 }
 
 function sessionKey(userId: string, peerUserId: string, conversationId: string): string {
   return `${userId}:${peerUserId}:${conversationId}`
+}
+
+/** ts-mls encodeGroupState 不持久化 clientConfig；回放后必须再挂上默认配置才能加密。 */
+export function restoreMlsClientState(stateBytes: Uint8Array): ClientState | undefined {
+  const decoded = decodeGroupState(stateBytes, 0)
+  if (!decoded || decoded[1] !== stateBytes.byteLength) return undefined
+  return { ...decoded[0], clientConfig: MLS_CLIENT_CONFIG }
 }
 
 async function readSession(userId: string, peerUserId: string, conversationId: string): Promise<SessionHandle | undefined> {
@@ -303,10 +412,9 @@ async function readSession(userId: string, peerUserId: string, conversationId: s
   if (!record) return undefined
   const device = await loadDevice(userId)
   if (!device) return undefined
-  const stateBytes = base64ToBytes(record.state)
-  const decoded = decodeGroupState(stateBytes, 0)
-  if (!decoded || decoded[1] !== stateBytes.byteLength) return undefined
-  return { record, state: decoded[0] as ClientState, device }
+  const state = restoreMlsClientState(base64ToBytes(record.state))
+  if (!state) return undefined
+  return { record, state, device }
 }
 
 async function saveSession(handle: SessionHandle): Promise<void> {
@@ -352,7 +460,7 @@ async function transcriptHash(value: unknown): Promise<string> {
   return Array.from(await sha256(encoded), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-export function isE2EEMessage(raw: unknown): boolean {
+function e2eeBusinessKey(raw: unknown): string {
   try {
     const value = typeof raw === 'string'
       ? JSON.parse(raw)
@@ -360,11 +468,30 @@ export function isE2EEMessage(raw: unknown): boolean {
         ? customData(raw as MessageItem)
         : raw
     const parsed = typeof value === 'string' ? JSON.parse(value) : value
-    return !!parsed && typeof parsed === 'object' &&
-      ['e2ee_message', 'e2ee_welcome'].includes(String((parsed as { businessKey?: string }).businessKey || ''))
+    return parsed && typeof parsed === 'object'
+      ? String((parsed as { businessKey?: string }).businessKey || '')
+      : ''
   } catch {
-    return false
+    return ''
   }
+}
+
+export function isE2EEMessage(raw: unknown): boolean {
+  return ['e2ee_message', 'e2ee_welcome'].includes(e2eeBusinessKey(raw))
+}
+
+export function isE2EEWelcomeMessage(raw: unknown): boolean {
+  return e2eeBusinessKey(raw) === 'e2ee_welcome'
+}
+
+/** OpenIM 会话 latestMsg 经常不在 GetHistoryMessageList 里。握手 Welcome 漏掉就会签不上提案。 */
+export function appendMissingE2EEMessage(
+  history: MessageItem[],
+  latest: MessageItem | null | undefined,
+): MessageItem[] {
+  if (!latest?.clientMsgID || !isE2EEMessage(latest)) return history
+  if (history.some((item) => item.clientMsgID === latest.clientMsgID)) return history
+  return [...history, latest]
 }
 
 function customData(raw: MessageItem): unknown {
@@ -477,44 +604,80 @@ function peerFromMessage(userId: string, raw: MessageItem, conversationId: strin
   return parts.map(normalizeBusinessUserId).find(id => id && id !== userId) || ''
 }
 
-export async function ensureConversation(userId: string, peerUserId: string, conversationId: string): Promise<{ handle: SessionHandle; bootstrap?: E2EEBootstrap }> {
-  return runSerial(async () => {
-    const existing = await readSession(userId, peerUserId, conversationId)
-    if (existing) return { handle: existing, bootstrap: existing.record.bootstrapSent ? undefined : existing.record.bootstrap }
-    const device = await ensureReady(userId)
-    const peer = await peerPackage(userId, device, peerUserId)
-    const cryptoSuite = await suite()
-    const ownPublic = decodeKeyPackage(base64ToBytes(device.mlsPublicPackage), 0)
-    if (!ownPublic) throw new Error('本机加密密钥包无效')
-    if (textDecoder.decode(ownPublic[0].leafNode.credential.identity) !== `${userId}:${device.deviceId}`) {
-      throw new Error('本机加密密钥包身份不匹配')
-    }
-    const group = await createGroup(crypto.getRandomValues(new Uint8Array(16)), ownPublic[0], deserializePrivatePackage(device.mlsPrivatePackage), [], cryptoSuite)
-    const committed = await createCommit({ state: group, cipherSuite: cryptoSuite }, {
-      extraProposals: [{ proposalType: 'add', add: { keyPackage: peer.keyPackage } }], ratchetTreeExtension: true,
-    })
-    const groupId = bytesToBase64(group.groupContext.groupId)
-    const hash = await transcriptHash({ conversationId, groupId, userId, peerUserId, deviceId: device.deviceId, peerDeviceId: peer.peer.deviceId })
-    const proposal = await request<{ proposalId: string; transcriptHash: string; policyRevision: number }>({
+async function pendingBootstrap(handle: SessionHandle): Promise<E2EEBootstrap | undefined> {
+  if (!handle.record.bootstrap) return undefined
+  if (!handle.record.bootstrapSent) return handle.record.bootstrap
+  const detail = await request<{ status: string; transcriptHash: string }>({
+    url: '/e2ee/conversations/proposals/detail', data: { proposalId: handle.record.proposalId },
+  })
+  if (detail.status === 'pending' && detail.transcriptHash === handle.record.transcriptHash) return handle.record.bootstrap
+  return undefined
+}
+
+async function createConversation(userId: string, peerUserId: string, conversationId: string): Promise<{ handle: SessionHandle; bootstrap?: E2EEBootstrap }> {
+  const existing = await readSession(userId, peerUserId, conversationId)
+  if (existing) return { handle: existing, bootstrap: await pendingBootstrap(existing) }
+  const device = await ensureReady(userId)
+  const peer = await peerPackage(userId, device, peerUserId)
+  const cryptoSuite = await suite()
+  const ownPublic = decodeKeyPackage(base64ToBytes(device.mlsPublicPackage), 0)
+  if (!ownPublic) throw new Error('本机加密密钥包无效')
+  if (textDecoder.decode(ownPublic[0].leafNode.credential.identity) !== `${userId}:${device.deviceId}`) {
+    throw new Error('本机加密密钥包身份不匹配')
+  }
+  const group = await createGroup(crypto.getRandomValues(new Uint8Array(16)), ownPublic[0], deserializePrivatePackage(device.mlsPrivatePackage), [], cryptoSuite)
+  const committed = await createCommit({ state: group, cipherSuite: cryptoSuite }, {
+    extraProposals: [{ proposalType: 'add', add: { keyPackage: peer.keyPackage } }], ratchetTreeExtension: true,
+  })
+  const groupId = bytesToBase64(group.groupContext.groupId)
+  const hash = await transcriptHash({ conversationId, groupId, userId, peerUserId, deviceId: device.deviceId, peerDeviceId: peer.peer.deviceId })
+  let proposal: { proposalId: string; transcriptHash: string; policyRevision: number }
+  try {
+    proposal = await request({
       url: '/e2ee/conversations/proposals', method: 'POST', data: { deviceId: device.deviceId, peerUserId, transcriptHash: hash },
     })
-    const detail = await request<{ signingPayload: string }>({ url: '/e2ee/conversations/proposals/detail', data: { proposalId: proposal.proposalId } })
-    await request({ url: '/e2ee/conversations/proposals/sign', method: 'POST', data: {
-      proposalId: proposal.proposalId, deviceId: device.deviceId, signature: await sign(device, base64ToBytes(detail.signingPayload)),
-    } })
-    if (!committed.welcome) throw new Error('未生成加密会话 Welcome')
-    const bootstrap: E2EEBootstrap = {
-      businessKey: 'e2ee_welcome', version: 1, conversationId, peerUserId, senderDeviceId: device.deviceId, proposalId: proposal.proposalId,
-      transcriptHash: proposal.transcriptHash, policyRevision: proposal.policyRevision, groupId,
-      welcome: bytesToBase64(encodeMlsMessage({ version: 'mls10', wireformat: 'mls_welcome', welcome: committed.welcome })),
+  } catch (error) {
+    if (isE2EEConflictError(error)) throw new Error(PEER_HANDSHAKE_MESSAGE)
+    throw error
+  }
+  const detail = await request<{ signingPayload: string }>({ url: '/e2ee/conversations/proposals/detail', data: { proposalId: proposal.proposalId } })
+  await request({ url: '/e2ee/conversations/proposals/sign', method: 'POST', data: {
+    proposalId: proposal.proposalId, deviceId: device.deviceId, signature: await sign(device, base64ToBytes(detail.signingPayload)),
+  } })
+  if (!committed.welcome) throw new Error('未生成加密会话 Welcome')
+  const bootstrap: E2EEBootstrap = {
+    businessKey: 'e2ee_welcome', version: 1, conversationId, peerUserId, senderDeviceId: device.deviceId, proposalId: proposal.proposalId,
+    transcriptHash: proposal.transcriptHash, policyRevision: proposal.policyRevision, groupId,
+    welcome: bytesToBase64(encodeMlsMessage({ version: 'mls10', wireformat: 'mls_welcome', welcome: committed.welcome })),
+  }
+  const handle: SessionHandle = { record: {
+    conversationId, peerUserId, groupId, proposalId: proposal.proposalId, transcriptHash: proposal.transcriptHash,
+    policyRevision: proposal.policyRevision, bootstrapSent: false, bootstrap, state: '', seen: {},
+  }, state: committed.newState, device }
+  await saveSession(handle)
+  return { handle, bootstrap }
+}
+
+export async function ensureConversation(userId: string, peerUserId: string, conversationId: string): Promise<{ handle: SessionHandle; bootstrap?: E2EEBootstrap }> {
+  if (handshakeYieldsToPeer(userId, peerUserId)) {
+    const joined = await waitForPeerSession(userId, peerUserId, conversationId)
+    if (joined) return { handle: joined, bootstrap: await runSerial(() => pendingBootstrap(joined)) }
+  }
+  let last: Error | undefined
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      return await runSerial(() => createConversation(userId, peerUserId, conversationId))
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== PEER_HANDSHAKE_MESSAGE || attempt === 3) throw error
+      last = error
+      await sleep(800)
+      if (handshakeYieldsToPeer(userId, peerUserId)) {
+        const joined = await waitForPeerSession(userId, peerUserId, conversationId)
+        if (joined) return { handle: joined, bootstrap: await runSerial(() => pendingBootstrap(joined)) }
+      }
     }
-    const handle: SessionHandle = { record: {
-      conversationId, peerUserId, groupId, proposalId: proposal.proposalId, transcriptHash: proposal.transcriptHash,
-      policyRevision: proposal.policyRevision, bootstrapSent: false, bootstrap, state: '', seen: {},
-    }, state: committed.newState, device }
-    await saveSession(handle)
-    return { handle, bootstrap }
-  })
+  }
+  throw last || new Error(PEER_HANDSHAKE_MESSAGE)
 }
 
 export async function markBootstrapSent(handle: SessionHandle): Promise<void> {
@@ -530,9 +693,12 @@ export async function markBootstrapSent(handle: SessionHandle): Promise<void> {
 export async function waitForActive(handle: SessionHandle, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const detail = await request<{ status: string; policyRevision: number; transcriptHash: string }>({ url: '/e2ee/conversations/proposals/detail', data: { proposalId: handle.record.proposalId } })
+    const detail = await request<{ status: string; policyRevision: number; transcriptHash: string; conversationId?: string }>({ url: '/e2ee/conversations/proposals/detail', data: { proposalId: handle.record.proposalId } })
     if (detail.status === 'active') {
       if (detail.transcriptHash !== handle.record.transcriptHash) throw new Error('加密会话指纹不一致，请重新建立会话')
+      if (detail.conversationId && detail.conversationId !== handle.record.conversationId) {
+        throw new Error('加密会话标识不一致，请重新打开会话')
+      }
       await runSerial(async () => {
         const latest = await readSession(handle.device.userId, handle.record.peerUserId, handle.record.conversationId)
         if (!latest || latest.record.proposalId !== handle.record.proposalId ||
@@ -564,7 +730,7 @@ export async function encryptText(handle: SessionHandle, messageId: string, text
     return {
       businessKey: 'e2ee_message', version: 1, conversationId: latest.record.conversationId, messageId,
       senderDeviceId: latest.device.deviceId,
-      transcriptHash: latest.record.transcriptHash, policyRevision: latest.record.policyRevision,
+      transcriptHash: latest.record.transcriptHash, policyRevision: Number(latest.record.policyRevision),
       protocolMessage: bytesToBase64(encodeMlsMessage({ version: 'mls10', wireformat: 'mls_private_message', privateMessage: result.privateMessage })),
     }
   })
@@ -591,8 +757,6 @@ export async function resolveIncomingMessage(userId: string, raw: MessageItem): 
       const welcomeBytes = base64ToBytes(parsed.welcome)
       const decoded = decodeMlsMessage(welcomeBytes, 0)
       if (!decoded || decoded[1] !== welcomeBytes.byteLength || decoded[0].wireformat !== 'mls_welcome') throw new Error('加密会话 Welcome 无效')
-      const own = decodeKeyPackage(base64ToBytes(device.mlsPublicPackage), 0)
-      if (!own) throw new Error('本机加密密钥包无效')
       const existing = await readSession(userId, peerUserId, conversationId)
       let handle = existing
       if (existing) {
@@ -601,12 +765,35 @@ export async function resolveIncomingMessage(userId: string, raw: MessageItem): 
           throw new Error('收到的加密 Welcome 与本地会话冲突')
         }
       } else {
-        const state = await joinGroup(decoded[0].welcome, own[0], deserializePrivatePackage(device.mlsPrivatePackage), emptyPskIndex, await suite())
-        if (bytesToBase64(state.groupContext.groupId) !== parsed.groupId) throw new Error('加密 Welcome 的群组标识不匹配')
+        const candidates = [
+          { publicPackage: device.mlsPublicPackage, privatePackage: device.mlsPrivatePackage },
+          ...(device.uploaded || []),
+        ]
+        let joined: { state: ClientState; used: StoredKeyPackage } | undefined
+        for (const pkg of candidates) {
+          const own = decodeKeyPackage(base64ToBytes(pkg.publicPackage), 0)
+          if (!own) continue
+          try {
+            const state = await joinGroup(decoded[0].welcome, own[0], deserializePrivatePackage(pkg.privatePackage), emptyPskIndex, await suite())
+            if (bytesToBase64(state.groupContext.groupId) !== parsed.groupId) continue
+            joined = { state, used: pkg }
+            break
+          } catch {
+            continue
+          }
+        }
+        if (!joined) throw new Error('本机没有匹配的加密密钥包，请重新登记设备后再试')
+        const usedPackage = joined.used.publicPackage
+        if (device.uploaded?.length) {
+          device.uploaded = device.uploaded.filter(item => item.publicPackage !== usedPackage)
+          device.available = Math.max(0, (device.available ?? 1) - 1)
+          device.checkedAt = 0
+          await saveDevice(device)
+        }
         handle = { record: {
           conversationId, peerUserId: senderUserId, groupId: parsed.groupId, proposalId: parsed.proposalId,
           transcriptHash: parsed.transcriptHash, policyRevision: parsed.policyRevision, bootstrapSent: true, state: '', seen: {},
-        }, state, device }
+        }, state: joined.state, device }
       }
       if (detail.status === 'pending') {
         await request({ url: '/e2ee/conversations/proposals/sign', method: 'POST', data: {
@@ -620,10 +807,14 @@ export async function resolveIncomingMessage(userId: string, raw: MessageItem): 
   return runSerial(async () => {
     if (parsed.messageId !== raw.clientMsgID) throw new Error('加密消息 ID 不匹配')
     const handle = await readSession(userId, peerUserId, conversationId)
+    const sender = normalizeBusinessUserId(String(raw.sendID || ''))
+    const cached = handle?.record.seen[parsed.messageId]
+    if (cached !== undefined) return { kind: 'message' as const, item: { ...raw, contentType: 101, content: cached } as MessageItem }
+    if (sender === userId) {
+      return { kind: 'message' as const, item: { ...raw, contentType: 101, content: '加密消息，当前设备无法解密' } as MessageItem }
+    }
     if (!handle) throw new Error('本地没有这条加密会话，请重新打开会话')
     if (parsed.transcriptHash !== handle.record.transcriptHash || parsed.policyRevision !== handle.record.policyRevision) throw new Error('加密会话版本不匹配')
-    const cached = handle.record.seen[parsed.messageId]
-    if (cached !== undefined) return { kind: 'message' as const, item: { ...raw, contentType: 101, content: cached } as MessageItem }
     const bytes = base64ToBytes(parsed.protocolMessage)
     const decoded = decodeMlsMessage(bytes, 0)
     if (!decoded || decoded[1] !== bytes.byteLength || decoded[0].wireformat !== 'mls_private_message') throw new Error('加密消息格式无效')

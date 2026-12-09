@@ -463,8 +463,16 @@ func orderedE2EEUsers(a, b string) (string, string) {
 	return b, a
 }
 
-func e2eeConversationID(low, high string) string {
-	return "si_" + strings.ReplaceAll(low, "-", "") + "_" + strings.ReplaceAll(high, "-", "")
+// e2eeConversationID matches OpenIM C2C IDs: strip UUID hyphens first, then
+// sort the 32-character identifiers. Clients put the SDK conversation ID on
+// the envelope; the webhook rejects ciphertext that does not match this value.
+func e2eeConversationID(a, b string) string {
+	left := strings.ReplaceAll(a, "-", "")
+	right := strings.ReplaceAll(b, "-", "")
+	if left > right {
+		left, right = right, left
+	}
+	return "si_" + left + "_" + right
 }
 
 func mapPeerE2EEUser(user, low, high string) string {

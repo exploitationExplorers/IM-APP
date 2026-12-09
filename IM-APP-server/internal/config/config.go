@@ -25,6 +25,7 @@ type Config struct {
 	E2EEKeyPackagesEnabled   bool
 	E2EEConversationsEnabled bool
 	E2EEPilotDeviceKeys      string
+	E2EEDeviceSigningKey     string
 	LegacyChatEnabled        bool
 	GroupMemberHardLimit     int
 	// GroupMemberMax / DefaultGroupMaxMembers 非 0 时，覆盖「管理后台发布的」群成员上限。
@@ -177,6 +178,7 @@ func Load() Config {
 		E2EEKeyPackagesEnabled:   e2eePilotEnabled && e2eeStageEnabled("E2EE_KEY_PACKAGES_ENABLED"),
 		E2EEConversationsEnabled: e2eePilotEnabled && e2eeStageEnabled("E2EE_CONVERSATIONS_ENABLED"),
 		E2EEPilotDeviceKeys:      getenv("E2EE_PILOT_DEVICE_KEYS", ""),
+		E2EEDeviceSigningKey:     getenv("E2EE_DEVICE_SIGNING_KEY", ""),
 		LegacyChatEnabled:        getenvBool("LEGACY_CHAT_ENABLED", false),
 		GroupMemberHardLimit:     boundedPositiveInt("GROUP_MEMBER_HARD_LIMIT", 4000),
 		GroupMemberMax:           optionalPositiveInt("GROUP_MEMBER_MAX"),
