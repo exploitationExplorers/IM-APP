@@ -69,6 +69,9 @@ import type {
 } from '@/types'
 import { parseVideoMeta, formatVideoDuration, isRemoteMediaUrl, isUsableVideoPoster, looksLikeLocalFilePath, parseFileContent, openChatFile, playableMediaUrl, ensurePlayableAudioPath, previewImagesWithSave, toAbsFileUrl, avatarThumbnailUrl } from '@/utils/chatMedia'
 import { isSharedChatImageUrl } from '@/utils/chatMediaUrl'
+// #ifdef H5
+import { isDecryptedBlobUrl } from '@/utils/e2ee-payload'
+// #endif
 import { forgetMediaCache, peekMediaCache, requestMediaCache } from '@/utils/mediaCache'
 import { cacheableChatMediaUrl } from '@/utils/mediaCacheIdentity'
 import { isAppPlatform } from '@/utils/platform'
@@ -802,7 +805,7 @@ onUnmounted(() => {
   finishImageSlot()
 })
 
-/** H5 的聊天 OSS 稳定入口是同源相对地址，必须允许直接交给浏览器加载。 */
+/** H5 的聊天 OSS 同源路径可直接交给浏览器加载。 */
 function isDisplayableChatImageUrl(value: string): boolean {
   const url = value.trim()
   return isRemoteMediaUrl(url) || (isH5 && isSharedChatImageUrl(url))
@@ -840,7 +843,14 @@ const imageSrcCandidates = computed(() => {
   const push = (value: string) => {
     const url = value.trim()
     if (!isDisplayableChatImageUrl(url)) return
-    if (/^blob:/i.test(url) && !localPreview) return
+    if (/^blob:/i.test(url) && !localPreview) {
+      // #ifdef H5
+      if (!isH5 || !isDecryptedBlobUrl(url)) return
+      // #endif
+      // #ifndef H5
+      return
+      // #endif
+    }
     if (!list.includes(url)) list.push(url)
   }
   push(props.message.thumbUrl || '')

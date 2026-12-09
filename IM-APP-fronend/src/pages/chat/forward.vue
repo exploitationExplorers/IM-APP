@@ -22,6 +22,12 @@ import {
 } from '@/utils/forwardSnapshot'
 import { safeBack } from '@/utils/nav'
 import { businessUserIdFromIM, ensureIMLogin, imUserId, peerIdFromSingleConversation, uploadLocalImageForForward, extractVideoCoverForForward } from '@/utils/openim'
+// #ifdef H5
+import { hasKnownE2EEConversation, isE2EEMessage, normalizeBusinessUserId, pilotStatus } from '@/utils/e2ee'
+import { isLocalE2EEView } from '@/utils/e2ee-payload'
+import { canForwardWithE2EE, sendForwardMessage, targetOf } from '@/utils/openim'
+import type { MessageItem } from 'openim-uniapp-polyfill'
+// #endif
 import { isApp } from '@/utils/platform'
 import { captureVideoPosterFromUrl, listThumbnailUrl, parseVideoMeta } from '@/utils/chatMedia'
 import { isForwardTargetSelectable } from '@/utils/forwardTargets'
@@ -518,6 +524,47 @@ async function sendDirectNow(
     }
   }, isApp() ? 1 : 4)
 
+  return finishDirectForward(sendPending)
+}
+
+// #ifdef H5
+async function sendEncryptedForwardIfNeeded(
+  plan: FriendForwardPlan | null,
+  groups: ForwardTarget[],
+): Promise<boolean | undefined> {
+  const messages = forwardStore.messageIds.map(id => chatStore.getRawMessage(id))
+  const encryptedSource = messages.some(item => item && (isLocalE2EEView(item) || isE2EEMessage(item)))
+  const senderId = imUserId.value
+  if (!encryptedSource) {
+    if (!plan) return undefined
+    const userId = normalizeBusinessUserId(businessUserIdFromIM(senderId))
+    if (!(await pilotStatus()).conversations && !(userId && await hasKnownE2EEConversation(userId))) return undefined
+    if (plan.kind !== 'ids') throw new Error('请逐个选择联系人，系统需要检查每个会话的加密状态')
+  }
+  if (plan?.kind !== 'ids') throw new Error('加密消息只能转发给已启用端到端加密的单聊联系人')
+  const routes = await Promise.all(plan.userIds.map(async (businessId) => {
+    const conversation = await chatStore.enterConversation({ type: 'private', businessId })
+    const target = targetOf(conversation)
+    return { target, encrypted: await canForwardWithE2EE(target) }
+  }))
+  if (!encryptedSource && !routes.some(route => route.encrypted)) return undefined
+  if (groups.length || routes.some(route => !route.encrypted)) {
+    throw new Error('请选择已启用端到端加密的单聊联系人')
+  }
+  if (messages.some(item => !item)) throw new Error('原消息不存在，请返回聊天后重试')
+  const targets = new Map(routes.map(route => [route.target.conversationId, route.target]))
+  const jobs = [...targets.keys()].map(id => ({ resolveConversation: async () => id }))
+  const sendPending = createDirectForward(jobs, messages as MessageItem[], async (conversationId, item) => {
+    if (imUserId.value !== senderId) throw new Error('登录状态已变化，请重新转发')
+    const target = targets.get(conversationId)
+    if (!target) throw new Error('找不到转发会话')
+    await sendForwardMessage(target, item, true)
+  }, 1)
+  return finishDirectForward(sendPending)
+}
+// #endif
+
+async function finishDirectForward(sendPending: () => Promise<{ sentCount: number; failedCount: number; firstError: unknown }>) {
   while (true) {
     const { sentCount, failedCount, firstError } = await sendPending()
     if (!failedCount) return true
@@ -560,6 +607,14 @@ async function onSend() {
     if (!(await confirmSend(confirmHint()))) return
     await afterNativeModal()
     uni.showLoading({ title: '提交中', mask: true })
+    // #ifdef H5
+    const encrypted = await sendEncryptedForwardIfNeeded(friendPlan, aliveGroupTargets)
+    if (encrypted !== undefined) {
+      if (encrypted) finishForward('已转发')
+      else goBack()
+      return
+    }
+    // #endif
     const sources = await buildSources()
     const directUserIds = friendPlan?.kind === 'ids' ? friendPlan.userIds : []
     const directCount = directUserIds.length + aliveGroupTargets.length
@@ -574,17 +629,21 @@ async function onSend() {
       const targetGroupIds = await resolveGroupTargetIds(aliveGroupTargets)
       await forwardStore.submitBatch(sources, friendPlan, targetGroupIds)
     }
-    forwardStore.markSucceeded()
-    forwardStore.clear()
-    uni.hideLoading()
-    uni.showToast({ title: sendNow ? '已转发' : '已加入队列', icon: 'success' })
-    safeBack('/pages/chat/index')
+    finishForward(sendNow ? '已转发' : '已加入队列')
   } catch (e) {
     uni.hideLoading()
     uni.showToast({ title: forwardSubmitErrorMessage(e), icon: 'none' })
   } finally {
     sending.value = false
   }
+}
+
+function finishForward(title: string) {
+  forwardStore.markSucceeded()
+  forwardStore.clear()
+  uni.hideLoading()
+  uni.showToast({ title, icon: 'success' })
+  safeBack('/pages/chat/index')
 }
 
 function forwardSubmitErrorMessage(e: unknown): string {

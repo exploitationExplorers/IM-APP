@@ -53,13 +53,27 @@ import { getAppSdkDataDir } from '@/utils/openimDataDir'
 import { parseGroupJoinRequestPayload } from '@/utils/groupJoinRequest'
 // #ifdef H5
 import {
+  encryptPayload,
   encryptText,
   ensureConversation,
+  hasKnownE2EEConversation,
+  isE2EEMessage,
+  loadE2EESearchText,
   markBootstrapSent,
-  pilotStatus,
-  waitForActive,
   normalizeBusinessUserId,
+  pilotStatus,
+  resolveIncomingMessage,
+  waitForActive,
 } from '@/utils/e2ee'
+import {
+  createE2EEMediaUrl,
+  encryptFileBytes,
+  isLocalE2EEView,
+  markLocalE2EEView,
+  type E2EEAppKind,
+  type E2EEAppPayload,
+  type EncryptedObject,
+} from '@/utils/e2ee-payload'
 // #endif
 
 /** @openim/client-sdk LogLevel：H5 WASM 登录参数 */
@@ -1265,6 +1279,38 @@ export async function sendQuoteMessage(
   text: string,
   quote: MessageItem,
 ): Promise<MessageItem> {
+  // #ifdef H5
+  const e2eeQuote = await e2eePilotPeer(target)
+  if (e2eeQuote) {
+    const quoted = await localE2EESource(quote)
+    const kind = e2eeKindOfMessage(quoted)
+    const preview = kind === 'text' ? extractContent(quoted) : kind === 'image' ? '[图片]' : kind === 'video' ? '[视频]' : kind === 'voice' ? '[语音]' : kind === 'file' ? '[文件]' : extractContent(quoted)
+    let thumb: EncryptedObject | undefined
+    const thumbUrl = quoted.pictureElem?.snapshotPicture?.url || quoted.pictureElem?.sourcePicture?.url || parseVideoMeta(quoted).snapshotUrl
+    if (thumbUrl && (kind === 'image' || kind === 'video')) {
+      thumb = await encryptRemoteUrl(thumbUrl, 'image/jpeg').catch(() => undefined)
+    }
+    const local: MessageItem = {
+      contentType: MessageType.QuoteMessage,
+      content: text,
+      textElem: { content: text },
+      quoteElem: { text, quoteMessage: { ...quoted, content: preview } },
+    } as MessageItem
+    return sendE2EEPayload(target, e2eeQuote, {
+      v: 1,
+      kind: 'quote',
+      text,
+      quoted: {
+        messageId: quoted.clientMsgID || quote.clientMsgID,
+        kind,
+        text: kind === 'text' ? extractContent(quoted) : undefined,
+        preview,
+        senderNickname: quoted.senderNickname || '',
+        thumb,
+      },
+    }, local)
+  }
+  // #endif
   // App：CreateQuoteMessage 对 withForwardSnapshot 改写后的体极敏感（文字、图片都是）。
   // 同会话引用用清洗后的原消息创建；媒体副本保护只留给转发。
   // H5：仍走媒体副本保护，避免签名图过期后引用预览挂掉。
@@ -1327,7 +1373,18 @@ async function createQuoteFromTextMessage(text: string, quote: MessageItem): Pro
   } as unknown as MessageItem
 }
 
-export async function sendForwardMessage(target: IMTarget, source: MessageItem): Promise<MessageItem> {
+export async function sendForwardMessage(target: IMTarget, source: MessageItem, requireEncryption = false): Promise<MessageItem> {
+  // #ifdef H5
+  const e2eeForward = await e2eePilotPeer(target)
+  if (e2eeForward) {
+    const local = await localE2EESource(source)
+    const payload = await payloadFromPlainItem(local)
+    return sendE2EEPayload(target, e2eeForward, payload, local)
+  }
+  if (requireEncryption || isLocalE2EEView(source) || isE2EEMessage(source)) {
+    throw new Error('加密消息只能转发到已启用端到端加密的单聊')
+  }
+  // #endif
   const protectedSource = await protectReferencedMedia(source)
   // H5 client-sdk expects MessageItem directly; the native plugin takes { message }.
   const message = await imCall<MessageItem>(
@@ -1817,34 +1874,29 @@ function sendOnAppNative(
 
 export async function sendTextMessage(target: IMTarget, text: string): Promise<MessageItem> {
   // #ifdef H5
-  if (!isApp() && target.sessionType === SessionType.Single) {
-    const userId = normalizeBusinessUserId(businessUserIdFromIM(imUserId.value))
-    const peerUserId = normalizeBusinessUserId(
-      businessUserIdFromIM(target.recvId) || peerIdFromSingleConversation(target.conversationId, imUserId.value),
-    )
-    if (userId && peerUserId && userId !== peerUserId && (await pilotStatus(peerUserId)).conversations) {
-      const session = await ensureConversation(userId, peerUserId, target.conversationId)
-      if (session.bootstrap) {
-        await sendCustomDataMessage(target, JSON.stringify(session.bootstrap))
-        await markBootstrapSent(session.handle)
-      }
-      await waitForActive(session.handle)
-      const skeleton = await createCustomDataMessage('{}')
-      const messageId = pickString(skeleton as unknown as Record<string, unknown>, ['clientMsgID', 'ClientMsgID', 'clientMsgId'])
-      if (!messageId) throw new Error('加密消息标识无效')
-      const envelope = await encryptText(session.handle, messageId, text)
-      const payload = JSON.stringify(envelope)
-      const message = prepareE2EECustomMessage(await createCustomDataMessage(payload), messageId, payload)
-      const sent = await sendCreatedMessage(target, message)
-      // 发送层返回普通文本给现有占位气泡；线上传输仍是 CustomMessage 密文。
-      return {
-        ...sent,
-        clientMsgID: messageId,
-        contentType: MessageType.TextMessage,
-        content: text,
-        textElem: { content: text },
-      }
+  const e2eeText = await e2eePilotPeer(target)
+  if (e2eeText) {
+    const session = await ensureConversation(e2eeText.userId, e2eeText.peerUserId, target.conversationId)
+    if (session.bootstrap) {
+      await sendCustomDataMessage(target, JSON.stringify(session.bootstrap))
+      await markBootstrapSent(session.handle)
     }
+    await waitForActive(session.handle)
+    const skeleton = await createCustomDataMessage('{}')
+    const messageId = pickString(skeleton as unknown as Record<string, unknown>, ['clientMsgID', 'ClientMsgID', 'clientMsgId'])
+    if (!messageId) throw new Error('加密消息标识无效')
+    const envelope = await encryptText(session.handle, messageId, text)
+    const payload = JSON.stringify(envelope)
+    const message = prepareE2EECustomMessage(await createCustomDataMessage(payload), messageId, payload)
+    const sent = await sendCreatedMessage(target, message)
+    // 发送层返回普通文本给现有占位气泡；线上传输仍是 CustomMessage 密文。
+    return markLocalE2EEView({
+      ...sent,
+      clientMsgID: messageId,
+      contentType: MessageType.TextMessage,
+      content: text,
+      textElem: { content: text },
+    })
   }
   // #endif
   const message = await imCall<MessageItem>(IMMethods.CreateTextMessage, text)
@@ -1863,6 +1915,138 @@ function prepareE2EECustomMessage(message: MessageItem, messageId: string, paylo
     customElem: { data: payload, description: '', extension: '' },
   }
 }
+
+// #ifdef H5
+async function e2eePilotPeer(target: IMTarget): Promise<{ userId: string; peerUserId: string } | undefined> {
+  if (isApp() || target.sessionType !== SessionType.Single) return undefined
+  const userId = normalizeBusinessUserId(businessUserIdFromIM(imUserId.value))
+  const peerUserId = normalizeBusinessUserId(
+    businessUserIdFromIM(target.recvId) || peerIdFromSingleConversation(target.conversationId, imUserId.value),
+  )
+  if (!userId || !peerUserId || userId === peerUserId) return undefined
+  if ((await pilotStatus(peerUserId)).conversations) return { userId, peerUserId }
+  if (await hasKnownE2EEConversation(userId, peerUserId)) {
+    throw new Error('此加密会话的发送已暂停')
+  }
+  return undefined
+}
+
+export async function canForwardWithE2EE(target: IMTarget): Promise<boolean> {
+  return !!(await e2eePilotPeer(target))
+}
+
+async function encryptUploadBlob(file: Blob): Promise<EncryptedObject> {
+  const sealed = await encryptFileBytes(file)
+  const url = await uploadFile(sealed.cipher)
+  return { ...sealed.object, url }
+}
+
+async function encryptRemoteUrl(url: string, mime = 'application/octet-stream'): Promise<EncryptedObject> {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('无法读取要发送的附件')
+  const blob = await response.blob()
+  return encryptUploadBlob(new Blob([blob], { type: blob.type || mime }))
+}
+
+function e2eeKindOfMessage(item: MessageItem): E2EEAppKind {
+  switch (Number(item.contentType)) {
+    case MessageType.PictureMessage:
+      return 'image'
+    case MessageType.VideoMessage:
+      return 'video'
+    case MessageType.VoiceMessage:
+      return 'voice'
+    case MessageType.FileMessage:
+      return 'file'
+    case MessageType.QuoteMessage:
+      return 'quote'
+    default:
+      return 'text'
+  }
+}
+
+async function localE2EESource(item: MessageItem): Promise<MessageItem> {
+  if (!isE2EEMessage(item)) return item
+  const userId = normalizeBusinessUserId(businessUserIdFromIM(imUserId.value))
+  const resolved = userId ? await resolveIncomingMessage(userId, item) : undefined
+  if (resolved?.kind === 'message') return resolved.item
+  throw new Error('加密消息暂不可用')
+}
+
+async function payloadFromPlainItem(item: MessageItem): Promise<E2EEAppPayload> {
+  const kind = e2eeKindOfMessage(item)
+  if (kind === 'image') {
+    const url = pictureUrlOf(item)
+    if (!url) throw new Error('加密转发缺少图片')
+    const size = pictureMetaOf(item)
+    const thumbUrl = item.pictureElem?.snapshotPicture?.url
+    return {
+      v: 1,
+      kind: 'image',
+      object: await encryptRemoteUrl(url, 'image/jpeg'),
+      thumb: thumbUrl && thumbUrl !== url ? await encryptRemoteUrl(thumbUrl, 'image/jpeg') : undefined,
+      width: size?.width || 0,
+      height: size?.height || 0,
+    }
+  }
+  if (kind === 'video') {
+    const meta = parseVideoMeta(item)
+    if (!meta.url || !meta.snapshotUrl) throw new Error('加密转发缺少视频')
+    return {
+      v: 1,
+      kind: 'video',
+      object: await encryptRemoteUrl(meta.url, 'video/mp4'),
+      snapshot: await encryptRemoteUrl(meta.snapshotUrl, 'image/jpeg'),
+      duration: meta.duration || 1,
+      width: 0,
+      height: 0,
+    }
+  }
+  if (kind === 'voice') {
+    const meta = soundMetaOf(item)
+    if (!meta.path) throw new Error('加密转发缺少语音')
+    return { v: 1, kind: 'voice', object: await encryptRemoteUrl(meta.path, 'audio/webm'), duration: meta.duration || 1 }
+  }
+  if (kind === 'file') {
+    const url = fileSourceUrlOf(item)
+    if (!url) throw new Error('加密转发缺少文件')
+    return { v: 1, kind: 'file', object: await encryptRemoteUrl(url), fileName: fileDisplayNameOf(item, url) }
+  }
+  return { v: 1, kind: 'text', text: extractContent(item) || '' }
+}
+
+async function sendE2EEPayload(
+  target: IMTarget,
+  identities: { userId: string; peerUserId: string },
+  payload: E2EEAppPayload,
+  local: MessageItem,
+): Promise<MessageItem> {
+  const session = await ensureConversation(identities.userId, identities.peerUserId, target.conversationId)
+  if (session.bootstrap) {
+    await sendCustomDataMessage(target, JSON.stringify(session.bootstrap))
+    await markBootstrapSent(session.handle)
+  }
+  await waitForActive(session.handle)
+  const skeleton = await createCustomDataMessage('{}')
+  const messageId = pickString(skeleton as unknown as Record<string, unknown>, ['clientMsgID', 'ClientMsgID', 'clientMsgId'])
+  if (!messageId) throw new Error('加密消息标识无效')
+  const envelope = await encryptPayload(session.handle, messageId, payload)
+  const wire = JSON.stringify(envelope)
+  const message = prepareE2EECustomMessage(await createCustomDataMessage(wire), messageId, wire)
+  const sent = await sendCreatedMessage(target, message)
+  const localView = { ...sent, ...local } as Record<string, unknown>
+  delete localView.customElem
+  delete localView.CustomElem
+  return markLocalE2EEView({
+    ...(localView as unknown as MessageItem),
+    clientMsgID: messageId,
+    sendID: sent.sendID,
+    recvID: sent.recvID,
+    sendTime: sent.sendTime,
+    status: sent.status,
+  })
+}
+// #endif
 
 async function createCustomDataMessage(data: string): Promise<MessageItem> {
   try {
@@ -2296,6 +2480,33 @@ export async function sendImageMessage(target: IMTarget, filePath: string): Prom
   if (/webp/i.test(file.type) || /\.webp$/i.test(file.name)) {
     throw new Error('暂不支持直接发送 WebP，请换一张图片')
   }
+  // #ifdef H5
+  const e2eeImage = await e2eePilotPeer(target)
+  if (e2eeImage) {
+    const size = await imageSizeOf(filePath)
+    const thumbFile = await h5ThumbnailFile(file)
+    const object = await encryptUploadBlob(file)
+    const thumb = thumbFile ? await encryptUploadBlob(thumbFile.file) : undefined
+    const localUrl = createE2EEMediaUrl(file)
+    const thumbUrl = thumbFile ? createE2EEMediaUrl(thumbFile.file) : localUrl
+    return sendE2EEPayload(target, e2eeImage, {
+      v: 1,
+      kind: 'image',
+      object,
+      thumb,
+      width: size.width,
+      height: size.height,
+    }, {
+      contentType: MessageType.PictureMessage,
+      content: localUrl,
+      pictureElem: {
+        sourcePicture: { url: localUrl, width: size.width, height: size.height, type: file.type || 'image/jpeg' },
+        bigPicture: { url: localUrl, width: size.width, height: size.height, type: file.type || 'image/jpeg' },
+        snapshotPicture: { url: thumbUrl, width: thumbFile?.width || size.width, height: thumbFile?.height || size.height, type: 'image/jpeg' },
+      },
+    } as MessageItem)
+  }
+  // #endif
   const [url, size, thumbFile] = await Promise.all([
     uploadFile(file),
     imageSizeOf(filePath),
@@ -2722,45 +2933,67 @@ export async function sendVideoMessage(
     : new File([rawFile], rawFile.name && rawFile.name.includes('.') ? rawFile.name : `video_${Date.now()}.mp4`, {
         type: 'video/mp4',
       })
-  let snapshotUrl = ''
-  let snapshotSize = 0
+  let coverFile: File | undefined
   let snapshotWidth = 0
   let snapshotHeight = 0
   if (snapshotPath) {
     try {
-      const coverFile = await pathToFile(snapshotPath)
-      snapshotUrl = await uploadFile(coverFile)
-      snapshotSize = coverFile.size
+      coverFile = await pathToFile(snapshotPath)
       const dimensions = await imageSizeOf(snapshotPath)
       snapshotWidth = dimensions.width
       snapshotHeight = dimensions.height
     } catch (error) {
-      devWarn('[video][cover] H5 自带封面上传失败，将重新截帧', (error as Error)?.message)
+      devWarn('[video][cover] H5 自带封面读取失败，将重新截帧', (error as Error)?.message)
     }
   }
-  if (!snapshotUrl) {
+  if (!coverFile) {
     const generated = await createH5VideoSnapshot(file)
     if (generated) {
-      try {
-        snapshotUrl = await uploadFile(generated.file)
-        snapshotSize = generated.file.size
-        snapshotWidth = generated.width
-        snapshotHeight = generated.height
-      } catch (error) {
-        devWarn('[video][cover] H5 截帧上传失败', (error as Error)?.message)
-      }
+      coverFile = generated.file
+      snapshotWidth = generated.width
+      snapshotHeight = generated.height
     } else {
       devWarn('[video][cover] H5 无法从所选视频提取画面')
     }
   }
-  if (!snapshotUrl) {
+  if (!coverFile) {
     const fallback = await createFallbackVideoCover()
     if (fallback) {
-      snapshotUrl = await uploadFile(fallback.file)
-      snapshotSize = fallback.file.size
+      coverFile = fallback.file
       snapshotWidth = fallback.width
       snapshotHeight = fallback.height
     }
+  }
+  if (!coverFile) throw new Error('无法生成视频封面，请确认浏览器支持该视频格式')
+  // #ifdef H5
+  const e2eeVideo = await e2eePilotPeer(target)
+  if (e2eeVideo) {
+    const object = await encryptUploadBlob(file)
+    const snapshot = await encryptUploadBlob(coverFile)
+    const localUrl = createE2EEMediaUrl(file)
+    const coverUrl = createE2EEMediaUrl(coverFile)
+    return sendE2EEPayload(target, e2eeVideo, {
+      v: 1,
+      kind: 'video',
+      object,
+      snapshot,
+      duration: seconds,
+      width: snapshotWidth,
+      height: snapshotHeight,
+    }, {
+      contentType: MessageType.VideoMessage,
+      content: JSON.stringify({ url: localUrl, snapshotUrl: coverUrl, duration: seconds }),
+      videoElem: { videoUrl: localUrl, snapshotUrl: coverUrl, duration: seconds, snapshotWidth, snapshotHeight },
+    } as MessageItem)
+  }
+  // #endif
+  let snapshotUrl = ''
+  let snapshotSize = 0
+  try {
+    snapshotUrl = await uploadFile(coverFile)
+    snapshotSize = coverFile.size
+  } catch (error) {
+    devWarn('[video][cover] H5 封面上传失败', (error as Error)?.message)
   }
   if (!snapshotUrl) throw new Error('无法生成视频封面，请确认浏览器支持该视频格式')
   const rawType = file.type.toLowerCase()
@@ -2827,6 +3060,28 @@ export async function sendVoiceMessage(
     return sendCreatedMessage(target, message)
   }
   const file = await pathToFile(filePath)
+  // #ifdef H5
+  const e2eeVoice = await e2eePilotPeer(target)
+  if (e2eeVoice) {
+    const mime = (file.type || '').toLowerCase()
+    const name = (file.name || '').toLowerCase()
+    if (!mime.startsWith('audio/') && !/\.(webm|ogg|m4a|mp3|wav|aac)$/.test(name)) {
+      throw new Error('加密会话暂不支持这种语音')
+    }
+    const object = await encryptUploadBlob(file)
+    const localUrl = createE2EEMediaUrl(file)
+    return sendE2EEPayload(target, e2eeVoice, {
+      v: 1,
+      kind: 'voice',
+      object,
+      duration: seconds,
+    }, {
+      contentType: MessageType.VoiceMessage,
+      content: JSON.stringify({ path: localUrl, duration: seconds }),
+      soundElem: { sourceUrl: localUrl, duration: seconds },
+    } as MessageItem)
+  }
+  // #endif
   // 网页端（尤其 Chrome）录的是 opus-in-webm，iOS AVPlayer 放不出来；
   // 改走业务后端，由后端统一转码成 m4a 后再按 URL 发。转码链路异常时回退 OpenIM 直传。
   let url = ''
@@ -2996,6 +3251,23 @@ export async function sendFileMessage(
     }
   }
   const file = await pathToFile(filePath, safeName)
+  // #ifdef H5
+  const e2eeFile = await e2eePilotPeer(target)
+  if (e2eeFile) {
+    const object = await encryptUploadBlob(file)
+    const localUrl = createE2EEMediaUrl(file)
+    return sendE2EEPayload(target, e2eeFile, {
+      v: 1,
+      kind: 'file',
+      object,
+      fileName: safeName,
+    }, {
+      contentType: MessageType.FileMessage,
+      content: JSON.stringify({ url: localUrl, fileName: safeName }),
+      fileElem: { sourceUrl: localUrl, fileName: safeName, fileSize: file.size },
+    } as MessageItem)
+  }
+  // #endif
   const url = await uploadFile(file)
   const message = await imCall<MessageItem>(IMMethods.CreateFileMessageByURL, {
     filePath: '',
@@ -3083,6 +3355,28 @@ export async function sendImageUrlMessage(
 ): Promise<MessageItem> {
   url = url.trim()
   if (!isSharedChatImageUrl(url)) throw new Error('图片地址已失效，请重新选择原图发送')
+  // #ifdef H5
+  const e2eeImageUrl = await e2eePilotPeer(target)
+  if (e2eeImageUrl) {
+    const object = await encryptRemoteUrl(url, uploadedPicture?.type || 'image/jpeg')
+    return sendE2EEPayload(target, e2eeImageUrl, {
+      v: 1,
+      kind: 'image',
+      object,
+      width: uploadedPicture?.width || 0,
+      height: uploadedPicture?.height || 0,
+    }, {
+      clientMsgID,
+      contentType: MessageType.PictureMessage,
+      content: url,
+      pictureElem: {
+        sourcePicture: { url, width: uploadedPicture?.width || 0, height: uploadedPicture?.height || 0, type: uploadedPicture?.type || 'image/jpeg' },
+        bigPicture: { url, width: uploadedPicture?.width || 0, height: uploadedPicture?.height || 0, type: uploadedPicture?.type || 'image/jpeg' },
+        snapshotPicture: { url, width: uploadedPicture?.width || 0, height: uploadedPicture?.height || 0, type: uploadedPicture?.type || 'image/jpeg' },
+      },
+    } as MessageItem)
+  }
+  // #endif
   const picture = {
     uuid: uploadedPicture?.uuid || IMSDK.uuid(),
     type: uploadedPicture?.type || 'image/jpeg',
@@ -3335,6 +3629,9 @@ export function toChatMessage(rawItem: MessageItem): ChatMessage {
     senderNickname: item.senderNickname || undefined,
     type,
     content: displayContent,
+    // #ifdef H5
+    ...(isLocalE2EEView(rawItem) || isE2EEMessage(rawItem) ? { encrypted: true } : {}),
+    // #endif
     imageFallbacks: imageFallbacks.length ? imageFallbacks : undefined,
     thumbUrl: imageMeta?.thumbUrl,
     sourceUrl: imageMeta?.sourceUrl,
@@ -3670,9 +3967,13 @@ function quotePreviewOf(item: MessageItem): ChatMessage['quote'] {
   const clientMsgId = String(
     quoted.clientMsgID || rawQuoted.ClientMsgID || rawQuoted.clientMsgId || '',
   ).trim()
+  const picture = rawQuoted.pictureElem ?? rawQuoted.PictureElem
+  const mediaThumb = type === 'image'
+    ? pictureInfoUrl(picture, ['snapshotPicture', 'SnapshotPicture']) || pictureUrlOf(quoted)
+    : type === 'video' ? parseVideoMeta(quoted).snapshotUrl : ''
   return {
     senderNickname: quoted.senderNickname || pickQuotedNickname(quoted) || '',
-    thumbUrl: quoteThumbOf(type, rawContent, quoted.senderFaceUrl || undefined) || undefined,
+    thumbUrl: mediaThumb || quoteThumbOf(type, rawContent, quoted.senderFaceUrl || undefined) || undefined,
     content: quoteSummaryOf(type, rawContent),
     clientMsgId: clientMsgId || undefined,
   }
@@ -4250,14 +4551,33 @@ export async function searchConversationMessagesPage(params: {
   }
   takePending()
 
+  // H5 的 SDK 本地索引只包含普通正文。历史中仍可见的密文用当前账号已解密的正文匹配。
+  // 每页只读一次保险库，且不处理 Welcome 或读取附件。
+  const searchAccount = imUserId.value
+  // #ifdef H5
+  let encryptedText: Promise<Map<string, string>> | undefined
+  // #endif
   /** 命中先入队，再按 limit 吐出，避免一页内多余命中被游标跳过 */
-  const enqueue = (item: MessageItem, fromSdk: boolean) => {
+  const enqueue = async (item: MessageItem, fromSdk: boolean) => {
     if (!item?.clientMsgID || seen.has(item.clientMsgID)) return false
     if (groupRetention.removed(conversationID, item)) return false
-    if (fromSdk ? !acceptSdkSearchHit(item, key) : !matchesSearchKeyword(item, key)) return false
+    let searchable = item
+    // #ifdef H5
+    if (isE2EEMessage(item)) {
+      const userId = businessUserIdFromIM(searchAccount)
+      if (!userId) return false
+      encryptedText ||= loadE2EESearchText(userId, conversationID).catch(() => new Map())
+      const text = (await encryptedText).get(item.clientMsgID)
+      if (!text || searchAccount !== imUserId.value) return false
+      searchable = markLocalE2EEView({
+        ...item, contentType: MessageType.TextMessage, content: text, textElem: { content: text },
+      })
+    }
+    // #endif
+    if (fromSdk ? !acceptSdkSearchHit(searchable, key) : !matchesSearchKeyword(searchable, key)) return false
     seen.add(item.clientMsgID)
-    if (out.length < limit) out.push(item)
-    else pending.push(item)
+    if (out.length < limit) out.push(searchable)
+    else pending.push(searchable)
     return true
   }
 
@@ -4279,7 +4599,7 @@ export async function searchConversationMessagesPage(params: {
     }
     let added = 0
     for (const item of batch) {
-      if (enqueue(item, true)) added += 1
+      if (await enqueue(item, true)) added += 1
     }
     cursor.sdkPage += 1
     // messageCount 是当前页可见条数，并非整个索引的总命中数。
@@ -4289,7 +4609,7 @@ export async function searchConversationMessagesPage(params: {
 
   if (isFirstPage) {
     for (const item of peekLocalConversationHistory(conversationID)) {
-      enqueue(item, false)
+      await enqueue(item, false)
     }
     takePending()
     // 索引空且预热还没好：最多再等 1.2s 补扫一次
@@ -4300,7 +4620,7 @@ export async function searchConversationMessagesPage(params: {
           warm,
           new Promise<MessageItem[]>((resolve) => setTimeout(() => resolve([]), 1200)),
         ])
-        for (const item of history) enqueue(item, false)
+        for (const item of history) await enqueue(item, false)
         takePending()
         if (!out.length && !pending.length && !params.isCancelled?.()) {
           cursor.sdkPage = 1
@@ -4314,7 +4634,7 @@ export async function searchConversationMessagesPage(params: {
           const conv =
             hits.find((h) => h.conversationID === conversationID) ||
             (hits.length === 1 ? hits[0] : undefined)
-          for (const item of conv?.messages || []) enqueue(item, true)
+          for (const item of conv?.messages || []) await enqueue(item, true)
           takePending()
           cursor.sdkPage = 2
           cursor.sdkDone = !conv?.hasMore
@@ -4349,7 +4669,7 @@ export async function searchConversationMessagesPage(params: {
       const ordered = [...messageList].sort(
         (a, b) => Number(b.sendTime || 0) - Number(a.sendTime || 0),
       )
-      for (const item of ordered) enqueue(item, false)
+      for (const item of ordered) await enqueue(item, false)
       takePending()
       scanned += messageList.length
       const next = oldestClientMsgID(messageList)
@@ -4369,6 +4689,7 @@ export async function searchConversationMessagesPage(params: {
   pending.sort((a, b) => Number(b.sendTime || 0) - Number(a.sendTime || 0))
   cursor.pending = pending
   cursor.seenIds = [...seen]
+  if (searchAccount !== imUserId.value) return { messages: [], cursor: emptySearchCursor(), hasMore: false }
   // 本地索引耗尽后仍可能有更早历史；队列里还有待展示命中时也算还有更多
   const hasMore = pending.length > 0 || !cursor.sdkDone || !cursor.historyDone
   return { messages: out, cursor, hasMore }

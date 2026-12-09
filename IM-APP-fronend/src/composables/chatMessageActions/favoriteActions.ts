@@ -11,6 +11,7 @@ export function createFavoriteActions(deps: {
   conversationTitleOf: (conversationId: string) => string
 }) {
   async function favoriteMessage(message: ChatMessage) {
+    if (message.encrypted) return
     if (!(await confirm('确定加入收藏吗？', '加入收藏'))) return
     const { type, content } = favoritePayloadOf(message)
     try {

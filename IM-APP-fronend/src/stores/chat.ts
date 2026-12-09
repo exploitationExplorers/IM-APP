@@ -656,6 +656,7 @@ export const useChatStore = defineStore('chat', () => {
     scope: 'self' | 'shared',
     displayNickname?: string,
   ) {
+    if (message.encrypted) throw new Error('加密消息暂不支持置顶')
     const preview = quoteSummaryOf(message.type, message.content)
     const pinned: ConversationPinnedMessage = {
       clientMsgID: message.id,

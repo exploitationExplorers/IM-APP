@@ -24,6 +24,12 @@ import {
 } from 'ts-mls'
 import { decodeKeyPackage, encodeKeyPackage } from 'ts-mls/keyPackage.js'
 import type { MessageItem } from 'openim-uniapp-polyfill'
+import {
+  decodeAppPayload,
+  encodeAppPayload,
+  materializeAppPayload,
+  type E2EEAppPayload,
+} from '@/utils/e2ee-payload'
 import { ApiRequestError, getToken, request } from '@/utils/request'
 import { createWebDevice, loadWebDevice, signWebDevicePayload, loadWebE2EEState, saveWebE2EEState } from '@/utils/e2ee-web-device'
 import { isApp } from '@/utils/platform'
@@ -253,6 +259,42 @@ async function saveDevice(device: DeviceRecord): Promise<void> {
 async function loadSessions(userId: string): Promise<Record<string, SessionRecord>> {
   requireClientSupport()
   return (await loadWebE2EEState<Record<string, SessionRecord>>(userId, 'sessions')) || {}
+}
+
+export async function hasKnownE2EEConversation(userId: string, peerUserId?: string): Promise<boolean> {
+  if (!clientSupported()) return false
+  const sessions = await loadSessions(userId)
+  return Object.values(sessions).some(session => !peerUserId || session.peerUserId === peerUserId)
+}
+
+/** 已验证并保存在当前账号保险库中的内容，可在离线时用于本地搜索。 */
+export async function loadE2EESearchText(userId: string, conversationId: string): Promise<Map<string, string>> {
+  const textById = new Map<string, string>()
+  if (!clientSupported() || !conversationId.startsWith('si_')) return textById
+  const sessions = await loadSessions(userId)
+  for (const session of Object.values(sessions)) {
+    if (session.conversationId !== conversationId) continue
+    for (const [messageId, encoded] of Object.entries(session.seen)) {
+      const payload = decodeAppPayload(encoded)
+      if (payload.kind === 'text' || payload.kind === 'quote') textById.set(messageId, payload.text)
+    }
+  }
+  return textById
+}
+
+export async function matchingE2EEConversationIds(userId: string, keyword: string): Promise<string[]> {
+  if (!clientSupported()) return []
+  const sessions = await loadSessions(userId)
+  const matches = new Set<string>()
+  const query = keyword.toLowerCase()
+  for (const session of Object.values(sessions)) {
+    const found = Object.values(session.seen).some(encoded => {
+      const payload = decodeAppPayload(encoded)
+      return (payload.kind === 'text' || payload.kind === 'quote') && payload.text.toLowerCase().includes(query)
+    })
+    if (found) matches.add(session.conversationId)
+  }
+  return [...matches]
 }
 
 async function newKeyPackage(userId: string, deviceId: string): Promise<StoredKeyPackage> {
@@ -716,15 +758,16 @@ export async function waitForActive(handle: SessionHandle, timeoutMs = 15_000): 
   throw new Error('对方尚未确认加密会话，请稍后重试')
 }
 
-export async function encryptText(handle: SessionHandle, messageId: string, text: string): Promise<E2EEEnvelope> {
+export async function encryptPayload(handle: SessionHandle, messageId: string, payload: E2EEAppPayload): Promise<E2EEEnvelope> {
   return runSerial(async () => {
     const latest = await readSession(handle.device.userId, handle.record.peerUserId, handle.record.conversationId)
     if (!latest || latest.record.proposalId !== handle.record.proposalId || !latest.record.bootstrapSent) {
       throw new Error('加密会话尚未完成双方确认')
     }
-    const result = await createApplicationMessage(latest.state, textEncoder.encode(text), await suite(), binding(latest.record.conversationId, messageId, latest.record.transcriptHash, latest.record.policyRevision))
+    const encoded = encodeAppPayload(payload)
+    const result = await createApplicationMessage(latest.state, textEncoder.encode(encoded), await suite(), binding(latest.record.conversationId, messageId, latest.record.transcriptHash, latest.record.policyRevision))
     latest.state = result.newState
-    latest.record.seen[messageId] = text
+    latest.record.seen[messageId] = encoded
     await saveSession(latest)
     Object.assign(handle, latest)
     return {
@@ -734,6 +777,14 @@ export async function encryptText(handle: SessionHandle, messageId: string, text
       protocolMessage: bytesToBase64(encodeMlsMessage({ version: 'mls10', wireformat: 'mls_private_message', privateMessage: result.privateMessage })),
     }
   })
+}
+
+export async function encryptText(handle: SessionHandle, messageId: string, text: string): Promise<E2EEEnvelope> {
+  return encryptPayload(handle, messageId, { v: 1, kind: 'text', text })
+}
+
+async function localMessageFromCache(raw: MessageItem, cached: string): Promise<MessageItem> {
+  return materializeAppPayload(raw, decodeAppPayload(cached))
 }
 
 export async function resolveIncomingMessage(userId: string, raw: MessageItem): Promise<{ kind: 'message'; item: MessageItem } | { kind: 'control' } | undefined> {
@@ -809,7 +860,7 @@ export async function resolveIncomingMessage(userId: string, raw: MessageItem): 
     const handle = await readSession(userId, peerUserId, conversationId)
     const sender = normalizeBusinessUserId(String(raw.sendID || ''))
     const cached = handle?.record.seen[parsed.messageId]
-    if (cached !== undefined) return { kind: 'message' as const, item: { ...raw, contentType: 101, content: cached } as MessageItem }
+    if (cached !== undefined) return { kind: 'message' as const, item: await localMessageFromCache(raw, cached) }
     if (sender === userId) {
       return { kind: 'message' as const, item: { ...raw, contentType: 101, content: '加密消息，当前设备无法解密' } as MessageItem }
     }
@@ -820,11 +871,12 @@ export async function resolveIncomingMessage(userId: string, raw: MessageItem): 
     if (!decoded || decoded[1] !== bytes.byteLength || decoded[0].wireformat !== 'mls_private_message') throw new Error('加密消息格式无效')
     const result = await processPrivateMessage(handle.state, decoded[0].privateMessage, emptyPskIndex, await suite())
     if (result.kind !== 'applicationMessage') throw new Error('不是加密文本消息')
-    const text = textDecoder.decode(result.message)
+    const encoded = textDecoder.decode(result.message)
+    const payload = decodeAppPayload(encoded)
     handle.state = result.newState
-    handle.record.seen[parsed.messageId] = text
+    handle.record.seen[parsed.messageId] = encodeAppPayload(payload)
     await saveSession(handle)
-    return { kind: 'message' as const, item: { ...raw, contentType: 101, content: text } as MessageItem }
+    return { kind: 'message' as const, item: await materializeAppPayload(raw, payload) }
   })
 }
 

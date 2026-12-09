@@ -23,14 +23,20 @@ import { isDissolvedGroupConversationPreview, isGroupUnavailableError, notifyGro
 import { setConversationRecvOpt } from '@/utils/openim'
 import { resolveIMGroupByIM } from '@/api/im'
 import {
+  businessUserIdFromIM,
   ensureLocalConversationHistory,
   imSyncProgress,
   imSyncing,
+  imUserId,
+  isNotInGroupIMError,
   messageSearchPreview,
   searchConversationMessagesPage,
   searchLocalMessages,
   type ConversationMessageSearchCursor,
 } from '@/utils/openim'
+// #ifdef H5
+import { matchingE2EEConversationIds } from '@/utils/e2ee'
+// #endif
 import type { MessageItem } from 'openim-uniapp-polyfill'
 
 type MessageHitRow = { preview: string; clientMsgId: string; sendTime: number }
@@ -58,6 +64,7 @@ let globalSdkPage = 1
 let globalSdkDone = false
 /** 候选会话：标题命中 / 已有消息命中，加载更多时向历史补扫 */
 let digQueue: string[] = []
+let encryptedSearchConversations: string[] = []
 const digCursors = new Map<string, ConversationMessageSearchCursor>()
 const digDone = new Set<string>()
 /** 连续空挖次数：关键词很稀时避免一直转圈 */
@@ -236,6 +243,7 @@ function resetMessageSearchCursor() {
   globalSdkPage = 1
   globalSdkDone = false
   digQueue = []
+  encryptedSearchConversations = []
   digCursors.clear()
   digDone.clear()
   digEmptyStreak.clear()
@@ -319,6 +327,8 @@ function mergeConversationHits(
 function rebuildDigQueue(keywordText: string, map: Map<string, MessageHitBucket>) {
   const k = keywordText.trim().toLowerCase()
   const prioritized = new Set<string>(map.keys())
+  const visibleIds = new Set(chatStore.conversations.map(c => c.id))
+  for (const id of encryptedSearchConversations) if (visibleIds.has(id)) prioritized.add(id)
   for (const c of chatStore.conversations) {
     if (
       c.title.toLowerCase().includes(k) ||
@@ -385,6 +395,13 @@ async function runMessageSearch(raw: string) {
     if (hitCountOf(map) >= 40) break
   }
   if (seq !== messageSearchSeq) return
+  // #ifdef H5
+  const searchAccount = imUserId.value
+  const userId = businessUserIdFromIM(searchAccount)
+  const encryptedIds = userId ? await matchingE2EEConversationIds(userId, k).catch(() => []) : []
+  if (seq !== messageSearchSeq || searchAccount !== imUserId.value) return
+  encryptedSearchConversations = encryptedIds
+  // #endif
   rebuildDigQueue(k, map)
   messageHitMeta.value = map
   refreshMessageSearchHasMore()
@@ -451,6 +468,13 @@ async function loadMoreMessageSearch() {
           cursor,
           limit: 15,
           historyScanBatch: 100,
+          isCancelled: () => seq !== messageSearchSeq,
+        }).catch((error) => {
+          const conversation = chatStore.conversations.find(c => c.id === id)
+          if (conversation?.type === 'group' && isNotInGroupIMError(error)) {
+            return { messages: [], cursor, hasMore: false }
+          }
+          throw error
         })
         if (seq !== messageSearchSeq) return
         const added = mergeConversationHits(map, id, page.messages)
@@ -503,6 +527,14 @@ watch(keyword, (value) => {
       if (!searchRows.value.length) void autoDigUntilHit(messageSearchSeq)
     })
   }, 280)
+})
+
+watch(imUserId, () => {
+  messageSearchSeq += 1
+  if (messageSearchTimer) clearTimeout(messageSearchTimer)
+  keyword.value = ''
+  resetMessageSearchCursor()
+  messageHitMeta.value = new Map()
 })
 
 const filtered = computed(() => {

@@ -2,6 +2,9 @@ import { downloadRemoteFile } from '@/utils/chatMediaDownload'
 import { playableMediaUrl } from '@/utils/chatMediaUrl'
 import { persistNamedFile } from '@/utils/chatMediaAudio'
 import { previewImagesWithSave } from '@/utils/chatMediaSave'
+// #ifdef H5
+import { isDecryptedBlobUrl } from '@/utils/e2ee-payload'
+// #endif
 
 export interface FileMeta {
   url: string
@@ -47,6 +50,15 @@ function fileExt(fileName: string): string {
 /** App 下载后用系统应用打开；图片直接预览。H5 新开页面。 */
 export async function openChatFile(content: string): Promise<void> {
   const { url, fileName } = parseFileContent(content)
+  // #ifdef H5
+  if (uni.getSystemInfoSync().uniPlatform === 'web' && isDecryptedBlobUrl(url)) {
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    link.click()
+    return
+  }
+  // #endif
   if (!/^https?:\/\//i.test(url)) {
     uni.showToast({ title: '文件还没发送完成', icon: 'none' })
     return

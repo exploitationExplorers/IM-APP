@@ -61,6 +61,8 @@ export interface ChatMessage {
   senderNickname?: string
   type: MessageType
   content: string
+  /** H5 加密消息的本地展示，禁止走会上传正文的操作。 */
+  encrypted?: boolean
   /**
    * 图片消息的备用地址（缩略图等）。气泡加载 `content` 失败时按序降级重试，
    * 避免原图对象缺失时整条消息只剩一个空白框。

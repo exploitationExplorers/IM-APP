@@ -57,6 +57,7 @@ export function createMediaActions() {
    * 不再单独 downloadFile，避免 iOS 私有链下载挂死、以及 compress 把 GIF 压成静态图。
    */
   async function addImageSticker(message: ChatMessage) {
+    if (message.encrypted) return
     const sources = stickerUploadSources(message)
     if (!sources.length) {
       uni.showToast({ title: '图片还不能加入表情包', icon: 'none' })

@@ -17,7 +17,8 @@ function pushMediaItems(items: MessageMenuItem[], message: ChatMessage) {
     items.push({ key: 'copy', label: '复制' }, { key: 'selectText', label: '选择文字' })
   }
   if (message.type === 'image') {
-    items.push({ key: 'save', label: '保存图片' }, { key: 'sticker', label: '加入表情包' })
+    items.push({ key: 'save', label: '保存图片' })
+    if (!message.encrypted) items.push({ key: 'sticker', label: '加入表情包' })
   }
   if (message.type === 'video') items.push({ key: 'save', label: '保存视频' })
 }
@@ -44,11 +45,13 @@ export function buildMessageMenuItems(input: BuildMenuItemsInput): MessageMenuIt
   if (revokeOk) items.push({ key: 'revoke', label: '撤回' })
   items.push({ key: 'forward', label: '转发' }, { key: 'quote', label: '引用' })
   pushMediaItems(items, message)
-  items.push({ key: 'favorite', label: '收藏' })
-  items.push({
-    key: 'pin',
-    label: input.pinnedClientMsgId === message.id ? '取消置顶' : '置顶',
-  })
+  if (!message.encrypted) items.push({ key: 'favorite', label: '收藏' })
+  if (!message.encrypted || input.pinnedClientMsgId === message.id) {
+    items.push({
+      key: 'pin',
+      label: input.pinnedClientMsgId === message.id ? '取消置顶' : '置顶',
+    })
+  }
   if (!mine && isGroup) {
     items.push({ key: 'report', label: '检举' }, { key: 'at', label: '@TA' })
   }
