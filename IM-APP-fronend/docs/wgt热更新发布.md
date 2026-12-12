@@ -2,7 +2,7 @@
 
 客户已经装过带热更新检查的测试 APK。之后只改页面、逻辑、样式时，**不要再打 APK**，发 `.wgt` 即可。客户打开 App 会弹「发现新版本」，点更新后自动安装并重启。
 
-方案背景见仓库根目录 [plan.md](../../plan.md)。本文只写操作。
+方案背景见仓库根目录 [plan.md](../../plan.md)。本文只写操作。Mac 上发包装 [Mac发wgt.md](./Mac发wgt.md)，不要按下面的 Windows 环境来。
 
 ## 什么时候能发 wgt，什么时候必须重打 APK
 
@@ -20,7 +20,7 @@
 2. 本机在 `IM-APP-fronend/` 下已 `npm install`。
 3. `IM-APP-fronend/.env` 有 `VITE_API_BASE_URL=http://8.154.44.197/api/v1`（新服务器纯 IP、无域名，永久 HTTP，不要写 https）。
 4. `IM-APP-server/.env` 里的 `IM_INTERNAL_API_KEY` 与**线上服务器** `.env` 一致（脚本用它调发布接口）。
-5. 本机有 **Python 3**（`py -3` 或 `python`）。Windows 自带的 `tar` 打出来的 zip 带 `./` 前缀，安装会成功但版本不生效。
+5. 不用再装 Python，也不要自己用 `tar` / `zip` 打包。`scripts/pack-wgt.cjs` 自己写 zip；Windows 自带 `tar` 打出来的条目名带 `./`，装得上但版本不生效。
 
 不要用 HBuilderX 单独导出一份 wgt 再手动上传，容易和 `src/manifest.json` 版本对不上。
 
